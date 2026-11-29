@@ -50,7 +50,8 @@ def main():
 
     sources = sorted(path for path in source.rglob("*") if path.suffix in TEXT_SUFFIXES and path.is_file())
     sources.append(ROOT / "docs/user-guide.md")
-    corpus = "\n".join(normalize(path.read_text(encoding="utf-8")) for path in sources)
+    source_text = {path: normalize(path.read_text(encoding="utf-8")) for path in sources}
+    corpus = "\n".join(source_text.values())
     allowed = json.loads(args.allowlist.read_text(encoding="utf-8"))
     labels = defaultdict(list)
     for check in sorted((ROOT / "scripts").glob("check_*.py")):
@@ -62,8 +63,13 @@ def main():
         if normalize(label) in corpus:
             continue
         for filename, line in locations:
-            if allowed.get(label, {}).get(filename):
+            rule = allowed.get(label, {}).get(filename)
+            if isinstance(rule, str) and rule:
                 continue
+            if isinstance(rule, dict):
+                template = normalize(rule["template"])
+                if template and template in source_text.get(source / rule["source"], ""):
+                    continue
             print(f"{filename}:{line}: label missing from the WebUI: {label!r}", file=sys.stderr)
             missing = True
     if missing:

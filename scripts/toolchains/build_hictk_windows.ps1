@@ -109,7 +109,8 @@ try {
     )
   }
 
-  Invoke-Native -FilePath $conanExe -Arguments $conanInstallArgs
+  $conanRunner = Join-Path $PSScriptRoot "run_hictk_conan.py"
+  Invoke-Native -FilePath $pythonExe -Arguments (@($conanRunner) + $conanInstallArgs)
 
   $cmakeArgs = @(
     "-DCMAKE_BUILD_TYPE=Release",

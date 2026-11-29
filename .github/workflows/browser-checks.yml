@@ -33,7 +33,7 @@ jobs:
           python-version: "3.12"
       - name: Install browser and fixture dependencies
         run: |
-          python -m pip install 'playwright==1.58.2' numpy pandas h5py cooler pillow
+          python -m pip install 'playwright==1.64.0' numpy pandas h5py cooler pillow
           python -m playwright install --with-deps chromium
           sudo apt-get install -y poppler-utils minimap2
       - name: Build the JAR and pinned browser assets

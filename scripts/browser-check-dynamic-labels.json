@@ -22,10 +22,26 @@
   },
   "Convert 1 file": {
     "check_batch_conversion_browser.py": "The conversion button inserts the current number of selected files.",
-    "check_matrix_input_formats_browser.py": "The conversion button inserts the current number of selected files."
+    "check_matrix_input_formats_browser.py": "The conversion button inserts the current number of selected files.",
+    "check_converter_progress_browser.py": {
+      "source": "app/ui/components/upper_ribbon/CoolerConverter.vue",
+      "template": "Convert {{ batchSelection.size }} {{ batchSelection.size === 1 ? \"file\" : \"files\" }}"
+    }
+  },
+  "Converted background.hict.hdf5": {
+    "check_converter_progress_browser.py": {
+      "source": "app/ui/components/upper_ribbon/BackgroundJobsPanel.vue",
+      "template": "Converted ${result.filename.split(/[\\\\/]/).pop()}"
+    }
   },
   "Curve point 1": {
     "check_color_midpoint_browser.py": "Curve slider label uses the one-based point index."
+  },
+  "Dotplots from FASTA files": {
+    "check_sequence_result_feature_ux_browser.py": {
+      "source": "app/ui/components/upper_ribbon/DotplotGenerator.vue",
+      "template": "{{ props.modDotPlot ? \"ModDotPlot\" : \"Dotplots\" }} from FASTA files"
+    }
   },
   "Estimated:": {
     "check_approximate_export_browser.py": "Source chip composes its data-dependent qualifier and punctuation."
@@ -126,6 +142,12 @@
   },
   "View snapshot Before cut": {
     "check_figure_snapshots_browser.py": "Snapshot action includes the user-provided snapshot name."
+  },
+  "Weights feature rows": {
+    "check_sequence_tracks_browser.py": {
+      "source": "app/ui/components/tracks/HorizontalIGVTrack.vue",
+      "template": ":aria-label=\"track.name + ' feature rows'\""
+    }
   },
   "broken.hict.hdf5": {
     "check_failed_primary_open_browser.py": "The file picker shows the deliberately malformed fixture filename."

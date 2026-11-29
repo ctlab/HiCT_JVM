@@ -156,6 +156,7 @@
 
 ### Portable packages
 
+- Retry interrupted toolchain downloads and use checksum-verified backup sources when building portable packages.
 - Put exact operating-system downloads, startup guidance, and a short changelog in each portable release.
 - Record map startup and sustained idle CPU separately in the Linux browser check.
 - Provide stable Main and Development download links alongside versioned releases.
