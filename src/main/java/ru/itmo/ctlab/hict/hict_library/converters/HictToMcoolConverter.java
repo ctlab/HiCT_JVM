@@ -630,7 +630,7 @@ public class HictToMcoolConverter {
               length,
               formatDuration(elapsedMillis),
               formatDuration(etaMillis)
-            )
+            ) + ConversionProgress.timestamp()
           );
         }
       }
@@ -694,7 +694,7 @@ public class HictToMcoolConverter {
     final long[] seen = {0}, delivered = {0};
     final String detail = "Writing stored floating-point values at "+layout.resolution()+" bp";
     logger.accept("HICT_STAGE stage=export_float progress=0 overall="
-      +(tracker.copiedItems.get()/(double)tracker.totalItems)+" detail="+detail);
+      + (tracker.copiedItems.get() / (double) tracker.totalItems) + ConversionProgress.timestamp() + " detail=" + detail);
     try (var sorter = new FractionalContactSorter(options.outputPath().toAbsolutePath().getParent(),capacity,32,
         () -> cancelled.getAsBoolean() || Thread.currentThread().isInterrupted())) {
       file.matrixQueries().scanStoredContacts(
@@ -719,7 +719,7 @@ public class HictToMcoolConverter {
       dst.float64().setAttr(root,"sum",pixels.total()); dst.float64().setAttr(root,"cis",pixels.cis());
       dst.string().setAttrVL(root,"metadata",new io.vertx.core.json.JsonObject().put("export_method","source_bin_remapping").encode());
       logger.accept("HICT_STAGE stage=export_float progress=1 overall="
-        +(tracker.copiedItems.get()/(double)tracker.totalItems)+" detail="+detail);
+        + (tracker.copiedItems.get() / (double) tracker.totalItems) + ConversionProgress.timestamp() + " detail=" + detail);
     } catch (java.io.UncheckedIOException error) {throw error.getCause();}
     catch (ru.itmo.ctlab.hict.hict_library.visualization.CoverageNormalizer.CancelledException ignored) {
       throw new java.util.concurrent.CancellationException("Floating-point export was cancelled");
@@ -929,7 +929,7 @@ public class HictToMcoolConverter {
         final int percent = (int) ((written * 100L) / binsCount);
         if (percent >= 100 || percent - lastLoggedPercent >= 10) {
           lastLoggedPercent = percent;
-          logConsumer.accept(String.format("%s: %d%% (%d/%d)", progressLabel, percent, written, binsCount));
+          logConsumer.accept(String.format("%s: %d%% (%d/%d)", progressLabel, percent, written, binsCount) + ConversionProgress.timestamp());
         }
       }
     }
@@ -1011,7 +1011,7 @@ public class HictToMcoolConverter {
               length,
               formatDuration(elapsedMillis),
               formatDuration(etaMillis)
-            )
+            ) + ConversionProgress.timestamp()
           );
         }
       }
@@ -1720,6 +1720,7 @@ public class HictToMcoolConverter {
     final long resolution,
     final long[] chromOffsets
   ) throws IOException {
+    logger.accept(ConversionProgress.startPhase("Resolution " + resolution + " pixels write", nonzeroPixelCount));
     final int datasetChunk = safeChunkLen(nonzeroPixelCount, chunkSize);
     final var bin1IdPath = coolerChildPath(root, "pixels/bin1_id");
     final var bin2IdPath = coolerChildPath(root, "pixels/bin2_id");
@@ -1781,7 +1782,7 @@ public class HictToMcoolConverter {
                   formatDuration(elapsedMillis),
                   formatEta(offset, nonzeroPixelCount, elapsedMillis, etaMillis),
                   formatItemsPerSecond(offset, elapsedMillis)
-                )
+                ) + ConversionProgress.timestamp()
               );
             }
           }
@@ -1800,7 +1801,7 @@ public class HictToMcoolConverter {
     }
     }
     logger.accept("Resolution " + resolution + " pixels write: 100% (" + offset + "/" + nonzeroPixelCount + "), elapsed=" +
-      formatDuration((System.nanoTime() - startedNanos) / 1_000_000L) + ", eta=00:00");
+      formatDuration((System.nanoTime() - startedNanos) / 1_000_000L) + ", eta=00:00" + ConversionProgress.timestamp());
     return cis;
   }
 
@@ -2522,6 +2523,7 @@ public class HictToMcoolConverter {
       this.overallTracker = overallTracker;
       this.logConsumer = logConsumer;
       this.lastLoggedNanos = startedNanos;
+      logConsumer.accept(ConversionProgress.startPhase("Resolution " + resolution + " COO export", totalItems));
     }
 
     private void add(final long copied) {
@@ -2552,7 +2554,7 @@ public class HictToMcoolConverter {
             formatDuration(elapsedMillis),
             formatEta(copiedItems, totalItems, elapsedMillis, etaMillis),
             formatItemsPerSecond(copiedItems, elapsedMillis)
-          )
+          ) + ConversionProgress.timestamp()
         );
       }
     }
@@ -2597,7 +2599,7 @@ public class HictToMcoolConverter {
 
     private void finish() {
       if (totalItems <= 0) {
-        logConsumer.accept("Overall progress: 100% (0/0), elapsed=00:00, eta=00:00");
+        logConsumer.accept("Overall progress: 100% (0/0), elapsed=00:00, eta=00:00" + ConversionProgress.timestamp());
         return;
       }
       copiedItems.set(totalItems);
@@ -2618,7 +2620,7 @@ public class HictToMcoolConverter {
           formatEta(done, totalItems, elapsedMillis, etaMillis),
           formatItemsPerSecond(done, elapsedMillis),
           detail
-        )
+        ) + ConversionProgress.timestamp()
       );
     }
   }

@@ -47,6 +47,29 @@ jobs:
         run: >-
           bash ./gradlew verifyJhdf5Pins test
           testNativeProcessingBaseline shadowJar -PrequireBundledWebUI=true --no-daemon
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Linux'
+        with:
+          python-version: '3.12'
+      - name: Check converter equivalence and measure fixture round trips
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install --only-binary=:all: numpy==1.26.4 h5py==3.12.1
+          python -m unittest discover -s tests/bench -v
+          shopt -s nullglob
+          jars=(build/libs/*-fat.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          fixture_dir="$RUNNER_TEMP/converter-fixtures"
+          java -cp "build/classes/java/test:${jars[0]}" ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture "$fixture_dir"
+          inputs=("$fixture_dir"/*.mcool)
+          [[ ${#inputs[@]} -gt 0 ]]
+          for input in "${inputs[@]}"; do
+            python scripts/bench/converter_bench.py --jar "${jars[0]}" --input "$input" \
+              --direction roundtrip --engine legacy --threads 2 --budget-gib 1 --work-dir "$RUNNER_TEMP/converter-bench" \
+              --import-arg=--no-build-resolution-pyramid --import-arg=--no-balance-input-coolers \
+              --jsonl build/reports/converter-bench/fixture.jsonl
+          done
       - name: Audit macOS JNI deployment targets and relocatable install names
         if: runner.os == 'macOS'
         shell: bash
@@ -62,4 +85,5 @@ jobs:
           path: |
             build/reports/tests/
             build/test-results/
+            build/reports/converter-bench/
             build/reports/native-macos-compatibility.json

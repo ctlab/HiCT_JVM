@@ -2495,7 +2495,7 @@ public class McoolToHictConverter {
           formatDuration(elapsedMillis),
           formatDuration(etaMillis),
           stepDescription
-        )
+        ) + ConversionProgress.timestamp()
       );
     }
   }
@@ -2516,9 +2516,7 @@ public class McoolToHictConverter {
       this.label = label;
       this.totalItems = Math.max(0, totalItems);
       this.logger = logger;
-      if (this.totalItems == 0) {
-        logger.accept(label + ": 100% (0/0), elapsed=00:00, eta=00:00");
-      }
+      logger.accept(ConversionProgress.startPhase(label, this.totalItems));
     }
 
     private void report(final int doneItems) {
@@ -2547,7 +2545,7 @@ public class McoolToHictConverter {
           totalItems,
           formatDuration(elapsedMillis),
           formatDuration(etaMillis)
-        )
+        ) + ConversionProgress.timestamp()
       );
     }
 

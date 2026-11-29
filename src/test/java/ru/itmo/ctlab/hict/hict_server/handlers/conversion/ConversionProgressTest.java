@@ -7,9 +7,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConversionProgressTest {
   @Test
@@ -60,6 +64,44 @@ class ConversionProgressTest {
     assertEquals(3_000, job.toDto().elapsedMillis());
     assertEquals(-1, job.toDto().etaMillis());
     assertEquals(-1, job.toDto().resolutionEtaMillis());
+  }
+
+  @Test
+  void emittedTimestampsPreserveJobPanelStageAndResolutionFields() {
+    var clock = new TestClock();
+    var job = job(clock);
+    var messages = new ArrayList<String>();
+    long before = System.currentTimeMillis();
+    HictkConversionPipeline.emitStage(messages::add, List.of(
+      new HictkConversionPipeline.StageDefinition("balance", "Balancing", 1)),
+      "balance", 0.25, "Balancing resolution 5000 with parameters");
+    var timestamp = Pattern.compile(" t=(\\d+) detail=").matcher(messages.getFirst());
+    assertTrue(timestamp.find(), messages.getFirst());
+    long emittedAt = Long.parseLong(timestamp.group(1));
+    assertTrue(emittedAt >= before && emittedAt <= System.currentTimeMillis());
+
+    job.start();
+    ConversionHandlersHolder.parseProgress(job, messages.getFirst());
+    var dto = job.toDto();
+    assertEquals("balance", dto.currentStage());
+    assertEquals(1, dto.stageIndex());
+    assertEquals(1, dto.stageCount());
+    assertEquals(0.25, dto.overallProgress());
+    assertEquals("Balancing resolution 5000 with parameters", dto.stageDetail());
+    assertEquals(5000, dto.currentResolution());
+
+    ConversionHandlersHolder.parseProgress(job, "HICT_STAGE stage=export_float progress=0 overall=0 t=1000000000000 detail=Writing matrix values");
+    assertNull(job.toDto().stageIndex());
+    assertEquals("Writing matrix values", job.toDto().stageDetail());
+    ConversionHandlersHolder.parseProgress(job, "Resolution 1000 write: 0% (0/2), elapsed=00:00, eta=warming-up t=1000000000001");
+    assertEquals(1000, job.toDto().currentResolution());
+    assertEquals(-1, job.toDto().resolutionEtaMillis());
+    ConversionHandlersHolder.parseProgress(job, "Overall progress: 28% (7/25), elapsed=00:00, eta=00:22 t=1000000000002");
+    ConversionHandlersHolder.parseProgress(job, "Resolution 1000 write: 50% (1/2), elapsed=00:00, eta=00:08 t=1000000000003");
+    assertEquals(0.28, job.toDto().overallProgress());
+    assertEquals(0.50, job.toDto().resolutionProgress());
+    assertEquals(22_000, job.toDto().etaMillis());
+    assertEquals(8_000, job.toDto().resolutionEtaMillis());
   }
 
   private static ConversionHandlersHolder.ConversionJob job(Clock clock) {

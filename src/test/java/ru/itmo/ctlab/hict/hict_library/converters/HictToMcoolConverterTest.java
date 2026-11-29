@@ -124,6 +124,7 @@ class HictToMcoolConverterTest {
     final var intermediateHict = tempDir.resolve("source.hict.hdf5");
     final var exportedMcool = tempDir.resolve("exported.mcool");
 
+    var progressLines = new ArrayList<String>();
     writeSyntheticMcool(sourceMcool);
     new McoolToHictConverter().convert(
       new ConversionOptions(
@@ -139,8 +140,7 @@ class HictToMcoolConverterTest {
         false,
         ConversionOptions.ExportMode.AUTO
       ),
-      ignored -> {
-      }
+      progressLines::add
     );
 
     Files.writeString(exportedMcool, "stale");
@@ -158,9 +158,17 @@ class HictToMcoolConverterTest {
         false,
         ConversionOptions.ExportMode.INTERNAL
       ),
-      ignored -> {
-      }
+      progressLines::add
     );
+
+    for (var phase : List.of("count", "write", "COO export", "pixels write")) {
+      var prefix = "Resolution 1000 " + phase + ": ";
+      var events = progressLines.stream().filter(line -> line.startsWith(prefix)).toList();
+      assertFalse(events.isEmpty(), prefix);
+      assertTrue(events.getFirst().startsWith(prefix + "0%"), events::toString);
+      assertTrue(events.getLast().startsWith(prefix + "100%"), events::toString);
+      assertTrue(events.stream().allMatch(line -> line.matches(".* t=\\d{13}")), events::toString);
+    }
 
     try (final var sourceReader = HDF5Factory.openForReading(sourceMcool.toFile());
          final var exportedReader = HDF5Factory.openForReading(exportedMcool.toFile())) {

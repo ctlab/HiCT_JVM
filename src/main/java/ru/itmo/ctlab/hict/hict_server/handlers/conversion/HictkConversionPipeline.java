@@ -7,6 +7,7 @@ import io.vertx.core.json.JsonObject;
 import org.jetbrains.annotations.NotNull;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
+import ru.itmo.ctlab.hict.hict_library.converters.ConversionProgress;
 import ru.itmo.ctlab.hict.hict_library.converters.McoolToHictConverter;
 
 import ru.itmo.ctlab.hict.hict_server.util.WindowsPaths;
@@ -1240,7 +1241,7 @@ public final class HictkConversionPipeline {
         + " progress=" + String.format(Locale.ROOT, "%.4f", boundedStageProgress)
         + " overall=" + String.format(Locale.ROOT, "%.4f", overall)
         + step
-        + " detail=" + sanitizeDetail(detail)
+        + ConversionProgress.timestamp() + " detail=" + sanitizeDetail(detail)
     );
   }
 

@@ -79,7 +79,7 @@ public final class ApproximateCoolerExporter {
         for (var resolution : selected) {
           check(cancelled);
           final int currentLevel = level;
-          logger.accept("HICT_STAGE stage=approximate_grid progress=0 overall=" + (level / (double) selected.size()) + " detail=Preparing " + resolution + " bp grid");
+          logger.accept("HICT_STAGE stage=approximate_grid progress=0 overall=" + (level / (double) selected.size()) + ConversionProgress.timestamp() + " detail=Preparing " + resolution + " bp grid");
           logger.accept("Approximate rebinning at " + resolution + " bp (" + ApproximateContactProjection.METHOD + ")");
           final var projection = ApproximateContactProjection.prepare(file, records, resolution);
           final int levelChunk = (int) Math.max(1, Math.min(chunk, projection.targetBinCount()));
@@ -106,11 +106,11 @@ public final class ApproximateCoolerExporter {
                 lastProgress[0] = percent;
                 logger.accept("Approximate " + resolution + " bp source scan: " + percent + "%");
                 logger.accept("HICT_STAGE stage=approximate_scan progress=" + progress + " overall="
-                  + ((currentLevel + .65 * progress) / selected.size()) + " detail=Resolution " + resolution + " bp");
+                  + ((currentLevel + .65 * progress) / selected.size()) + ConversionProgress.timestamp() + " detail=Resolution " + resolution + " bp");
               }
             });
             final var pixels = new PixelWriter(writer, root, projection, levelChunk, integerStorage, floatStorage);
-            logger.accept("HICT_STAGE stage=approximate_merge progress=0 overall=" + ((level + .65) / selected.size()) + " detail=Sorting fractional contacts at " + resolution + " bp");
+            logger.accept("HICT_STAGE stage=approximate_merge progress=0 overall=" + ((level + .65) / selected.size()) + ConversionProgress.timestamp() + " detail=Sorting fractional contacts at " + resolution + " bp");
             sorter.finish(pixels::accept); pixels.finish();
             final double tolerance = Math.max(128 * Math.ulp(absoluteTotal.value), 1e-10 * absoluteTotal.value);
             if (Math.abs(retainedTotal.value - pixels.total.value) > tolerance)
@@ -127,7 +127,7 @@ public final class ApproximateCoolerExporter {
             writeMetadata(writer, root, projection, pixels, metadata);
             logger.accept("Approximate " + resolution + " bp complete: " + pixels.count + " pixels, retained contacts=" + pixels.total.value);
             level++;
-            logger.accept("HICT_STAGE stage=approximate_merge progress=1 overall=" + (level / (double) selected.size()) + " detail=Validated " + resolution + " bp output");
+            logger.accept("HICT_STAGE stage=approximate_merge progress=1 overall=" + (level / (double) selected.size()) + ConversionProgress.timestamp() + " detail=Validated " + resolution + " bp output");
           } catch (UncheckedIOException error) { throw error.getCause(); }
           catch (ru.itmo.ctlab.hict.hict_library.visualization.CoverageNormalizer.CancelledException ignored) {
             throw new CancellationException("Approximate export was cancelled");
@@ -137,7 +137,7 @@ public final class ApproximateCoolerExporter {
       check(cancelled);
       try { Files.move(temporary, output, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
       catch (AtomicMoveNotSupportedException ignored) { Files.move(temporary, output, StandardCopyOption.REPLACE_EXISTING); }
-      logger.accept("HICT_STAGE stage=approximate_export progress=1 overall=1 detail=Approximate Cooler validated and saved");
+      logger.accept("HICT_STAGE stage=approximate_export progress=1 overall=1" + ConversionProgress.timestamp() + " detail=Approximate Cooler validated and saved");
     } finally { Files.deleteIfExists(temporary); }
   }
 

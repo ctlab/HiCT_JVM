@@ -11,6 +11,7 @@ import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.Initializers;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
+import ru.itmo.ctlab.hict.hict_library.converters.ConversionProgress;
 import ru.itmo.ctlab.hict.hict_library.converters.HictToMcoolConverter;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDirection;
@@ -371,7 +372,7 @@ public final class HictToMcoolExportPipeline {
               synchronizedLogger
             );
           }
-          synchronizedLogger.accept("Resolution " + resolution + ": 100% (" + resolution + "/" + resolution + "), elapsed=00:00, eta=00:00");
+          synchronizedLogger.accept("Resolution " + resolution + ": 100% (" + resolution + "/" + resolution + "), elapsed=00:00, eta=00:00" + ConversionProgress.timestamp());
         }
       }
 
@@ -2517,6 +2518,7 @@ public final class HictToMcoolExportPipeline {
       this.overallTracker = overallTracker;
       this.logger = logger;
       this.lastLoggedNanos = startedNanos;
+      logger.accept(ConversionProgress.startPhase("Resolution " + resolution + " COO export", totalItems));
     }
 
     private void add(final long items) {
@@ -2549,7 +2551,7 @@ public final class HictToMcoolExportPipeline {
           formatDuration(elapsedMillis),
           formatEta(doneItems, totalItems, elapsedMillis, etaMillis),
           formatItemsPerSecond(doneItems, elapsedMillis)
-        )
+        ) + ConversionProgress.timestamp()
       );
     }
   }
@@ -2588,7 +2590,7 @@ public final class HictToMcoolExportPipeline {
           formatEta(done, totalItems, elapsedMillis, etaMillis),
           formatItemsPerSecond(done, elapsedMillis),
           detail
-        )
+        ) + ConversionProgress.timestamp()
       );
     }
 
@@ -2603,7 +2605,7 @@ public final class HictToMcoolExportPipeline {
           totalItems,
           formatDuration(elapsedMillis),
           detail
-        )
+        ) + ConversionProgress.timestamp()
       );
     }
   }

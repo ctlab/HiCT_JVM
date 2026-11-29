@@ -76,17 +76,17 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
     private static final int MAX_CONVERSION_LOG_LINES = 1_000;
     private static final DateTimeFormatter LOG_TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final Pattern STAGE_PROGRESS_PATTERN = Pattern.compile(
-      "HICT_STAGE stage=(\\S+) progress=([0-9.]+) overall=([0-9.]+)(?: step=(\\d+)/(\\d+))? detail=(.*)"
+      "HICT_STAGE stage=(\\S+) progress=([0-9.]+) overall=([0-9.]+)(?: step=(\\d+)/(\\d+))?(?: t=\\d+)? detail=(.*)"
     );
     private static final Pattern TOOLCHAIN_PATTERN = Pattern.compile(
       "HICT_TOOLCHAIN source=(\\S+) platform=(\\S+)"
     );
 
     private static final Pattern OVERALL_PROGRESS_PATTERN = Pattern.compile(
-      "Overall progress: (\\d+)% \\((\\d+)/(\\d+)\\), elapsed=([0-9:]+), eta=([0-9:]+)"
+      "Overall progress: (\\d+)% \\((\\d+)/(\\d+)\\), elapsed=([0-9:]+), eta=([0-9:]+|warming-up)"
     );
     private static final Pattern RESOLUTION_PROGRESS_PATTERN = Pattern.compile(
-      "Resolution (\\d+) (?:write|[^:]+): (\\d+)% \\((\\d+)/(\\d+)(?: stripes)?\\), elapsed=([0-9:]+), eta=([0-9:]+)"
+      "Resolution (\\d+) (?:write|[^:]+): (\\d+)% \\((\\d+)/(\\d+)(?: stripes)?\\), elapsed=([0-9:]+), eta=([0-9:]+|warming-up)"
     );
     private static final Pattern STAGE_RESOLUTION = Pattern.compile("(?i)\\bresolution (\\d+)\\b");
     private static final Pattern HICTK_VERSION = Pattern.compile("\\bv?(\\d+\\.\\d+\\.\\d+(?:[-+][a-zA-Z0-9.-]+)?)\\b");

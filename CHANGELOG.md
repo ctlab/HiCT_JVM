@@ -68,6 +68,7 @@
 
 ### Follow matrix conversions
 
+- Time individual conversion stages from CLI progress logs and compare the contents and storage settings of two HDF5 outputs with the converter benchmark tools.
 - See elapsed time, an estimated time left, and a timestamped log for each conversion. Open a converted map automatically or from the finished job.
 - Keep the opening wizard compact, label the current step, and put the primary and optional maps in reading order.
 - Put map and session commands first in File, add Open and Save shortcuts, and name the next undo action. Make Advanced visualization settings easier to scan and show the map resolution in base-pair units.

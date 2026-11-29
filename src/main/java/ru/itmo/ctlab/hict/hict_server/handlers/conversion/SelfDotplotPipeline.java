@@ -4,6 +4,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
+import ru.itmo.ctlab.hict.hict_library.converters.ConversionProgress;
 import ru.itmo.ctlab.hict.hict_library.converters.FastaOnlyAssembly;
 import ru.itmo.ctlab.hict.hict_library.converters.McoolToHictConverter;
 import ru.itmo.ctlab.hict.hict_server.dto.response.sequence.SequenceAnalysisEstimateResponseDTO;
@@ -968,7 +969,7 @@ public final class SelfDotplotPipeline {
       "HICT_STAGE stage=" + stage +
         " progress=" + clamp(stageProgress) +
         " overall=" + clamp(overallProgress) +
-        " detail=" + detail
+        ConversionProgress.timestamp() + " detail=" + detail
     );
   }
 
