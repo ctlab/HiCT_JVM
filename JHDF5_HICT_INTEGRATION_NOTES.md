@@ -1,58 +1,27 @@
-# HiCT_JVM / JHDF5 integration notes
+# HiCT_JVM and JHDF5
 
-Merging and publishing the JHDF5 repository is necessary, but it is not sufficient by itself.
-HiCT_JVM must also resolve and use the packaged `sis-jhdf5-19.04.1.jar` produced by the same JHDF5 branch/build.
-Otherwise Gradle can silently keep using `cisd:jhdf5:19.04.1` from Maven, which does not contain the fixed Windows/macOS/Linux native payload layout needed by the portable packages.
+HiCT release builds use the JHDF5 tag and SHA-256 pins recorded in `build.gradle.kts`. Gradle verifies both downloaded and cached artifacts. The slim JAR and separate native archive supply the normal runtime. The full JAR has its own pin for fallback. To choose another supported release, set `HICT_JHDF5_RELEASE_TAG` to a tag in the pin table.
 
-## What changed here
+## Verify a release build
 
-- `build.gradle.kts` now honors `HICT_JHDF5_LOCAL_JAR` or Gradle property `hictJhdf5LocalJar`.
-- When that jar exists, HiCT_JVM uses `implementation(files(...))` instead of Maven `cisd:jhdf5:19.04.1`.
-- Release builds can set `HICT_REQUIRE_BUNDLED_JHDF5=1`; then the build fails instead of falling back to Maven.
-- A verification task checks the fat JAR for required JHDF5/HDF5 native entries, including Windows `jhdf5.dll` and macOS `resources/libs/.../libhdf5.dylib` plugin trees.
-- `scripts/ci/resolve_jhdf5_jar.sh` and `.ps1` can fetch the packaged jar from the latest successful `build-native.yml` run of the JHDF5 repo branch, or from a GitHub release.
+After checkout and Java setup, run the following from the project root.
 
-## Recommended CI sequence
-
-After checkout and Java setup, before `./gradlew shadowJar` or any portable package script:
-
-Linux/macOS:
+Linux and macOS
 
 ```bash
-export HICT_JHDF5_REPO=AxisAlexNT/jhdf5-with-plugins-configuration-snapshot
-export HICT_JHDF5_REF="${GITHUB_REF_NAME:-master}"
-export HICT_JHDF5_SOURCE_MODE=artifact
-export HICT_JHDF5_JAR_NAME=sis-jhdf5-19.04.1.jar
-export HICT_JHDF5_LOCAL_JAR=src/main/resources/libs/sis-jhdf5-19.04.1.jar
-export HICT_REQUIRE_BUNDLED_JHDF5=1
 ./scripts/ci/resolve_jhdf5_jar.sh
-./gradlew shadowJar verifyBundledJhdf5Payload
+./gradlew -PHICT_REQUIRE_BUNDLED_JHDF5=1 verifyBundledJhdf5Payload
 ```
 
-Windows PowerShell:
+Windows PowerShell
 
 ```powershell
-$env:HICT_JHDF5_REPO = 'AxisAlexNT/jhdf5-with-plugins-configuration-snapshot'
-$env:HICT_JHDF5_REF = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { 'master' }
-$env:HICT_JHDF5_SOURCE_MODE = 'artifact'
-$env:HICT_JHDF5_JAR_NAME = 'sis-jhdf5-19.04.1.jar'
-$env:HICT_JHDF5_LOCAL_JAR = 'src/main/resources/libs/sis-jhdf5-19.04.1.jar'
-$env:HICT_REQUIRE_BUNDLED_JHDF5 = '1'
 .\scripts\ci\resolve_jhdf5_jar.ps1
-.\gradlew.bat shadowJar verifyBundledJhdf5Payload
+.\gradlew.bat '-PHICT_REQUIRE_BUNDLED_JHDF5=1' verifyBundledJhdf5Payload
 ```
 
-For release-tag based consumption, set:
+Both wrappers call `verifyJhdf5Pins` in release mode. `verifyBundledJhdf5Payload` builds the fat JAR and checks the native payload for the selected platforms.
 
-```bash
-HICT_JHDF5_SOURCE_MODE=release
-HICT_JHDF5_RELEASE_TAG=<tag-or-latest>
-```
+## Test a local JHDF5 build
 
-## Important ordering
-
-1. Merge/fix the JHDF5 branch.
-2. Run/publish the JHDF5 `build-native.yml` artifacts or GitHub Release assets from that branch.
-3. Run HiCT_JVM with `HICT_JHDF5_REF` pointing to that same branch, and `HICT_REQUIRE_BUNDLED_JHDF5=1`.
-
-If step 3 is skipped, HiCT_JVM may still build successfully but with the old Maven JHDF5 jar, so the original native-resource problems can remain.
+For development, set `HICT_JHDF5_SOURCE_MODE=local` and `HICT_JHDF5_LOCAL_JAR` to the JAR you built. If the JAR uses split natives, also set `HICT_JHDF5_NATIVES_ARCHIVE` to the associated archive. This mode uses unpinned development files. A release build requires the recorded hashes.

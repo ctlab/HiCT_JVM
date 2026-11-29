@@ -14,12 +14,7 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   GRADLE_OPTS: "-Dorg.gradle.daemon=false"
-  HICT_JHDF5_REPO: "AxisAlexNT/jhdf5-with-plugins-configuration-snapshot"
-  HICT_JHDF5_REF: "jhdf5-with-plugins-configuration-snapshot"
-  HICT_JHDF5_JAR_NAME: "sis-jhdf5-19.04.1-slim.jar"
-  HICT_JHDF5_LOCAL_JAR: "src/main/resources/libs/sis-jhdf5-19.04.1-slim.jar"
   HICT_JHDF5_SOURCE_MODE: "release"
-  HICT_REQUIRE_SNAPSHOT_JHDF5: "1"
   HICT_REQUIRE_BUNDLED_JHDF5: "1"
 
 jobs:
@@ -43,10 +38,8 @@ jobs:
           distribution: temurin
           cache: gradle
 
-      - name: Resolve release JHDF5 jar and native archive
+      - name: Verify the pinned JHDF5 artifacts
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/resolve_jhdf5_jar.sh
 
       - name: Clean previous Gradle outputs

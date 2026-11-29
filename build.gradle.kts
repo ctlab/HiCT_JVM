@@ -27,11 +27,16 @@ import org.gradle.api.file.RelativePath
 import org.gradle.api.tasks.testing.logging.TestLogEvent.*
 import org.gradle.language.jvm.tasks.ProcessResources
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.URI
 import java.security.MessageDigest
+import java.nio.channels.FileChannel
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.HexFormat
 import java.util.zip.ZipFile
 
 plugins {
@@ -322,9 +327,17 @@ fun selectedBundledToolchainPlatforms(): List<String> {
 
 val bundledToolchainPlatforms = selectedBundledToolchainPlatforms()
 
-val jhdf5SourceMode = (envOrProjectProperty("HICT_JHDF5_SOURCE_MODE")
-  ?: envOrProjectProperty("hictJhdf5SourceMode")
-  ?: "release").lowercase()
+val configuredJhdf5Mode = envOrProjectProperty("HICT_JHDF5_SOURCE_MODE") ?: envOrProjectProperty("hictJhdf5SourceMode")
+val jhdf5SourceMode = (configuredJhdf5Mode ?: "release").lowercase()
+val jhdf5ReleaseTag = envOrProjectProperty("HICT_JHDF5_RELEASE_TAG") ?: "release-artifacts"
+val jhdf5ReleasePins = mapOf(
+  "release-artifacts" to mapOf(
+    "sis-jhdf5-19.04.1-slim.jar" to "9dc4dabbf9fcaf3fe644fd322429c1cc05a729f05370da7683679a98518d0eb1",
+    "sis-jhdf5-19.04.1.jar" to "1716c8426053b2eba257662d494c82bd0bbd63e2a7a4b99ccc55b2cd2d0eaec7",
+    "sis-jhdf5-19.04.1-natives.tar.gz" to "2fff438fd465216afe0aa2c72c329088c51811934e4f559a26142cb3370fd453",
+  )
+)
+val jhdf5ReleaseBase = "https://github.com/AxisAlexNT/jhdf5-with-plugins-configuration-snapshot/releases/download/$jhdf5ReleaseTag"
 val useMavenJhdf5 = jhdf5SourceMode in setOf("maven", "maven-central", "published") ||
   envOrProjectProperty("HICT_USE_MAVEN_JHDF5")
     ?.let { it == "1" || it.equals("true", ignoreCase = true) || it.equals("yes", ignoreCase = true) }
@@ -334,85 +347,168 @@ val bundledJhdf5JarName = envOrProjectProperty("HICT_JHDF5_JAR_NAME")
 val bundledJhdf5FallbackJarName = envOrProjectProperty("HICT_JHDF5_FALLBACK_JAR_NAME")
   ?: "sis-jhdf5-19.04.1.jar"
 val bundledJhdf5DefaultLocalJarPath = "src/main/resources/libs/$bundledJhdf5JarName"
-val bundledJhdf5LocalJarPath = envOrProjectProperty("HICT_JHDF5_LOCAL_JAR")
-  ?: envOrProjectProperty("hictJhdf5LocalJar")
-  ?: bundledJhdf5DefaultLocalJarPath
+val explicitJhdf5LocalJar = envOrProjectProperty("HICT_JHDF5_LOCAL_JAR") ?: envOrProjectProperty("hictJhdf5LocalJar")
+val bundledJhdf5LocalJarPath = explicitJhdf5LocalJar ?: bundledJhdf5DefaultLocalJarPath
 val bundledJhdf5FallbackLocalJarPath = "src/main/resources/libs/$bundledJhdf5FallbackJarName"
 val bundledJhdf5DownloadUrl = envOrProjectProperty("HICT_JHDF5_DOWNLOAD_URL")
   ?: envOrProjectProperty("hictJhdf5DownloadUrl")
-  ?: "https://github.com/AxisAlexNT/jhdf5-with-plugins-configuration-snapshot/releases/download/release-artifacts/$bundledJhdf5JarName"
+  ?: "$jhdf5ReleaseBase/$bundledJhdf5JarName"
 val bundledJhdf5FallbackDownloadUrl = envOrProjectProperty("HICT_JHDF5_FALLBACK_DOWNLOAD_URL")
-  ?: "https://github.com/AxisAlexNT/jhdf5-with-plugins-configuration-snapshot/releases/download/release-artifacts/$bundledJhdf5FallbackJarName"
+  ?: "$jhdf5ReleaseBase/$bundledJhdf5FallbackJarName"
 val bundledJhdf5NativesArchiveName = envOrProjectProperty("HICT_JHDF5_NATIVES_ARCHIVE_NAME")
   ?: "sis-jhdf5-19.04.1-natives.tar.gz"
 val bundledJhdf5NativesArchivePath = envOrProjectProperty("HICT_JHDF5_NATIVES_ARCHIVE")
   ?: envOrProjectProperty("HICT_JHDF5_NATIVES_ARCHIVE_PATH")
   ?: "src/main/resources/libs/$bundledJhdf5NativesArchiveName"
 val bundledJhdf5NativesArchiveDownloadUrl = envOrProjectProperty("HICT_JHDF5_NATIVES_ARCHIVE_URL")
-  ?: "https://github.com/AxisAlexNT/jhdf5-with-plugins-configuration-snapshot/releases/download/release-artifacts/$bundledJhdf5NativesArchiveName"
+  ?: "$jhdf5ReleaseBase/$bundledJhdf5NativesArchiveName"
 val preferBundledJhdf5NativesArchive = bundledJhdf5JarName.contains("slim", ignoreCase = true) ||
   (envOrProjectProperty("HICT_REQUIRE_JHDF5_NATIVES_ARCHIVE")
     ?.let { it == "1" || it.equals("true", ignoreCase = true) || it.equals("yes", ignoreCase = true) }
     ?: false)
-val requireBundledJhdf5 = !useMavenJhdf5 && (envOrProjectProperty("HICT_REQUIRE_BUNDLED_JHDF5")
+val requireBundledJhdf5 = envOrProjectProperty("HICT_REQUIRE_BUNDLED_JHDF5")
   ?.let { it == "1" || it.equals("true", ignoreCase = true) || it.equals("yes", ignoreCase = true) }
-  ?: false)
+  ?: false
+if (requireBundledJhdf5 && useMavenJhdf5) {
+  throw GradleException("HICT_REQUIRE_BUNDLED_JHDF5 conflicts with the requested Maven JHDF5 source")
+}
 
-fun downloadFile(url: String, target: File, label: String): File? {
-  if (target.isFile) {
-    return target
-  }
-  return try {
-    target.parentFile.mkdirs()
-    URI(url).toURL().openStream().use { stream ->
-      Files.copy(stream, target.toPath(), REPLACE_EXISTING)
+// Release-mode paths supplied by CI are still release artifacts. Only an explicit
+// development override, outside a required release build, opts out of the pins.
+val unpinnedLocalJhdf5 = !requireBundledJhdf5 && (jhdf5SourceMode == "local" ||
+  (configuredJhdf5Mode == null && explicitJhdf5LocalJar != null))
+if (unpinnedLocalJhdf5 && !useMavenJhdf5) {
+  logger.warn("Using an unpinned local JHDF5 development build.")
+}
+
+fun jhdf5Sha256(artifact: File): String {
+  val digest = MessageDigest.getInstance("SHA-256")
+  artifact.inputStream().buffered().use { input ->
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+      val count = input.read(buffer)
+      if (count < 0) break
+      digest.update(buffer, 0, count)
     }
-    logger.lifecycle("Downloaded $label from $url to ${target.absolutePath}")
-    target.takeIf { it.isFile }
-  } catch (err: Exception) {
-    target.delete()
-    logger.warn("Failed to download $label from $url: ${err.message}")
-    null
+  }
+  return HexFormat.of().formatHex(digest.digest())
+}
+
+fun jhdf5Pin(name: String): String =
+  jhdf5ReleasePins[jhdf5ReleaseTag]?.get(name)
+    ?: throw GradleException("No JHDF5 SHA-256 pin for $name in release $jhdf5ReleaseTag")
+
+fun jhdf5Mismatch(name: String) =
+  GradleException("JHDF5 artifact $name does not match its pinned SHA-256")
+
+fun fetchJhdf5File(name: String, url: String, target: File, expected: String, priorMismatch: Boolean): File? {
+  var mismatched = priorMismatch
+  if (target.isFile) {
+    if (jhdf5Sha256(target) == expected) return target
+    logger.warn("Discarding cached JHDF5 artifact $name with incorrect SHA-256")
+    Files.delete(target.toPath())
+    mismatched = true
+  }
+
+  while (true) {
+    val temp = Files.createTempFile(target.parentFile.toPath(), "$name-", ".part")
+    try {
+      try {
+        val source = URI(url).toURL().openConnection().apply {
+          connectTimeout = 30_000
+          readTimeout = 60_000
+        }
+        source.getInputStream().use { Files.copy(it, temp, REPLACE_EXISTING) }
+      } catch (error: IOException) {
+        if (mismatched) throw jhdf5Mismatch(name).apply { addSuppressed(error) }
+        logger.warn("Could not download JHDF5 artifact $name from $url: ${error.message}")
+        return null
+      }
+      if (jhdf5Sha256(temp.toFile()) == expected) {
+        try {
+          Files.move(temp, target.toPath(), StandardCopyOption.ATOMIC_MOVE, REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+          Files.move(temp, target.toPath(), REPLACE_EXISTING)
+        }
+        logger.lifecycle("Verified downloaded JHDF5 artifact $name from release $jhdf5ReleaseTag")
+        return target
+      }
+      if (mismatched) throw jhdf5Mismatch(name)
+      logger.warn("Retrying JHDF5 download $name after incorrect SHA-256")
+      mismatched = true
+    } finally {
+      Files.deleteIfExists(temp)
+    }
   }
 }
 
-fun downloadedJhdf5JarFile(): File? {
-  if (useMavenJhdf5 || jhdf5SourceMode == "local") {
-    return null
+fun downloadFile(name: String, url: String, priorMismatch: Boolean = false): File? {
+  val expected = jhdf5Pin(name)
+  val projectCache = gradle.startParameter.projectCacheDir ?: file(".gradle")
+  val base = projectCache.resolve("jhdf5")
+  // Preserve the original cache location and isolate tags with different contents.
+  val directory = if (jhdf5ReleaseTag == "release-artifacts") base else base.resolve(jhdf5ReleaseTag)
+  Files.createDirectories(directory.toPath())
+  val target = directory.resolve(name)
+  val lock = directory.resolve("$name.lock")
+  return synchronized(lock.canonicalPath.intern()) {
+    FileChannel.open(lock.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+      channel.lock().use { fetchJhdf5File(name, url, target, expected, priorMismatch) }
+    }
   }
-  val target = file(".gradle/jhdf5/$bundledJhdf5JarName")
-  downloadFile(bundledJhdf5DownloadUrl, target, "bundled JHDF5 jar")?.let { return it }
-  if (bundledJhdf5FallbackJarName != bundledJhdf5JarName) {
-    val fallbackTarget = file(".gradle/jhdf5/$bundledJhdf5FallbackJarName")
-    return downloadFile(bundledJhdf5FallbackDownloadUrl, fallbackTarget, "fallback bundled JHDF5 jar")
-  }
-  return null
 }
 
-fun bundledJhdf5LocalJarFile(): File? = if (useMavenJhdf5) {
-  null
-} else {
-  sequenceOf(bundledJhdf5LocalJarPath, bundledJhdf5FallbackLocalJarPath)
-    .distinct()
-    .map { file(it) }
-    .firstOrNull { it.isFile }
-    ?: downloadedJhdf5JarFile()
+fun resolveJhdf5Input(path: File, artifactName: String, downloadUrl: String): File {
+  if (unpinnedLocalJhdf5 || jhdf5Sha256(path) == jhdf5Pin(artifactName)) return path
+  if (jhdf5SourceMode == "local") throw jhdf5Mismatch(artifactName)
+  // A caller may own this file. Replace it only in the managed artifact cache.
+  logger.warn("Ignoring JHDF5 input ${path.absolutePath} with incorrect SHA-256")
+  return downloadFile(artifactName, downloadUrl, priorMismatch = true) ?: throw jhdf5Mismatch(artifactName)
 }
 
-fun downloadedJhdf5NativesArchiveFile(): File? {
-  if (useMavenJhdf5 || jhdf5SourceMode == "local" || !preferBundledJhdf5NativesArchive) {
-    return null
+fun bundledJhdf5LocalJarFile(): File? {
+  if (useMavenJhdf5) return null
+  val local = sequenceOf(bundledJhdf5LocalJarPath, bundledJhdf5FallbackLocalJarPath)
+    .map { file(it) }.firstOrNull { it.isFile }
+  if (local != null) {
+    return if (local.name == bundledJhdf5FallbackJarName)
+      resolveJhdf5Input(local, bundledJhdf5FallbackJarName, bundledJhdf5FallbackDownloadUrl)
+    else resolveJhdf5Input(local, bundledJhdf5JarName, bundledJhdf5DownloadUrl)
   }
-  val target = file(".gradle/jhdf5/$bundledJhdf5NativesArchiveName")
-  return downloadFile(bundledJhdf5NativesArchiveDownloadUrl, target, "bundled JHDF5 native archive")
+  if (jhdf5SourceMode == "local") return null
+  return downloadFile(bundledJhdf5JarName, bundledJhdf5DownloadUrl)
+    ?: if (bundledJhdf5FallbackJarName != bundledJhdf5JarName)
+      downloadFile(bundledJhdf5FallbackJarName, bundledJhdf5FallbackDownloadUrl) else null
 }
 
-fun bundledJhdf5NativesArchiveFile(): File? = if (useMavenJhdf5) {
-  null
-} else {
-  file(bundledJhdf5NativesArchivePath)
-    .takeIf { it.isFile }
-    ?: downloadedJhdf5NativesArchiveFile()
+fun bundledJhdf5NativesArchiveFile(): File? {
+  if (useMavenJhdf5) return null
+  val local = file(bundledJhdf5NativesArchivePath)
+  if (local.isFile) return resolveJhdf5Input(local, bundledJhdf5NativesArchiveName, bundledJhdf5NativesArchiveDownloadUrl)
+  if (jhdf5SourceMode == "local" || !preferBundledJhdf5NativesArchive) return null
+  return downloadFile(bundledJhdf5NativesArchiveName, bundledJhdf5NativesArchiveDownloadUrl)
+}
+
+tasks.register("verifyJhdf5Pins") {
+  group = "verification"
+  description = "Verify the selected release's slim JHDF5 jar, fallback jar and native archive by SHA-256."
+  doLast {
+    if (useMavenJhdf5 || unpinnedLocalJhdf5) {
+      throw GradleException("verifyJhdf5Pins requires pinned JHDF5 release inputs")
+    }
+    bundledJhdf5LocalJarFile()
+    bundledJhdf5NativesArchiveFile()
+    val urls = mapOf(
+      bundledJhdf5JarName to bundledJhdf5DownloadUrl,
+      bundledJhdf5FallbackJarName to bundledJhdf5FallbackDownloadUrl,
+      bundledJhdf5NativesArchiveName to bundledJhdf5NativesArchiveDownloadUrl,
+    )
+    for (name in jhdf5ReleasePins.getValue(jhdf5ReleaseTag).keys) {
+      val url = urls[name] ?: "$jhdf5ReleaseBase/$name"
+      if (downloadFile(name, url) == null) throw GradleException("Could not verify JHDF5 release artifact $name")
+    }
+    logger.lifecycle("Verified JHDF5 SHA-256 pins for release $jhdf5ReleaseTag")
+  }
 }
 
 val runtimeJhdf5NativesArchiveFile = layout.buildDirectory.file("jhdf5-runtime/$bundledJhdf5NativesArchiveName")
@@ -540,15 +636,10 @@ dependencies {
     implementation(files(localJhdf5Jar))
     logger.lifecycle("Using bundled JHDF5 jar from ${localJhdf5Jar.absolutePath}")
   } else {
-    val message = if (useMavenJhdf5) {
-      "HICT_JHDF5_SOURCE_MODE=${jhdf5SourceMode}; using published cisd:jhdf5:19.04.1 from Maven repositories by explicit request."
-    } else {
-      "No bundled JHDF5 jar is available at ${bundledJhdf5LocalJarPath} and ${bundledJhdf5DownloadUrl} could not be downloaded; using published cisd:jhdf5:19.04.1 from Maven repositories."
+    if (!useMavenJhdf5) {
+      throw GradleException("No verified JHDF5 jar available for $jhdf5SourceMode mode. Set HICT_JHDF5_SOURCE_MODE=maven to explicitly use Maven.")
     }
-    if (requireBundledJhdf5) {
-      throw GradleException(message)
-    }
-    logger.lifecycle(message)
+    logger.lifecycle("Using published cisd:jhdf5:19.04.1 from Maven repositories by explicit request.")
     implementation("cisd:jhdf5:19.04.1")
   }
 
@@ -1453,6 +1544,8 @@ val prepareRuntimeJhdf5NativesArchive = tasks.register("prepareRuntimeJhdf5Nativ
   group = "build"
   description = "Create the smaller JHDF5 native sidecar archive used by HiCT portable releases."
   inputs.property("runtimeJhdf5NativePlatforms", runtimeJhdf5NativePlatforms.joinToString(","))
+  inputs.property("jhdf5ReleaseTag", jhdf5ReleaseTag)
+  inputs.files(provider { listOfNotNull(bundledJhdf5NativesArchiveFile()) })
   outputs.file(runtimeJhdf5NativesArchiveFile)
   doLast {
     val sourceArchive = bundledJhdf5NativesArchiveFile()
@@ -1460,6 +1553,7 @@ val prepareRuntimeJhdf5NativesArchive = tasks.register("prepareRuntimeJhdf5Nativ
       if (preferBundledJhdf5NativesArchive || requireBundledJhdf5) {
         throw GradleException("JHDF5 native archive is required but was not found at $bundledJhdf5NativesArchivePath")
       }
+      Files.deleteIfExists(runtimeJhdf5NativesArchiveFile.get().asFile.toPath())
       logger.lifecycle("Skipping runtime JHDF5 native archive preparation because no native archive is configured.")
       return@doLast
     }

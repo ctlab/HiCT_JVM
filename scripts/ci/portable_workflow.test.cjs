@@ -24,6 +24,21 @@ function condition(name, overrides = {}) {
   });
 }
 const manual = { event_name: 'workflow_dispatch', ref_name: 'jvm-sfx-native' };
+test('portable release builds verify JHDF5 before packaging on every platform', () => {
+  assert.match(workflow, /^  HICT_JHDF5_SOURCE_MODE: "release"$/m);
+  assert.match(workflow, /^  HICT_REQUIRE_BUNDLED_JHDF5: "1"$/m);
+  assert.doesNotMatch(workflow, /inputs\.jhdf5_source_mode|HICT_USE_MAVEN_JHDF5/);
+  for (const platform of platforms) {
+    const packaging = job(platform);
+    const resolver = platform === 'windows-portable' ? 'resolve_jhdf5_jar.ps1' : 'resolve_jhdf5_jar.sh';
+    assert.ok(packaging.includes(resolver), `${platform} must verify the pinned artifacts`);
+  }
+  const container = fs.readFileSync('scripts/ci/linux_container_build.sh', 'utf8');
+  assert.match(container, /^  -e HICT_JHDF5_RELEASE_TAG$/m);
+  assert.match(container, /^  -e HICT_REQUIRE_BUNDLED_JHDF5=1$/m);
+  assert.match(container, /\.\/gradlew .*verifyBundledJhdf5Payload shadowJar/);
+});
+
 test('early publication is a manual boolean, default disabled', () => {
   assert.match(workflow, /publish_before_tests:\n(?:        .*\n)*?        type: boolean\n(?:        .*\n)*?        default: false/);
   assert.ok(condition('publish-release-assets'));

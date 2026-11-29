@@ -62,6 +62,9 @@ common_docker_args=(
   -e HICTK_REF="${HICTK_REF:-v2.2.0}"
   -e MINIMAP2_REF="${MINIMAP2_REF:-v2.31}"
   -e MM2PLUS_REF="${MM2PLUS_REF:-v1.2}"
+  -e HICT_JHDF5_SOURCE_MODE=release
+  -e HICT_REQUIRE_BUNDLED_JHDF5=1
+  -e HICT_JHDF5_RELEASE_TAG
   -e HICT_WEBUI_REF="${HICT_WEBUI_REF:-same-as-jvm}"
   -e HICT_LINUX_ABI_MODE="${abi_mode}"
   -e HICTK_CONAN_HOME="${HICTK_CONAN_HOME:-${repo_root}/.cache/hictk-conan/linux_x86_64-${abi_mode}}"
@@ -205,7 +208,7 @@ case "${HICT_CONTAINER_TARGET}" in
     install_temurin_jdk21
     java -version
     javac -version
-    ./gradlew -PrequireBundledWebUI=true shadowJar -x buildWebUI -x copyWebUI --no-daemon
+    ./gradlew -PrequireBundledWebUI=true verifyBundledJhdf5Payload shadowJar -x buildWebUI -x copyWebUI --no-daemon
     ./gradlew --stop || true
     ;;
   *) echo "Unknown manylinux target: ${HICT_CONTAINER_TARGET}" >&2; exit 1 ;;

@@ -45,7 +45,7 @@ jobs:
       - name: Compile full JVM, build fat JAR, and check edit/render contracts
         shell: bash
         run: >-
-          bash ./gradlew test
+          bash ./gradlew verifyJhdf5Pins test
           testNativeProcessingBaseline shadowJar -PrequireBundledWebUI=true --no-daemon
       - name: Audit macOS JNI deployment targets and relocatable install names
         if: runner.os == 'macOS'

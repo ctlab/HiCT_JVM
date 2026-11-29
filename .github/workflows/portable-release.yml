@@ -107,25 +107,9 @@ on:
         default: ""
         type: string
       jhdf5_release_tag:
-        description: "JHDF5 release tag containing the split slim jar and natives archive"
-        required: true
-        default: "release-artifacts"
+        description: "Optional JHDF5 release tag with SHA-256 pins in this HiCT revision"
+        required: false
         type: string
-      jhdf5_ref:
-        description: "Branch/ref in the JHDF5 repo to use when jhdf5_source_mode=artifact"
-        required: true
-        default: "jhdf5-with-plugins-configuration-snapshot"
-        type: string
-      jhdf5_source_mode:
-        description: "JHDF5 source: release assets by default, workflow artifact/local, or Maven fallback by explicit request"
-        required: true
-        default: "release"
-        type: choice
-        options:
-          - "artifact"
-          - "release"
-          - "local"
-          - "maven"
 
 permissions:
   contents: write
@@ -138,13 +122,9 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   GRADLE_OPTS: "-Dorg.gradle.daemon=false"
-  HICT_JHDF5_REPO: "AxisAlexNT/jhdf5-with-plugins-configuration-snapshot"
-  HICT_JHDF5_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.jhdf5_ref || 'jhdf5-with-plugins-configuration-snapshot' }}
-  HICT_JHDF5_JAR_NAME: "sis-jhdf5-19.04.1-slim.jar"
-  HICT_JHDF5_FALLBACK_JAR_NAME: "sis-jhdf5-19.04.1.jar"
-  HICT_JHDF5_NATIVES_ARCHIVE_NAME: "sis-jhdf5-19.04.1-natives.tar.gz"
-  HICT_JHDF5_LOCAL_JAR: "src/main/resources/libs/sis-jhdf5-19.04.1-slim.jar"
-  HICT_JHDF5_NATIVES_ARCHIVE: "src/main/resources/libs/sis-jhdf5-19.04.1-natives.tar.gz"
+  HICT_JHDF5_SOURCE_MODE: "release"
+  HICT_REQUIRE_BUNDLED_JHDF5: "1"
+  HICT_JHDF5_RELEASE_TAG: ${{ inputs.jhdf5_release_tag }}
 
 jobs:
   resolve-webui:
@@ -238,8 +218,6 @@ jobs:
       HICT_PORTABLE_ARTIFACT_SUFFIX: ${{ matrix.artifact_suffix }}
       HICT_GLIBC_MAX: "2.17"
       HICTK_CONAN_BUILD_POLICY: "*"
-      HICT_JHDF5_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.jhdf5_release_tag || 'release-artifacts' }}
-      HICT_JHDF5_SOURCE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.jhdf5_source_mode || 'release' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -257,36 +235,6 @@ jobs:
         run: |
           python scripts/ci/test_release_version.py
           python scripts/ci/set_release_version.py --github-env
-
-      - name: Download published JHDF5 jar
-        if: ${{ env.HICT_JHDF5_SOURCE_MODE == 'artifact' || env.HICT_JHDF5_SOURCE_MODE == 'release' }}
-        run: |
-          set -euo pipefail
-          mkdir -p src/main/resources/libs
-          tmp_jar="$(mktemp)"
-          tmp_natives="$(mktemp)"
-          jar_downloaded=false
-          natives_downloaded=false
-          if [[ "${HICT_JHDF5_RELEASE_TAG}" == "latest" ]]; then
-            jar_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/latest/${HICT_JHDF5_JAR_NAME}"
-            natives_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/latest/${HICT_JHDF5_NATIVES_ARCHIVE_NAME}"
-          else
-            jar_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/${HICT_JHDF5_RELEASE_TAG}/${HICT_JHDF5_JAR_NAME}"
-            natives_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/${HICT_JHDF5_RELEASE_TAG}/${HICT_JHDF5_NATIVES_ARCHIVE_NAME}"
-          fi
-          if curl -fL --retry 5 -o "${tmp_jar}" "${jar_url}"; then
-            jar_downloaded=true
-          fi
-          if curl -fL --retry 5 -o "${tmp_natives}" "${natives_url}"; then
-            natives_downloaded=true
-          fi
-          if [[ "${jar_downloaded}" == "true" && "${natives_downloaded}" == "true" ]]; then
-            mv "${tmp_jar}" "src/main/resources/libs/${HICT_JHDF5_JAR_NAME}"
-            mv "${tmp_natives}" "src/main/resources/libs/${HICT_JHDF5_NATIVES_ARCHIVE_NAME}"
-          else
-            rm -f "${tmp_jar}" "${tmp_natives}"
-            echo "::warning::Failed to download split JHDF5 assets (${jar_url}, ${natives_url}); resolver step will try workflow artifact and then Maven/legacy fallback."
-          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
@@ -307,7 +255,7 @@ jobs:
           java-version: "21"
           cache: gradle
 
-      - name: Resolve JHDF5 jar or Maven fallback
+      - name: Verify the pinned JHDF5 artifacts
         shell: bash
         run: bash scripts/ci/resolve_jhdf5_jar.sh
 
@@ -809,8 +757,6 @@ jobs:
       HICTK_CONAN_HOME: ${{ github.workspace }}\.cache\hictk-conan\windows_x86_64
       HICT_WINDOWS_EXE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_exe_mode || 'custom' }}
       HICT_REQUIRE_NATIVE_PROCESSING_VARIANTS: "1"
-      HICT_JHDF5_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.jhdf5_release_tag || 'release-artifacts' }}
-      HICT_JHDF5_SOURCE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.jhdf5_source_mode || 'release' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -840,43 +786,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/ci/set_release_version.py --github-env
 
-      - name: Download published JHDF5 jar
-        shell: pwsh
-        if: ${{ env.HICT_JHDF5_SOURCE_MODE == 'artifact' || env.HICT_JHDF5_SOURCE_MODE == 'release' }}
-        run: |
-          $jarDir = "src\main\resources\libs"
-          New-Item -ItemType Directory -Force -Path $jarDir | Out-Null
-          $tmpJar = Join-Path $env:RUNNER_TEMP "jhdf5.jar"
-          $tmpNatives = Join-Path $env:RUNNER_TEMP "jhdf5-natives.tar.gz"
-          $jarDownloaded = $false
-          $nativesDownloaded = $false
-          if ($env:HICT_JHDF5_RELEASE_TAG -eq "latest") {
-            $jarUrl = "https://github.com/$env:HICT_JHDF5_REPO/releases/download/latest/$env:HICT_JHDF5_JAR_NAME"
-            $nativesUrl = "https://github.com/$env:HICT_JHDF5_REPO/releases/download/latest/$env:HICT_JHDF5_NATIVES_ARCHIVE_NAME"
-          } else {
-            $jarUrl = "https://github.com/$env:HICT_JHDF5_REPO/releases/download/$env:HICT_JHDF5_RELEASE_TAG/$env:HICT_JHDF5_JAR_NAME"
-            $nativesUrl = "https://github.com/$env:HICT_JHDF5_REPO/releases/download/$env:HICT_JHDF5_RELEASE_TAG/$env:HICT_JHDF5_NATIVES_ARCHIVE_NAME"
-          }
-          try {
-            Invoke-WebRequest -Uri $jarUrl -OutFile $tmpJar
-            $jarDownloaded = $true
-          } catch {
-            Write-Host "::warning::Failed to download $jarUrl."
-          }
-          try {
-            Invoke-WebRequest -Uri $nativesUrl -OutFile $tmpNatives
-            $nativesDownloaded = $true
-          } catch {
-            Write-Host "::warning::Failed to download $nativesUrl."
-          }
-          if ($jarDownloaded -and $nativesDownloaded) {
-            Move-Item -Force $tmpJar (Join-Path $jarDir $env:HICT_JHDF5_JAR_NAME)
-            Move-Item -Force $tmpNatives (Join-Path $jarDir $env:HICT_JHDF5_NATIVES_ARCHIVE_NAME)
-          } else {
-            Remove-Item -Force -ErrorAction SilentlyContinue $tmpJar, $tmpNatives
-            Write-Host "::warning::Resolver step will try workflow artifact and then Maven/legacy fallback."
-          }
-
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
@@ -896,7 +805,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Resolve JHDF5 jar or Maven fallback
+      - name: Verify the pinned JHDF5 artifacts
         shell: pwsh
         run: .\scripts\ci\resolve_jhdf5_jar.ps1
 
@@ -1549,8 +1458,6 @@ jobs:
       HICT_EXPECTED_TOOLCHAIN_SOURCES: ${{ needs.resolve-webui.outputs.toolchain_sources }}
       HICTK_CONAN_HOME: ${{ github.workspace }}/.cache/hictk-conan/darwin_arm64
       HICT_REQUIRE_NATIVE_PROCESSING_VARIANTS: "1"
-      HICT_JHDF5_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.jhdf5_release_tag || 'release-artifacts' }}
-      HICT_JHDF5_SOURCE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.jhdf5_source_mode || 'release' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -1570,35 +1477,6 @@ jobs:
           python3 scripts/ci/test_macos_compatibility.py
           python3 scripts/ci/set_release_version.py --github-env
 
-      - name: Download published JHDF5 jar
-        if: ${{ env.HICT_JHDF5_SOURCE_MODE == 'artifact' || env.HICT_JHDF5_SOURCE_MODE == 'release' }}
-        run: |
-          set -euo pipefail
-          mkdir -p src/main/resources/libs
-          tmp_jar="$(mktemp)"
-          tmp_natives="$(mktemp)"
-          jar_downloaded=false
-          natives_downloaded=false
-          if [[ "${HICT_JHDF5_RELEASE_TAG}" == "latest" ]]; then
-            jar_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/latest/${HICT_JHDF5_JAR_NAME}"
-            natives_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/latest/${HICT_JHDF5_NATIVES_ARCHIVE_NAME}"
-          else
-            jar_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/${HICT_JHDF5_RELEASE_TAG}/${HICT_JHDF5_JAR_NAME}"
-            natives_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/${HICT_JHDF5_RELEASE_TAG}/${HICT_JHDF5_NATIVES_ARCHIVE_NAME}"
-          fi
-          if curl -fL --retry 5 -o "${tmp_jar}" "${jar_url}"; then
-            jar_downloaded=true
-          fi
-          if curl -fL --retry 5 -o "${tmp_natives}" "${natives_url}"; then
-            natives_downloaded=true
-          fi
-          if [[ "${jar_downloaded}" == "true" && "${natives_downloaded}" == "true" ]]; then
-            mv "${tmp_jar}" "src/main/resources/libs/${HICT_JHDF5_JAR_NAME}"
-            mv "${tmp_natives}" "src/main/resources/libs/${HICT_JHDF5_NATIVES_ARCHIVE_NAME}"
-          else
-            rm -f "${tmp_jar}" "${tmp_natives}"
-            echo "::warning::Failed to download split JHDF5 assets (${jar_url}, ${natives_url}); resolver step will try workflow artifact and then Maven/legacy fallback."
-          fi
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
@@ -1616,7 +1494,7 @@ jobs:
           java-version: "21"
           cache: gradle
 
-      - name: Resolve JHDF5 jar or Maven fallback
+      - name: Verify the pinned JHDF5 artifacts
         shell: bash
         run: bash scripts/ci/resolve_jhdf5_jar.sh
       - name: Set up Rust
@@ -1838,8 +1716,6 @@ jobs:
       HICT_EXPECTED_TOOLCHAIN_SOURCES: ${{ needs.resolve-webui.outputs.toolchain_sources }}
       HICTK_CONAN_HOME: ${{ github.workspace }}/.cache/hictk-conan/darwin_x86_64
       HICT_REQUIRE_NATIVE_PROCESSING_VARIANTS: "1"
-      HICT_JHDF5_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.jhdf5_release_tag || 'release-artifacts' }}
-      HICT_JHDF5_SOURCE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.jhdf5_source_mode || 'release' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -1859,35 +1735,6 @@ jobs:
           python3 scripts/ci/test_macos_compatibility.py
           python3 scripts/ci/set_release_version.py --github-env
 
-      - name: Download published JHDF5 jar
-        if: ${{ env.HICT_JHDF5_SOURCE_MODE == 'artifact' || env.HICT_JHDF5_SOURCE_MODE == 'release' }}
-        run: |
-          set -euo pipefail
-          mkdir -p src/main/resources/libs
-          tmp_jar="$(mktemp)"
-          tmp_natives="$(mktemp)"
-          jar_downloaded=false
-          natives_downloaded=false
-          if [[ "${HICT_JHDF5_RELEASE_TAG}" == "latest" ]]; then
-            jar_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/latest/${HICT_JHDF5_JAR_NAME}"
-            natives_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/latest/${HICT_JHDF5_NATIVES_ARCHIVE_NAME}"
-          else
-            jar_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/${HICT_JHDF5_RELEASE_TAG}/${HICT_JHDF5_JAR_NAME}"
-            natives_url="https://github.com/${HICT_JHDF5_REPO}/releases/download/${HICT_JHDF5_RELEASE_TAG}/${HICT_JHDF5_NATIVES_ARCHIVE_NAME}"
-          fi
-          if curl -fL --retry 5 -o "${tmp_jar}" "${jar_url}"; then
-            jar_downloaded=true
-          fi
-          if curl -fL --retry 5 -o "${tmp_natives}" "${natives_url}"; then
-            natives_downloaded=true
-          fi
-          if [[ "${jar_downloaded}" == "true" && "${natives_downloaded}" == "true" ]]; then
-            mv "${tmp_jar}" "src/main/resources/libs/${HICT_JHDF5_JAR_NAME}"
-            mv "${tmp_natives}" "src/main/resources/libs/${HICT_JHDF5_NATIVES_ARCHIVE_NAME}"
-          else
-            rm -f "${tmp_jar}" "${tmp_natives}"
-            echo "::warning::Failed to download split JHDF5 assets (${jar_url}, ${natives_url}); resolver step will try workflow artifact and then Maven/legacy fallback."
-          fi
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
@@ -1905,7 +1752,7 @@ jobs:
           java-version: "21"
           cache: gradle
 
-      - name: Resolve JHDF5 jar or Maven fallback
+      - name: Verify the pinned JHDF5 artifacts
         shell: bash
         run: bash scripts/ci/resolve_jhdf5_jar.sh
       - name: Set up Rust
