@@ -138,6 +138,11 @@ def install_download_picker(page):
     })();''')
 
 
+def standalone_update_status_unavailable(response):
+    return (response.status == 404 and response.request.method == "GET"
+            and urlsplit(response.url).path == "/update/status")
+
+
 class BrowserCheck:
     def __init__(self, page, output, *, writable_picker=True):
         # Normal map/sequence checks use a writable picker backed by browser downloads.

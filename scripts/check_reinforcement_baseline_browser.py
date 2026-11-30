@@ -5,13 +5,12 @@ Use --release-gate to enforce the declared frame and input acknowledgement limit
 The two samples use a fresh browser and a repeat in that browser with retained
 server and OS caches.
 """
-from sequence_browser_harness import configure_test_api
+from sequence_browser_harness import configure_test_api, standalone_update_status_unavailable
 import argparse
 import json
 import platform
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -61,8 +60,7 @@ def main():
 
         def record_http_error(response):
             # Update status is optional in the standalone browser session.
-            if (response.status == 404 and response.request.method == "GET"
-                    and urlsplit(response.url).path == "/update/status"):
+            if standalone_update_status_unavailable(response):
                 return
             if response.status >= 400:
                 http_errors.append({"url": response.url, "status": response.status})

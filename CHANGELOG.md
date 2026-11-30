@@ -4,6 +4,8 @@
 
 - Fit the colour range of an additional contact map at sequence zoom.
 
+- Explain failed assembly requests when the server connection closes and keep their diagnostics available.
+
 - Qualify browser responsiveness on standalone HiCT servers, where the Launcher update status is unavailable.
 
 ### Install and update

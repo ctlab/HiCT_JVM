@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verify failed manual replacement retains the live map and its linked sources."""
-from sequence_browser_harness import configure_test_api
+from sequence_browser_harness import configure_test_api, standalone_update_status_unavailable
 import argparse
 import json
 import time
@@ -29,7 +29,8 @@ def main():
         page.on('pageerror', lambda error: result['pageErrors'].append(str(error)))
         page.on('response', lambda response: result['unexpectedHttpErrors'].append(
             {'url': response.url, 'status': response.status})
-            if response.status >= 400 and not response.url.endswith('/open') else None)
+            if response.status >= 400 and not response.url.endswith('/open')
+            and not standalone_update_status_unavailable(response) else None)
         try:
             page.goto(args.url)
             page.wait_for_function('window.__hictBenchmark')
