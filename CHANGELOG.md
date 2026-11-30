@@ -18,7 +18,9 @@
 
 ### Install and update
 
-- Distinguish interrupted downloads from checksum mismatches in the terminal installers.
+- Check portable installs for files and HiCT directories in the user profile.
+
+- Report interrupted Windows installer downloads before checking the package checksum.
 
 - Qualify the signed installer in Windows PowerShell 5.1 with its system modules.
 

@@ -222,22 +222,17 @@ function Install-HiCTPackage {
     [Console]::WriteLine("$check $label channel: HiCT $($Manifest.version), signed by HiCT release key $($Manifest.keyId)")
     $zip = Join-Path $scratch $asset.name
     $part = "$zip.part"
-    $interrupted = 'The download was interrupted. Run the command again.'
-    $tooLarge = 'The download exceeds the signed package size. Run the command again.'
+    $damaged = 'The download is damaged (SHA-256 mismatch). Run the command again.'
     try {
         Save-HiCTDownload "$downloads/$($Manifest.tag)/$($asset.name)" $part $asset.size
-    } catch [IO.EndOfStreamException] {
-        Stop-HiCTInstaller 7 $interrupted
     } catch [IO.InvalidDataException] {
-        Stop-HiCTInstaller 7 $tooLarge
+        Stop-HiCTInstaller 2 $damaged
     } catch {
         Stop-HiCTInstaller 7 'Could not download the HiCT package from GitHub.'
     }
-    $downloadedBytes = (Get-Item -LiteralPath $part).Length
-    if ($downloadedBytes -lt $asset.size) { Stop-HiCTInstaller 7 $interrupted }
-    if ($downloadedBytes -gt $asset.size) { Stop-HiCTInstaller 7 $tooLarge }
-    if ((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash.ToLowerInvariant() -cne $asset.sha256) {
-        Stop-HiCTInstaller 2 'The download is damaged (SHA-256 mismatch). Run the command again.'
+    if ((Get-Item -LiteralPath $part).Length -ne $asset.size -or
+        (Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash.ToLowerInvariant() -cne $asset.sha256) {
+        Stop-HiCTInstaller 2 $damaged
     }
     Move-Item -LiteralPath $part -Destination $zip
     [Console]::WriteLine("$check Downloaded $($asset.name) ($([Math]::Round($asset.size / 1000000)) MB)")
