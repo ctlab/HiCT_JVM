@@ -67,6 +67,8 @@ public final class SettingsCatalog {
     setting("browserMode", GENERAL, "General", "Open HiCT in", "If the HiCT window cannot start on this computer, the system browser is used.", ENUM, "tauri", false),
     setting("openAfterStart", GENERAL, "General", "Open HiCT when the server has started", "", BOOL, "true", false),
     setting("theme", GENERAL, "General", "Appearance", "Applies to the Launcher. The map viewer has its own theme setting.", ENUM, "system", false),
+    setting("updateCheckOnStart", UPDATES, "Updates", "Check for updates when the Launcher starts (once a day)", "", BOOL, "true", false),
+    setting("updateChannel", UPDATES, "Updates", "Channel", "Development gets every test build from the jvm-sfx-native branch. It is signed with a separate development key.", ENUM, "stable", false),
     setting("logLevel", GENERAL, "General", "Log detail", "Detailed and Debug make the log much longer. Use them when reporting a problem.", ENUM, "INFO", false),
     setting("nativeProcessingMode", PERFORMANCE, "Performance", "Native processing", "Choose Java only to diagnose a crash.", ENUM, "auto", false)
   );
@@ -82,6 +84,7 @@ public final class SettingsCatalog {
       case "browserMode" -> "HICT_BROWSER_MODE";
       case "logLevel" -> "HICT_LOG_LEVEL";
       case "nativeProcessingMode" -> "HICT_LAUNCHER_NATIVE_MODE";
+      case "updateCheckOnStart" -> "HICT_UPDATE_DISABLE";
       default -> key;
     };
   }

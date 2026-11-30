@@ -59,9 +59,10 @@ public final class UpdateClient {
 
     public String version() { return manifest.version(); }
     public long bytes() { return asset.size(); }
+    public List<String> notes() { return manifest.notes(); }
     public URI releasePage() { return URI.create(RELEASE_PAGE + "/tag/" + manifest.tag()); }
     String channelId() { return channelName(channel); }
-    String keyId() { return manifest.keyId(); }
+    public String keyId() { return manifest.keyId(); }
     String installedVersion() { return installedVersion; }
   }
 
@@ -120,8 +121,47 @@ public final class UpdateClient {
   private final FreeSpace space;
 
   public UpdateClient(InstallPaths paths, String runningVersion) throws IOException, GeneralSecurityException {
-    this(new GitHubUpdateTransport(runningVersion), new UpdateKeyrings(paths.root(), KeyringVerifier.testOrEmbedded()),
-      Clock.systemUTC(), UnaryOperator.identity(), platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace());
+    this(updateEndpoint(), paths, runningVersion);
+  }
+
+  private UpdateClient(URI origin, InstallPaths paths, String runningVersion) throws IOException, GeneralSecurityException {
+    this(transport(origin, runningVersion), new UpdateKeyrings(paths.root(), KeyringVerifier.testOrEmbedded()),
+      Clock.systemUTC(), origin == null ? UnaryOperator.identity() : url -> origin.resolve(url.getRawPath()
+        + (url.getRawQuery() == null ? "" : "?" + url.getRawQuery())),
+      platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace());
+  }
+
+  private static URI updateEndpoint() throws IOException {
+    String override = System.getenv("HICT_UPDATE_BASE_URL");
+    if (override == null || override.isBlank()) return null;
+    if (!Boolean.getBoolean("hict.update.allowTestEndpoint")) {
+      throw new IOException("A test update endpoint was refused.");
+    }
+    try {
+      URI base = URI.create(override);
+      if (!"https".equals(base.getScheme()) || base.getHost() == null
+          || !Set.of("127.0.0.1", "[::1]", "localhost").contains(base.getHost())
+          || base.getPort() < 1 || base.getRawUserInfo() != null || base.getRawQuery() != null
+          || base.getFragment() != null || !Set.of("", "/").contains(base.getRawPath())) {
+        throw new IOException("The test update endpoint must be loopback HTTPS.");
+      }
+      System.err.println("\033[31mTEST UPDATE ENDPOINT\033[0m");
+      return base;
+    } catch (IllegalArgumentException failure) {
+      throw new IOException("Invalid test update endpoint.", failure);
+    }
+  }
+
+  private static GitHubUpdateTransport transport(URI origin, String version) {
+    if (origin == null) return new GitHubUpdateTransport(version);
+    var http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+      .followRedirects(java.net.http.HttpClient.Redirect.NEVER).build();
+    return new GitHubUpdateTransport(http,
+      uri -> origin.getHost().equals(uri.getHost()) && origin.getPort() == uri.getPort(), version);
+  }
+
+  public KeyringVerifier.Keyring currentKeys(String runningVersion) throws IOException {
+    return keyrings.load(UpdateVersion.parse(runningVersion).major());
   }
 
   public static long installedBuildNumber() throws IOException {

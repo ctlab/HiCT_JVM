@@ -225,6 +225,9 @@ def seal_release(args, secret):
             render(args.tag, args.dist / "hict-unpack-linux-x86_64", args.keys, args.output)
             manifest = manifest_for(args.dist, channel=args.channel, tag=args.tag, version=args.version,
                                     build=args.build, key_id=key["id"], published=args.published)
+            if getattr(args, "notes", None):
+                _, _, changes = args.notes.read_text(encoding="utf-8").partition("\n### Changelog\n")
+                manifest["notes"] = [line[2:302] for line in changes.splitlines() if line.startswith("- ")][:6]
             for name in ("install-hict.sh", "install-hict.ps1"):
                 manifest["assets"].append(describe_asset(args.output / name, INSTALLER_ROLES[name]))
             manifest["assets"].sort(key=lambda asset: asset["name"])
@@ -265,6 +268,7 @@ def main():
     subcommands.choices["build"].add_argument("--key-id", required=True)
     seal = subcommands.choices["seal"]
     seal.add_argument("--output", required=True, type=Path)
+    seal.add_argument("--notes", type=Path)
     for command in ("sign", "verify", "seal"):
         action = subcommands.choices.get(command) or subcommands.add_parser(command)
         action.add_argument("--keys", required=True, type=Path)

@@ -73,6 +73,15 @@ public final class ServerProcess {
     }
   }
 
+  public static void stopForUpdate(Process process, HttpClient client, URI uri, String token, Consumer<String> log)
+    throws IOException, InterruptedException {
+    if (!process.isAlive()) return;
+    if (!requestGracefulShutdown(client, uri, token, log) || !process.waitFor(30, TimeUnit.SECONDS)) {
+      throw new IOException("HiCT did not finish shutting down. Try again after stopping the server.");
+    }
+    log.accept("HiCT finished cleaning up and stopped.");
+  }
+
   private static boolean requestGracefulShutdown(HttpClient client, URI uri, String token, Consumer<String> log) throws InterruptedException {
     if (uri == null || token == null) return false;
     final var request = HttpRequest.newBuilder(uri)

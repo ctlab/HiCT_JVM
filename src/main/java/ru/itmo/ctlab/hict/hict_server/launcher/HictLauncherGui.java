@@ -32,6 +32,8 @@ import ru.itmo.ctlab.hict.hict_server.launcher.core.NativeBackends;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess.SessionStatus;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdates;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdateUi;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.UpdateClient;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallationDialogs;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.FormBuilder;
@@ -283,6 +285,9 @@ public final class HictLauncherGui {
     private Timer statusTimer;
     private Timer updateStartupDeadline;
     private volatile boolean pendingUpdateStart;
+    private LauncherUpdateUi updateUi;
+    private volatile boolean resumePromptShown;
+    private volatile boolean restartServerAfterUpdateFailure;
     private volatile Process serverProcess;
     private String serverShutdownToken;
     private URI serverShutdownUri;
@@ -335,6 +340,7 @@ public final class HictLauncherGui {
       this.installationDialogs = new InstallationDialogs(this.frame, this.installation,
         () -> safeNormalizePath(getFieldValue("DATA_DIR")), this::suggestedPortableDataDirectory,
         this::chooseInstallationData, () -> !isProcessAlive(), () -> shutdownAndClose(false));
+      this.updateUi = createUpdateUi();
       this.frame.setContentPane(createMainPanel());
       configureShortcuts();
       this.frame.addWindowListener(new WindowAdapter() {
@@ -376,6 +382,74 @@ public final class HictLauncherGui {
       }
       this.installationDialogs.opened(this.uninstallRequested);
       beginPendingUpdateStart();
+      if (!this.uninstallRequested) this.updateUi.opened();
+    }
+
+    private LauncherUpdateUi createUpdateUi() {
+      return new LauncherUpdateUi(this.frame, this.launcherVersion, this.installation, new LauncherUpdateUi.Host() {
+        @Override public UpdateClient.Channel channel() {
+          return "development".equals(settings.getProperty("updateChannel", defaultUpdateChannel()))
+            ? UpdateClient.Channel.DEVELOPMENT : UpdateClient.Channel.STABLE;
+        }
+
+        @Override public boolean checkOnStart() { return getBooleanSetting("updateCheckOnStart", true); }
+        @Override public boolean mapOpen() { return isProcessAlive() && sessionStatus.filename() != null; }
+        @Override public Path dataDirectory() { return safeNormalizePath(getFieldValue("DATA_DIR")); }
+        @Override public void log(String message) { appendLauncherLog(message); }
+
+        @Override public void stopForRestart(boolean save) throws IOException, InterruptedException {
+          var process = serverProcess;
+          restartServerAfterUpdateFailure = false;
+          if (process == null || !process.isAlive()) return;
+          if (save) {
+            new LauncherUpdates(installation).saveOpenSession(httpClient, URI.create(apiUrl("/version")));
+          }
+          if (serverProcess != process) throw new IOException("The running HiCT server changed. Please try again.");
+          stopRequested = true;
+          try {
+            ServerProcess.stopForUpdate(process, httpClient, serverShutdownUri, serverShutdownToken, this::log);
+          } catch (IOException | InterruptedException failure) {
+            stopRequested = false;
+            throw failure;
+          }
+          stopBundledBrowsers("before restarting HiCT");
+          if (serverProcess == process) serverProcess = null;
+          restartServerAfterUpdateFailure = true;
+        }
+
+        @Override public void restartFailed() {
+          if (restartServerAfterUpdateFailure) {
+            restartServerAfterUpdateFailure = false;
+            startHiCT();
+          }
+        }
+
+        @Override public void closeAfterHandoff() {
+          if (settingsWindow != null) settingsWindow.dispose();
+          shutdownAndClose(false);
+        }
+
+        @Override public void browse(URI uri) {
+          try {
+            openSystemBrowser(uri.toString());
+          } catch (IOException failure) {
+            showError("Could not open the HiCT release page", failure);
+          }
+        }
+
+        @Override public void open(Path path) {
+          try {
+            if (!Files.isRegularFile(path)) throw new IOException("No startup log was saved.");
+            Desktop.getDesktop().open(path.toFile());
+          } catch (IOException | RuntimeException failure) {
+            showError("Could not open the update log", failure);
+          }
+        }
+      });
+    }
+
+    private String defaultUpdateChannel() {
+      return this.launcherVersion.matches("[0-9]+\\.[0-9]+\\.[0-9]+-ci1-[0-9a-f]{7}") ? "development" : "stable";
     }
 
     private void beginPendingUpdateStart() {
@@ -421,9 +495,15 @@ public final class HictLauncherGui {
 
     JPanel createMainPanel() {
       var panel = new JPanel(new BorderLayout(0, 8));
-      panel.add(createHeader(), BorderLayout.NORTH);
+      var top = new JPanel(new BorderLayout());
+      top.add(createHeader(), BorderLayout.NORTH);
+      if (this.updateUi != null) top.add(this.updateUi.banner(), BorderLayout.SOUTH);
+      panel.add(top, BorderLayout.NORTH);
       panel.add(createCenter(), BorderLayout.CENTER);
-      if (this.installationDialogs != null) panel.add(this.installationDialogs.footer(), BorderLayout.SOUTH);
+      var bottom = new JPanel(new BorderLayout());
+      if (this.installationDialogs != null) bottom.add(this.installationDialogs.footer(), BorderLayout.NORTH);
+      if (this.updateUi != null) bottom.add(this.updateUi.footer(), BorderLayout.SOUTH);
+      panel.add(bottom, BorderLayout.SOUTH);
       return panel;
     }
 
@@ -862,6 +942,7 @@ public final class HictLauncherGui {
       var panel = createSettingsPanel(dialog::dispose);
       if (this.installationDialogs != null) panel.setPageContent(SettingDescriptor.Page.INSTALLATION,
         this.installationDialogs.settingsPage(dialog));
+      if (this.updateUi != null) panel.setPageContent(SettingDescriptor.Page.UPDATES, this.updateUi.settingsPage());
       dialog.setContentPane(panel);
       dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
       dialog.getRootPane().setDefaultButton(panel.saveButton());
@@ -914,6 +995,8 @@ public final class HictLauncherGui {
         .map(mode -> new Choice(mode.wireName, mode == BrowserMode.TAURI ? "HiCT window (recommended)" : mode.label)).toList());
       options.put("theme", List.of(new Choice("system", "System"), new Choice("light", "Light"),
         new Choice("dark", "Dark")));
+      options.put("updateChannel", List.of(new Choice("stable", "Stable (recommended)"),
+        new Choice("development", "Development")));
       options.put("logLevel", List.of(new Choice("WARN", "Errors only"), new Choice("INFO", "Normal"), new Choice("DEBUG", "Detailed"), new Choice("TRACE", "Debug")));
       var nativeChoices = new ArrayList<Choice>();
       nativeChoices.add(new Choice("auto", "Fastest available — " + resolveInitialNativeProcessingMode().label));
@@ -934,12 +1017,15 @@ public final class HictLauncherGui {
         case "browserMode" -> selectedBrowserMode().wireName;
         case "logLevel" -> this.logLevel;
         case "nativeProcessingMode" -> this.settings.getProperty("nativeProcessingMode", "auto");
+        case "updateCheckOnStart" -> Boolean.toString(getBooleanSetting(descriptor.key(), true));
+        case "updateChannel" -> this.settings.getProperty(descriptor.key(), defaultUpdateChannel());
         default -> getFieldValue(descriptor.key());
       };
     }
 
     private String environmentValue(String key) {
       if (key.equals("DATA_DIR") && "1".equals(System.getenv("HICT_LAUNCHER_DEFAULT_DATA_DIR"))) return null;
+      if (key.equals("updateCheckOnStart")) return "1".equals(System.getenv("HICT_UPDATE_DISABLE")) ? "false" : null;
       return firstNonBlank(System.getenv(SettingsCatalog.environmentKey(key)));
     }
 
@@ -964,6 +1050,7 @@ public final class HictLauncherGui {
             this.settings.setProperty("nativeProcessingMode", value);
             this.nativeProcessingMode = resolveInitialNativeProcessingMode();
           }
+          case "updateCheckOnStart", "updateChannel" -> this.settings.setProperty(key, value);
           default -> {
             if (descriptor.type() == SettingDescriptor.Kind.MEMORY && !value.isBlank()) {
               long memory = PerformancePresets.memoryBytes(value);
@@ -974,6 +1061,7 @@ public final class HictLauncherGui {
         }
       }
       saveSettings();
+      if (this.updateUi != null) this.updateUi.settingsChanged();
       appendLauncherLog("Settings saved.");
       close.run();
     }
@@ -1007,6 +1095,8 @@ public final class HictLauncherGui {
       this.settings.remove("nativeProcessingMode");
       this.settings.remove("logLevel");
       this.settings.remove("browserMode");
+      this.settings.remove("updateCheckOnStart");
+      this.settings.remove("updateChannel");
       this.nativeProcessingMode = resolveInitialNativeProcessingMode();
       this.logLevel = LOG_LEVELS[resolveInitialLogLevelIndex()];
       this.openAfterStart = true;
@@ -1015,6 +1105,7 @@ public final class HictLauncherGui {
       Theme.SYSTEM.apply();
       SwingUtilities.updateComponentTreeUI(this.frame);
       saveSettings();
+      if (this.updateUi != null) this.updateUi.settingsChanged();
       appendLauncherLog("Launcher settings reset. Restart HiCT to apply them.");
       close.run();
     }
@@ -1927,6 +2018,11 @@ public final class HictLauncherGui {
           if (!process.isAlive()) SwingUtilities.invokeLater(this::failPendingUpdateStart);
           else if (reachable) acknowledgePendingUpdate();
         }
+        if (!this.pendingUpdateStart && reachable && process != null && process.isAlive()
+          && process == this.serverProcess && !this.resumePromptShown && new LauncherUpdates(this.installation).hasSavedSession()) {
+          this.resumePromptShown = true;
+          SwingUtilities.invokeLater(this::offerSavedSession);
+        }
         final SessionStatus session = reachable && process != null
           ? ServerProcess.sessionStatus(this.httpClient, apiUrl("/launcher/session"))
           : SessionStatus.EMPTY;
@@ -1939,6 +2035,26 @@ public final class HictLauncherGui {
       });
     }
 
+    private void offerSavedSession() {
+      var updates = new LauncherUpdates(this.installation);
+      String[] actions = {"Reopen the map", "Don’t reopen"};
+      int choice = JOptionPane.showOptionDialog(this.frame, "Reopen the map you had open?", "HiCT Launcher",
+        JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, actions, actions[0]);
+      if (choice < 0) return;
+      this.backgroundExecutor.submit(() -> {
+        try {
+          if (choice == 0) {
+            updates.restoreSavedSession(this.httpClient, URI.create(apiUrl("/version")));
+            SwingUtilities.invokeLater(this::openWebUi);
+          } else updates.discardSavedSession();
+        } catch (IOException failure) {
+          showError("Could not reopen the HiCT session", failure);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+        }
+      });
+    }
+
     private void acknowledgePendingUpdate() {
       try {
         if (new LauncherUpdates(this.installation).healthy(this.httpClient, URI.create(apiUrl("/version")),
@@ -1947,6 +2063,7 @@ public final class HictLauncherGui {
           SwingUtilities.invokeLater(() -> {
             this.updateStartupDeadline.stop();
             appendLauncherLog("HiCT " + this.launcherVersion + " passed its update startup check.");
+            if (this.updateUi != null) this.updateUi.updateStarted();
           });
         }
       } catch (IOException | RuntimeException failure) {
@@ -2255,6 +2372,7 @@ public final class HictLauncherGui {
         case "PROCESSED_DIR" -> defaultDataDir().resolve("processed").toString();
         case "WEBUI_ROOT", "HICT_TOOLCHAIN_DIR" -> managedDefaultValue(spec.key());
         case "browserMode" -> preferredBrowserMode().wireName;
+        case "updateChannel" -> defaultUpdateChannel();
         default -> spec.defaultValue();
       };
     }

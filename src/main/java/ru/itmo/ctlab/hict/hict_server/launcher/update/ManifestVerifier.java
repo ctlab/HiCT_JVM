@@ -45,9 +45,11 @@ final class ManifestVerifier {
   }
 
   record Asset(String platform, String name, long size, String sha256) {}
-  record Manifest(String version, long build, String tag, String keyId, Instant expires, List<Asset> assets) {
+  record Manifest(String version, long build, String tag, String keyId, Instant expires, List<Asset> assets,
+                  List<String> notes) {
     Manifest {
       assets = List.copyOf(assets);
+      notes = List.copyOf(notes);
     }
   }
 
@@ -115,7 +117,16 @@ final class ManifestVerifier {
     }
 
     List<Asset> assets = assets(root.path("assets"), version);
-    return new Manifest(version, build, tag, keyId, expires, assets);
+    var notes = new ArrayList<String>();
+    if (root.has("notes")) {
+      var values = root.path("notes");
+      if (!values.isArray() || values.size() > 6) throw invalid(version);
+      for (JsonNode note : values) {
+        if (!note.isTextual() || note.textValue().length() > 300) throw invalid(version);
+        notes.add(note.textValue());
+      }
+    }
+    return new Manifest(version, build, tag, keyId, expires, assets, notes);
   }
 
   private static List<Asset> assets(JsonNode value, String version) throws Rejected {

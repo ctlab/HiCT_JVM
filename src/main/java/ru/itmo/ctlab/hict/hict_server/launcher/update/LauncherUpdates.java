@@ -20,7 +20,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 public final class LauncherUpdates {
-  private static final int MAX_SESSION = 64 * 1024 * 1024;
+  private static final int MAX_SESSION = ru.itmo.ctlab.hict.hict_server.handlers.fileop.SessionSnapshotDecoder.MAX_BYTES;
   private final LauncherInstallation installation;
 
   public LauncherUpdates(LauncherInstallation installation) {
@@ -49,6 +49,14 @@ public final class LauncherUpdates {
       offer.channelId(), offer.keyId(), download.keys(), progress);
   }
 
+  public InstallManager.Status installForUser(UpdateClient.Download download, Path currentData,
+                                             Consumer<InstallManager.StepResult> progress) throws IOException {
+    var offer = download.offer();
+    var data = installation.defaultData(currentData, portablePackage().getParent(), true);
+    return installation.manager().installVerifiedForUser(download.file(), offer.version(), offer.channelId(),
+      offer.keyId(), download.keys(), InstallManager.Options.defaults(data, false), progress);
+  }
+
   public boolean pendingLaunch(String version) throws IOException {
     if (!installation.installed() || !version.equals(System.getenv("HICT_UPDATE_PENDING_VERSION"))) return false;
     Path marker = installation.manager().paths().root().resolve("pending.json");
@@ -71,7 +79,9 @@ public final class LauncherUpdates {
   }
 
   public void saveOpenSession(HttpClient local, URI server) throws IOException, InterruptedException {
-    var request = post(server, "/session/snapshot", HttpRequest.BodyPublishers.ofString("{}"));
+    var options = new JsonObject().put("verifyAssemblyRoundTrip", true).put("fingerprintFiles", true)
+      .put("verifyTrackDefinitions", true);
+    var request = post(server, "/session/snapshot", HttpRequest.BodyPublishers.ofString(options.encode()));
     atomicallyWrite(resumeFile(), readLocal(local, request, MAX_SESSION));
   }
 

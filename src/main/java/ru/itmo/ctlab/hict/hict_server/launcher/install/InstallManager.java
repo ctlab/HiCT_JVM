@@ -192,6 +192,32 @@ public final class InstallManager {
       progress);
   }
 
+  public Status installVerifiedForUser(Path source, String version, String channel, String keyId,
+                                       KeyringVerifier.Keyring keys, Options options, Consumer<StepResult> progress)
+    throws IOException {
+    requireVersion(version);
+    var status = status();
+    Path data = dataDirectory(options.dataDirectory());
+    validateDataLocation(data, absoluteThroughExistingParents(paths.root()));
+    return installArchive(source, data, options, null,
+      new UpdateActivation(version, status.current(), channel, keyId, keys), progress);
+  }
+
+  public void cancelPendingUpdate(String version) throws IOException {
+    locked(root -> {
+      Path marker = root.resolve("pending.json");
+      JsonObject pending = json(marker);
+      if (version.equals(pointer(root, "current")) && version.equals(pending.getString("version"))) {
+        String previous = pending.getString("previous");
+        requireVersion(previous);
+        requireInstalled(root, previous);
+        writeAtomic(root.resolve("current"), previous + "\n");
+        move(marker, root.resolve("last-update-failed.json"));
+      }
+      return null;
+    });
+  }
+
   public boolean markUpdateHealthy(String version) throws IOException {
     Path pending = paths.root().resolve("pending.json");
     if (!Files.isRegularFile(pending, LinkOption.NOFOLLOW_LINKS)) return false;
@@ -408,7 +434,7 @@ public final class InstallManager {
       throw new Failure(2, "The HiCT package is damaged: " + failure.getMessage(), failure);
     }
     String current = pointer(root, "current");
-    if (update != null && (!update.current().equals(current) || version.equals(current))) {
+    if (update != null && (!java.util.Objects.equals(update.current(), current) || version.equals(current))) {
       throw new Failure(8, "The installed HiCT version changed while the update was downloading.");
     }
     if (!options.confirmed() && current != null && compareVersions(version, current) < 0) {
@@ -665,7 +691,7 @@ public final class InstallManager {
   }
 
   private static void activate(Path root, String next, String current, UpdateActivation update) throws IOException {
-    if (update == null) {
+    if (update == null || current == null) {
       switchVersion(root, next);
       return;
     }

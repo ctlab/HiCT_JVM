@@ -2375,7 +2375,7 @@ jobs:
             --key-env "$key_env" --keys src/main/resources/update \
             --channel "$UPDATE_CHANNEL" --tag "$RELEASE_TAG" \
             --version "$RELEASE_VERSION" --build "$GITHUB_RUN_NUMBER" \
-            --published "$RELEASE_PUBLISHED" --dist release-dist --output signed-release
+            --published "$RELEASE_PUBLISHED" --dist release-dist --notes release-body.md --output signed-release
           manifest="signed-release/hict-update-${UPDATE_CHANNEL}.json"
           if [[ -s "$manifest" ]]; then
             python3 scripts/release/hict_update_manifest.py verify \

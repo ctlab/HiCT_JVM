@@ -240,7 +240,7 @@ public final class SettingsPanel extends JPanel {
     if (filter.isEmpty()) {
       addHeading(form, page.toString());
       JComponent extra = extraPages.get(page);
-      if (extra != null) form.add(extra);
+      if (extra != null && page != Page.UPDATES) form.add(extra);
       switch (page) {
         case PERFORMANCE -> {
           var choice = new SegmentedChoices<>(List.of(Preset.values()), preset, selected -> {
@@ -299,6 +299,7 @@ public final class SettingsPanel extends JPanel {
         form.add(button);
       });
     }
+    if (filter.isEmpty() && page == Page.UPDATES && extraPages.containsKey(page)) form.add(extraPages.get(page));
     if (filter.isEmpty() && extraPages.get(page) == null &&
       (page == Page.UPDATES || page == Page.INSTALLATION)) {
       form.add(wrapped(page == Page.UPDATES ? "Updates are not set up for this build." : "HiCT runs in portable mode."));
