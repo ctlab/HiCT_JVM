@@ -272,6 +272,8 @@
 
 ### Jobs, server and performance
 
+- Show converter threads and reserved memory for running matrix jobs.
+- Set a per-conversion thread count and memory limit in Advanced.
 - Make shutdown logging release checks reliable under worker interruption.
 - Follow conversion, sequence, coverage, track preparation, FASTA-only and example-download jobs in the navbar. Close busy dialogs, cancel work and open finished results from Jobs.
 - Stop native process trees and background services on shutdown. Publish completed outputs atomically and identify incomplete work. A new launch starts with fresh job state.

@@ -598,7 +598,7 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
         error,
         null,
         null,
-        "", "", List.of(), null
+        "", "", List.of(), null, null
       );
     }
 

@@ -61,13 +61,19 @@ class ConversionChildProcessTest {
   @Test
   void serverJobMatchesInProcessConversion() throws Exception {
     var reference = ReinforcementHdf5Fixture.create(api.tempDataDir, "input", List.of(4L, 10L));
-    submit("input.mcool");
+    final long requestedMemory = 512L << 20;
+    submit("input.mcool", requestedMemory);
     var job = await(j -> TERMINAL.contains(j.getString("status")), 30);
     assertEquals("finished", job.getString("status"), job.encode());
     assertEquals("input.mcool", job.getString("sourceFilename"));
     assertEquals("result.hict.hdf5", job.getString("outputFilename"));
     assertEquals("mcool-to-hict", job.getString("direction"));
     assertEquals(1.0, job.getDouble("overallProgress"));
+    final var resources = job.getJsonObject("resources");
+    assertNotNull(resources, job.encode());
+    assertEquals(1, resources.getInteger("threads"));
+    assertEquals(requestedMemory, resources.getLong("memoryBudgetBytes"));
+    assertTrue(resources.getLong("reservedMemoryBytes") >= 0);
     assertTrue(job.getJsonArray("logs").stream().anyMatch(s -> s.toString().matches(".*Overall progress: [1-9][0-9]*% .*")));
     assertTrue(job.getJsonArray("logs").stream().anyMatch(s -> s.toString().contains("Resolution 4 write: 100%")));
     var output = api.tempDataDir.resolve("result.hict.hdf5");
@@ -176,9 +182,16 @@ class ConversionChildProcessTest {
   }
 
   private void submit(String filename) throws Exception {
+    submit(filename, null);
+  }
+
+  private void submit(String filename, Long memoryLimitBytes) throws Exception {
     var request = new JsonObject().put("filename", filename).put("outputFilename", "result.hict.hdf5")
       .put("resolutions", "4,10").put("chunkSize", 64).put("compression", 1).put("parallelism", 1)
       .put("exportMode", "internal").put("buildResolutionPyramid", false).put("balanceInputCoolers", false);
+    if (memoryLimitBytes != null) {
+      request.put("memoryLimitBytes", memoryLimitBytes);
+    }
     var response = api.post("/convert/jobs", request.encode());
     assertEquals(200, response.statusCode(), response.body());
     var body = new JsonObject(response.body());

@@ -3800,6 +3800,14 @@ components:
               done: { type: integer, format: int64, minimum: 0 }
               total: { type: integer, format: int64, minimum: 0 }
         temporaryBytes: { type: integer, format: int64, minimum: 0 }
+        resources:
+          type: object
+          description: Latest converter engine resource report. Omitted until the engine reports its budget.
+          required: [threads, memoryBudgetBytes]
+          properties:
+            threads: { type: integer, minimum: 1 }
+            memoryBudgetBytes: { type: integer, format: int64, minimum: 1 }
+            reservedMemoryBytes: { type: integer, format: int64, minimum: 0, description: Memory reserved by in-flight tasks when reported. }
       required: [jobId, status, sourceFilename, outputFilename, elapsedMillis, etaMillis, resolutionElapsedMillis, resolutionEtaMillis]
     StartConversionJobRequest:
       type: object
@@ -3858,7 +3866,7 @@ components:
           items: { type: integer, format: int64, minimum: 1 }
         balancing: { type: string, enum: [ice, scale, vc, none] }
         rebalanceDirect: { type: boolean, default: false }
-        memoryLimitBytes: { type: integer, format: int64, minimum: 268435456 }
+        memoryLimitBytes: { type: integer, format: int64, minimum: 268435456, description: Import or export job budget. Omit to use the server's configured conversion memory. }
         exportAllResolutions:
           type: boolean
           default: false
@@ -3909,7 +3917,7 @@ components:
         targetResolutions: { type: array, items: { type: integer, format: int64, minimum: 1 } }
         balancing: { type: string, enum: [ice, scale, vc, none] }
         rebalanceDirect: { type: boolean, default: false }
-        memoryLimitBytes: { type: integer, format: int64, minimum: 268435456 }
+        memoryLimitBytes: { type: integer, format: int64, minimum: 268435456, description: Per-file conversion budget. Omit to use the server's configured conversion memory. }
         exportAllResolutions:
           type: boolean
           default: false

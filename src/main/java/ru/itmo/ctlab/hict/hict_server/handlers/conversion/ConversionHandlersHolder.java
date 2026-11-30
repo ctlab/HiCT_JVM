@@ -115,6 +115,9 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
     private static final Pattern EXPORT_RESOLUTION = Pattern.compile(
       "^HICT_EXPORT_RESOLUTION resolution=(\\d+) phase=(\\w+) done=(\\d+) total=(\\d+) temporaryBytes=(\\d+)"
     );
+    private static final Pattern ENGINE_RESOURCES = Pattern.compile(
+      "^HICT_ENGINE (?:inflight=(\\d+) limit=\\d+ )?budget=(\\d+) threads=(\\d+)(?: |$)"
+    );
 
     private final ConcurrentHashMap<String, ConversionJob> jobs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ConversionJobGroup> groups = new ConcurrentHashMap<>();
@@ -1030,6 +1033,12 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
     }
 
     private static void updateProgress(final @NotNull ConversionJob job, final @NotNull String message) {
+        final var resources = ENGINE_RESOURCES.matcher(message);
+        if (resources.find()) {
+            job.resources = new ConversionJobDTO.Resources(Integer.parseInt(resources.group(3)),
+              Long.parseLong(resources.group(2)), resources.group(1) == null ? null : Long.valueOf(resources.group(1)));
+            return;
+        }
         if (message.startsWith("HICT_EXPORT_METHOD ")) {
             job.exportMethod = message.substring("HICT_EXPORT_METHOD ".length()).strip();
             return;
@@ -1257,6 +1266,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         private volatile String exportMethod = "";
         private volatile String exportValidation = "";
         private volatile Long temporaryBytes;
+        private ConversionJobDTO.Resources resources;
         private final Map<Long, ConversionJobDTO.ExportResolution> exportResolutions = new java.util.TreeMap<>();
         private volatile Integer stageIndex;
         private volatile Integer stageCount;
@@ -1429,7 +1439,8 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                     exportMethod,
                     exportValidation,
                     List.copyOf(exportResolutions.values()),
-                    temporaryBytes
+                    temporaryBytes,
+                    resources
             );
         }
     }

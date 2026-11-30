@@ -38,13 +38,9 @@ public final class ConversionChildProcess {
                          Consumer<String> logger, Consumer<Process> processSink,
                          BooleanSupplier cancelled) throws Exception {
     checkCancelled(cancelled);
-    long budget;
-    if (direction == ConversionDirection.HICT_TO_MCOOL) {
-      final var requested = options.exportSettings().memoryLimitBytes();
-      budget = requested == null ? HictToMcoolConverter.resolveExportMemoryLimitBytes(logger) : requested;
-    } else {
-      budget = McoolToHictConverter.resolveImportMaxMemoryBytes();
-    }
+    final var requested = options.exportSettings().memoryLimitBytes();
+    long budget = requested != null ? requested : direction == ConversionDirection.HICT_TO_MCOOL
+      ? HictToMcoolConverter.resolveExportMemoryLimitBytes(logger) : McoolToHictConverter.resolveImportMaxMemoryBytes();
     // The CLI accepts "unlimited". Use the current JVM's heap limit as its finite job budget.
     if (budget == Long.MAX_VALUE) budget = Runtime.getRuntime().maxMemory();
     long heapBytes = Math.addExact(budget, HEAP_OVERHEAD);
@@ -89,6 +85,10 @@ public final class ConversionChildProcess {
           || key.startsWith("hict.jhdf5.") || key.startsWith("hict.native.")) {
         args.add("-D" + key + "=" + System.getProperty(key));
       }
+    }
+    final var memoryLimit = options.exportSettings().memoryLimitBytes();
+    if (memoryLimit != null && direction != ConversionDirection.HICT_TO_MCOOL) {
+      args.add("-Dhict.import.maxMemoryBytes=" + memoryLimit);
     }
     var location = Path.of(ConversionCliLauncher.class.getProtectionDomain().getCodeSource().getLocation().toURI());
     var classPath = Files.isRegularFile(location) ? location.toString() : System.getProperty("java.class.path");
