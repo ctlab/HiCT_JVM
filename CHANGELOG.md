@@ -18,6 +18,8 @@
 
 ### Install and update
 
+- Qualify the signed installer in Windows PowerShell 5.1 with its system modules.
+
 - Remove long paths in the per-user Windows installation during deferred uninstall.
 
 - Create missing Windows Start menu and Desktop folders when installing for the current user.

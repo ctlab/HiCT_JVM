@@ -233,6 +233,10 @@ class InstallerAcceptance(unittest.TestCase):
 
     def invocation(self, mode, flags, expected=0, trust=None, extra_env=None, prefix=()):
         env = {key: value for key, value in os.environ.items() if not key.startswith("HICT_")}
+        if mode == "ps" and os.name == "nt":
+            # The runner starts in PowerShell 7. Let Windows PowerShell 5.1
+            # initialize its own module search path after the Python hop.
+            env = {name: value for name, value in env.items() if name.casefold() != "psmodulepath"}
         env.update(HOME=str(self.home), USERPROFILE=str(self.home), TMPDIR=str(self.scratch), TEMP=str(self.scratch),
                    TMP=str(self.scratch), XDG_DATA_HOME=str(self.home / ".local/share"),
                    XDG_CACHE_HOME=str(self.scratch / "shell-cache"),
