@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify Launcher updates before downloading and installing them, keep the previous version, and restore it if the new version fails to start.
+
 - Sign release packages and update manifests when signing is configured and attest the platform packages in GitHub Actions.
 
 - Add verified terminal installers for Linux, macOS and Windows with release selection and per-user shortcuts.

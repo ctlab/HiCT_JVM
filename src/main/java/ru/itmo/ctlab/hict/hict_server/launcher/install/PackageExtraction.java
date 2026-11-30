@@ -29,7 +29,7 @@ final class PackageExtraction {
     String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
     try {
       if (name.endsWith(".zip")) {
-        extractZip(file, destination);
+        extractZip(file, destination, platform);
         Path portable = destination.resolve("HiCT.app/Contents/Resources/portable-payload.tar.gz");
         if (Files.isRegularFile(portable, LinkOption.NOFOLLOW_LINKS)) {
           Path payload = Files.createDirectory(destination.resolve("portable-package"));
@@ -56,7 +56,7 @@ final class PackageExtraction {
     }
   }
 
-  private static void extractZip(Path file, Path destination) throws IOException {
+  private static void extractZip(Path file, Path destination, InstallPaths.Platform platform) throws IOException {
     var pendingLinks = new ArrayList<Link>();
     try (var zip = ZipFile.builder().setPath(file).get()) {
       long bytes = 0;
@@ -64,6 +64,7 @@ final class PackageExtraction {
       for (var archive = zip.getEntries(); archive.hasMoreElements();) {
         var entry = archive.nextElement();
         if (++entries > MAX_ENTRIES) throw new IOException("Too many package files");
+        if (platform == InstallPaths.Platform.WINDOWS) requireWindowsZipPath(entry.getName());
         Path path = createPath(destination, entry.getName(), entry.isDirectory());
         if (entry.isDirectory()) continue;
         if (!zip.canReadEntryData(entry)) throw new IOException("Unsupported archive entry");
@@ -80,6 +81,16 @@ final class PackageExtraction {
       }
     }
     createLinks(destination, pendingLinks);
+  }
+
+  private static void requireWindowsZipPath(String name) throws IOException {
+    for (String part : name.split("/")) {
+      String stem = part.split("\\.", 2)[0].stripTrailing().toUpperCase(Locale.ROOT);
+      if (part.endsWith(".") || part.endsWith(" ") || part.matches(".*[<>:\"|?*\\\\].*")
+        || stem.matches("CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]")) {
+        throw new IOException("Invalid Windows package path: " + name);
+      }
+    }
   }
 
   private static void extractTar(Path file, Path destination) throws IOException {

@@ -44,6 +44,8 @@ public final class InstallManager {
   public record Status(Path root, String current, String previous, List<String> versions, Path dataDirectory) {}
   public record VersionDetails(String version, Instant installedAt) {}
   public record Details(Status status, List<VersionDetails> versions, Set<Shortcut> shortcuts, long currentBytes) {}
+  private record UpdateActivation(String version, String current, String channel, String keyId,
+                                  KeyringVerifier.Keyring keys) {}
 
   public static final class Failure extends IOException {
     private final int exitCode;
@@ -171,9 +173,34 @@ public final class InstallManager {
     Path data = dataDirectory(options.dataDirectory());
     validateDataLocation(data, absoluteThroughExistingParents(paths.root()));
     if (!Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
-      return installArchive(source, data, options, releaseTag, progress);
+      return installArchive(source, data, options, releaseTag, null, progress);
     }
-    return locked(root -> installDirectory(root, source.toRealPath(), data, options, progress));
+    return locked(root -> installDirectory(root, source.toRealPath(), data, options, null, progress));
+  }
+
+  public Status installUpdate(Path source, String version, String current, String channel, String keyId,
+                              KeyringVerifier.Keyring keys, Consumer<StepResult> progress) throws IOException {
+    requireVersion(version);
+    requireVersion(current);
+    Details details = details();
+    Set<Shortcut> existing = details.shortcuts();
+    var options = new Options(details.status().dataDirectory(), existing.contains(Shortcut.DOCK),
+      existing.contains(Shortcut.DESKTOP), existing.contains(Shortcut.MENU), false);
+    Path data = dataDirectory(options.dataDirectory());
+    validateDataLocation(data, absoluteThroughExistingParents(paths.root()));
+    return installArchive(source, data, options, null, new UpdateActivation(version, current, channel, keyId, keys),
+      progress);
+  }
+
+  public boolean markUpdateHealthy(String version) throws IOException {
+    Path pending = paths.root().resolve("pending.json");
+    if (!Files.isRegularFile(pending, LinkOption.NOFOLLOW_LINKS)) return false;
+    return locked(root -> {
+      var state = json(pending);
+      if (!version.equals(pointer(root, "current")) || !version.equals(state.getString("version"))) return false;
+      writeAtomic(root.resolve("last-update.json"), state.put("status", "installed").encode() + "\n");
+      return Files.deleteIfExists(pending);
+    });
   }
 
   public Status useVersion(String version) throws IOException {
@@ -246,8 +273,10 @@ public final class InstallManager {
       }
       removeTree(root.resolve("versions"));
       removeTree(root.resolve("data"));
-      for (String managed : List.of("current", "previous", "pending.json", "install-state.json", "hict",
-        "HiCT.exe")) {
+      removeTree(root.resolve("updates"));
+      removeTree(root.resolve("update-keyrings"));
+      for (String managed : List.of("current", "previous", "pending.json", "last-update.json",
+        "last-update-failed.json", "install-state.json", "hict", "HiCT.exe")) {
         Files.deleteIfExists(root.resolve(managed));
       }
       try {
@@ -281,10 +310,10 @@ public final class InstallManager {
     }
   }
 
-  private Status installArchive(Path source, Path data, Options options, String releaseTag, Consumer<StepResult> progress)
-    throws IOException {
+  private Status installArchive(Path source, Path data, Options options, String releaseTag, UpdateActivation update,
+                                Consumer<StepResult> progress) throws IOException {
     if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) throw new Failure(2, "Choose a HiCT package.");
-    var keyring = keyring();
+    var keyring = update == null ? keyring() : update.keys();
     if (keyring.keys().isEmpty()) throw new Failure(3, KeyringVerifier.NO_INSTALL_KEYS);
     String name = source.getFileName().toString();
     if (!name.matches("HiCT-[A-Za-z0-9._+-]+")) throw new Failure(5, "Choose a named HiCT release package.");
@@ -305,7 +334,17 @@ public final class InstallManager {
       try {
         Path copied = privateCopy.resolve(name);
         Files.copy(source, copied);
-        int signedMajor = verifyFile(keyring, copied, signatureBytes);
+        int signedMajor;
+        if (update == null) signedMajor = verifyFile(keyring, copied, signatureBytes);
+        else {
+          signedMajor = majorOf(update.version());
+          try {
+            if (SignatureVerifier.verify(keyring, update.channel(), signedMajor, copied, signatureBytes, update.keyId())
+                != SignatureVerifier.Result.VERIFIED) throw new Failure(3, "Update blocked: the download is not signed by HiCT");
+          } catch (GeneralSecurityException invalid) {
+            throw new Failure(3, "Update blocked: the download is not signed by HiCT", invalid);
+          }
+        }
         Path destination = privateCopy.resolve("content");
         Files.createDirectory(destination);
         Path extracted = PackageExtraction.unpack(copied, destination, paths.platform());
@@ -315,10 +354,10 @@ public final class InstallManager {
         } catch (IOException damaged) {
           throw new Failure(2, "The HiCT package is damaged: " + damaged.getMessage(), damaged);
         }
-        if (!extractedVersion.startsWith(signedMajor + ".")) {
+        if (!extractedVersion.startsWith(signedMajor + ".") || (update != null && !update.version().equals(extractedVersion))) {
           throw new Failure(3, "The package version does not match the signing key.");
         }
-        return installDirectory(root, extracted, data, options, progress);
+        return installDirectory(root, extracted, data, options, update, progress);
       } finally {
         removeTree(privateCopy);
       }
@@ -357,8 +396,8 @@ public final class InstallManager {
     return Integer.parseInt(version.substring(0, version.indexOf('.')));
   }
 
-  private Status installDirectory(Path root, Path source, Path data, Options options, Consumer<StepResult> progress)
-    throws IOException {
+  private Status installDirectory(Path root, Path source, Path data, Options options, UpdateActivation update,
+                                  Consumer<StepResult> progress) throws IOException {
     if (root.startsWith(source)) throw new Failure(8, "Choose a package outside the installation's parent folders.");
     String version;
     PackageInventory.Verified inventory;
@@ -369,6 +408,9 @@ public final class InstallManager {
       throw new Failure(2, "The HiCT package is damaged: " + failure.getMessage(), failure);
     }
     String current = pointer(root, "current");
+    if (update != null && (!update.current().equals(current) || version.equals(current))) {
+      throw new Failure(8, "The installed HiCT version changed while the update was downloading.");
+    }
     if (!options.confirmed() && current != null && compareVersions(version, current) < 0) {
       throw new Failure(8, "Confirm this downgrade before continuing.");
     }
@@ -380,7 +422,7 @@ public final class InstallManager {
     boolean onDisk = Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS);
     if (onDisk && matchesInstalledInventory(target, inventory.digest())) {
       progress.accept(new StepResult(State.SKIPPED, "HiCT " + version + " is already installed."));
-      if (current == null || options.confirmed()) switchVersion(root, version);
+      if (current == null || options.confirmed() || update != null) activate(root, version, current, update);
       return snapshot(root);
     }
     if (!options.confirmed() && onDisk) {
@@ -418,7 +460,7 @@ public final class InstallManager {
         .put("dataDir", data.toString()).put("shortcuts", ShortcutService.mergeRecords(previousEntry, new JsonObject())));
       writeAtomic(registry, metadata.encodePrettily() + "\n");
       writeAtomic(dataPointer, data + "\n");
-      switchVersion(root, version);
+      activate(root, version, current, update);
     } catch (IOException failure) {
       try {
         if (targetCreated) {
@@ -618,6 +660,28 @@ public final class InstallManager {
     } catch (IOException failure) {
       if (previous == null) Files.deleteIfExists(previousFile);
       else writeAtomic(previousFile, previous + "\n");
+      throw failure;
+    }
+  }
+
+  private static void activate(Path root, String next, String current, UpdateActivation update) throws IOException {
+    if (update == null) {
+      switchVersion(root, next);
+      return;
+    }
+    Path pending = root.resolve("pending.json");
+    if (Files.exists(pending, LinkOption.NOFOLLOW_LINKS)) {
+      if (current.equals(json(pending).getString("version"))) {
+        throw new Failure(8, "Finish starting the pending HiCT update before switching versions again.");
+      }
+      Files.delete(pending);
+    }
+    writeAtomic(pending, new JsonObject().put("version", next).put("previous", current)
+      .put("since", Instant.now().getEpochSecond()).encode() + "\n");
+    try {
+      switchVersion(root, next);
+    } catch (IOException failure) {
+      Files.deleteIfExists(pending);
       throw failure;
     }
   }

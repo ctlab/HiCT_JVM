@@ -31,6 +31,7 @@ import ru.itmo.ctlab.hict.hict_server.launcher.core.LauncherSettingsStore;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.NativeBackends;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess.SessionStatus;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdates;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallationDialogs;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.FormBuilder;
@@ -280,6 +281,8 @@ public final class HictLauncherGui {
     private JButton configureButton;
     private JComboBox<BrowserMode> browserPicker;
     private Timer statusTimer;
+    private Timer updateStartupDeadline;
+    private volatile boolean pendingUpdateStart;
     private volatile Process serverProcess;
     private String serverShutdownToken;
     private URI serverShutdownUri;
@@ -372,6 +375,48 @@ public final class HictLauncherGui {
         appendLauncherLog("Bundled browsers detected: " + BrowserBundles.browserBundleNames(this.browserBundles));
       }
       this.installationDialogs.opened(this.uninstallRequested);
+      beginPendingUpdateStart();
+    }
+
+    private void beginPendingUpdateStart() {
+      var updates = new LauncherUpdates(this.installation);
+      try {
+        if (!updates.pendingLaunch(this.launcherVersion)) return;
+      } catch (IOException | RuntimeException invalid) {
+        appendLauncherLog("Could not read the pending update: " + invalid.getMessage());
+        return;
+      }
+      this.pendingUpdateStart = true;
+      this.updateStartupDeadline = new Timer(105_000, ignored -> failPendingUpdateStart());
+      this.updateStartupDeadline.setRepeats(false);
+      this.updateStartupDeadline.start();
+      boolean open = this.openAfterStart;
+      this.openAfterStart = false;
+      try {
+        startHiCT();
+      } finally {
+        this.openAfterStart = open;
+      }
+    }
+
+    private void failPendingUpdateStart() {
+      if (!this.pendingUpdateStart) return;
+      this.pendingUpdateStart = false;
+      this.updateStartupDeadline.stop();
+      appendLauncherLog("HiCT did not start after the update.");
+      String log = this.logArea == null ? "" : this.logArea.getText();
+      try {
+        new LauncherUpdates(this.installation).recordStartupLog(this.launcherVersion, log);
+      } catch (IOException failure) {
+        appendLogEarly("Could not save the update startup log: " + failure.getMessage());
+      }
+      Process process = this.serverProcess;
+      if (process != null && process.isAlive()) {
+        process.descendants().forEach(ProcessHandle::destroyForcibly);
+        process.destroyForcibly();
+      }
+      // The installed starter sees this failure and restores the previous version.
+      System.exit(1);
     }
 
     JPanel createMainPanel() {
@@ -1867,6 +1912,9 @@ public final class HictLauncherGui {
       if (this.statusTimer != null) {
         this.statusTimer.stop();
       }
+      if (this.updateStartupDeadline != null) {
+        this.updateStartupDeadline.stop();
+      }
       stopHiCTInBackground(true);
       this.backgroundExecutor.shutdown();
     }
@@ -1875,6 +1923,10 @@ public final class HictLauncherGui {
       final var process = this.serverProcess;
       this.backgroundExecutor.submit(() -> {
         final var reachable = probeReadiness(process);
+        if (this.pendingUpdateStart && process != null && process == this.serverProcess) {
+          if (!process.isAlive()) SwingUtilities.invokeLater(this::failPendingUpdateStart);
+          else if (reachable) acknowledgePendingUpdate();
+        }
         final SessionStatus session = reachable && process != null
           ? ServerProcess.sessionStatus(this.httpClient, apiUrl("/launcher/session"))
           : SessionStatus.EMPTY;
@@ -1885,6 +1937,23 @@ public final class HictLauncherGui {
           }
         });
       });
+    }
+
+    private void acknowledgePendingUpdate() {
+      try {
+        if (new LauncherUpdates(this.installation).healthy(this.httpClient, URI.create(apiUrl("/version")),
+            this.launcherVersion)) {
+          this.pendingUpdateStart = false;
+          SwingUtilities.invokeLater(() -> {
+            this.updateStartupDeadline.stop();
+            appendLauncherLog("HiCT " + this.launcherVersion + " passed its update startup check.");
+          });
+        }
+      } catch (IOException | RuntimeException failure) {
+        appendLauncherLog("Waiting for the updated HiCT server: " + failure.getMessage());
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+      }
     }
 
     private boolean probeReadiness(final Process process) {

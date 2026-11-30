@@ -1395,6 +1395,8 @@ tasks.named<ProcessResources>("processResources") {
   inputs.property("backendRevision", backendRevision)
   inputs.property("webuiRevision", releaseWebUIPin)
   inputs.property("releaseBuildVersion", releaseBuildVersion.orEmpty())
+  val releaseBuildNumber = providers.environmentVariable("HICT_UPDATE_BUILD_NUMBER").orElse("0")
+  inputs.property("releaseBuildNumber", releaseBuildNumber)
   from("CITATION.cff") {
     into("webui/docs")
     filter { line -> if (line.startsWith("version: ")) "version: '${buildVersion(readVersion())}'" else line }
@@ -1536,6 +1538,9 @@ tasks.named<ProcessResources>("processResources") {
   }
   doLast {
     destinationDir.resolve("version.txt").writeText(buildVersion(readVersion()) + "\n")
+    val build = releaseBuildNumber.get()
+    require(build.toLongOrNull()?.let { it >= 0 } == true) { "Invalid HiCT update build number" }
+    destinationDir.resolve("update-build-number.txt").writeText("$build\n")
     if (changelogFile.exists()) {
       Files.copy(
         changelogFile.toPath(),

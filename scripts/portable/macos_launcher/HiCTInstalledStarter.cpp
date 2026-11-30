@@ -9,6 +9,8 @@
 #include <unistd.h>
 #include <vector>
 
+#include "../update_rollback.h"
+
 namespace fs = std::filesystem;
 extern char **environ;
 
@@ -83,6 +85,7 @@ int main(int argc, char** argv) {
     fs::path package;
     if (bundled) {
       package = unpack_copy(app, home);
+      setenv("HICT_PORTABLE_PACKAGE_PATH", app.c_str(), 1);
       if (std::getenv("DATA_DIR") == nullptr) {
         setenv("HICT_PORTABLE_DATA_DIR", app.parent_path().c_str(), 1);
       }
@@ -109,6 +112,22 @@ int main(int argc, char** argv) {
       return 0;
     }
     std::string command = executable.string();
+    const auto pending = bundled || (argc > 1 && std::string(argv[1]) != "launcher")
+      ? std::nullopt : hict_update::read(root, version);
+    if (pending && fs::is_regular_file(root / "versions" / pending->previous / "bin/hict")) {
+      std::vector<std::string> trial{command};
+      for (int index = 1; index < argc; ++index) trial.emplace_back(argv[index]);
+      setenv("HICT_UPDATE_PENDING_VERSION", version.c_str(), 1);
+      const auto started = std::chrono::steady_clock::now();
+      int status = run(trial);
+      unsetenv("HICT_UPDATE_PENDING_VERSION");
+      if (!hict_update::rollback(root, *pending, status, started)) return status;
+      command = (root / "versions" / pending->previous / "bin/hict").string();
+      if (std::getenv("HICT_LAUNCHER_DEFAULT_DATA_DIR") != nullptr) {
+        auto data = line(root / "data" / pending->previous);
+        if (!data.empty()) setenv("DATA_DIR", data.c_str(), 1);
+      }
+    }
     std::vector<char*> arguments{command.data()};
     for (int index = 1; index < argc; ++index) arguments.push_back(argv[index]);
     arguments.push_back(nullptr);

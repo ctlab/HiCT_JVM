@@ -121,6 +121,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  HICT_UPDATE_BUILD_NUMBER: ${{ github.run_number }}
   GRADLE_OPTS: "-Dorg.gradle.daemon=false"
   HICT_JHDF5_SOURCE_MODE: "release"
   HICT_REQUIRE_BUNDLED_JHDF5: "1"

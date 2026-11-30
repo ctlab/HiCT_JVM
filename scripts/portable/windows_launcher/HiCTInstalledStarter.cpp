@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "../update_rollback.h"
+
 namespace fs = std::filesystem;
 
 static std::wstring env(const wchar_t* name) {
@@ -87,6 +89,7 @@ static int finish_uninstall(const fs::path& root, DWORD launcher_pid) {
   }
   std::error_code failure;
   for (const auto& name : {L"versions", L"data", L"previous", L"current", L"pending.json",
+       L"last-update.json", L"last-update-failed.json", L"update-keyrings", L"updates",
        L"install-state.json", L"HiCT.exe", L".installation.lock", L".windows-uninstall"}) {
     for (int attempt = 0; attempt < 100; ++attempt) {
       fs::remove_all(root / name, failure);
@@ -164,7 +167,25 @@ int wmain(int argc, wchar_t** argv) {
     } else {
       for (int index = 1; index < argc; ++index) arguments.emplace_back(argv[index]);
     }
-    return launch(executable, arguments);
+    const auto narrow_version = std::string(version.begin(), version.end());
+    const auto pending = arguments.empty() || arguments.front() == L"launcher"
+      ? hict_update::read(root, narrow_version) : std::nullopt;
+    if (!pending || (arguments.size() > 1 && arguments[1] == L"--uninstall")) {
+      return launch(executable, arguments);
+    }
+    const auto fallback = std::wstring(pending->previous.begin(), pending->previous.end());
+    const auto fallback_launcher = root / L"versions" / fallback / L"bin" / L"hict-cli.exe";
+    if (!fs::is_regular_file(fallback_launcher)) return launch(executable, arguments);
+    SetEnvironmentVariableW(L"HICT_UPDATE_PENDING_VERSION", version.c_str());
+    const auto started = std::chrono::steady_clock::now();
+    const int result = launch(executable, arguments);
+    SetEnvironmentVariableW(L"HICT_UPDATE_PENDING_VERSION", nullptr);
+    if (!hict_update::rollback(root, *pending, result, started)) return result;
+    if (env(L"HICT_LAUNCHER_DEFAULT_DATA_DIR") == L"1") {
+      const auto data = utf8_line(root / L"data" / fallback);
+      if (!data.empty()) SetEnvironmentVariableW(L"DATA_DIR", data.c_str());
+    }
+    return launch(fallback_launcher, arguments);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 4;

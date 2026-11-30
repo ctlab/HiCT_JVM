@@ -1,0 +1,357 @@
+package ru.itmo.ctlab.hict.hict_server.launcher.update;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallPaths;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.LongConsumer;
+import java.util.function.UnaryOperator;
+import java.util.logging.Logger;
+
+public final class UpdateClient {
+  public enum Channel { STABLE, DEVELOPMENT }
+  public enum State { AVAILABLE, CURRENT, NOT_CONFIGURED, OFFLINE, EXPIRED, UNSIGNED_RELEASE, NEW_MAJOR, WITHDRAWN, BLOCKED }
+
+  public static final URI RELEASE_PAGE = GitHubUpdateTransport.RELEASES;
+  private static final String STABLE_ALIAS = "latest-master";
+  private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
+  private static final Duration DOWNLOAD_TIMEOUT = Duration.ofMinutes(30);
+  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final Logger LOG = Logger.getLogger(UpdateClient.class.getName());
+
+  public record Check(State state, String version, String detail, Offer offer) {}
+
+  public static final class Offer {
+    private final ManifestVerifier.Manifest manifest;
+    private final ManifestVerifier.Asset asset;
+    private final Channel channel;
+    private final String installedVersion;
+    private final byte[] content;
+    private final byte[] signature;
+
+    private Offer(ManifestVerifier.Manifest manifest, ManifestVerifier.Asset asset, Channel channel,
+                  String installedVersion, byte[] content, byte[] signature) {
+      this.manifest = manifest;
+      this.asset = asset;
+      this.channel = channel;
+      this.installedVersion = installedVersion;
+      this.content = content;
+      this.signature = signature;
+    }
+
+    public String version() { return manifest.version(); }
+    public long bytes() { return asset.size(); }
+    public URI releasePage() { return URI.create(RELEASE_PAGE + "/tag/" + manifest.tag()); }
+    String channelId() { return channelName(channel); }
+    String keyId() { return manifest.keyId(); }
+    String installedVersion() { return installedVersion; }
+  }
+
+  public static final class Download implements AutoCloseable {
+    private final Path directory;
+    private final Path file;
+    private final KeyringVerifier.Keyring keys;
+    private final Offer offer;
+
+    private Download(Path directory, Path file, KeyringVerifier.Keyring keys, Offer offer) {
+      this.directory = directory;
+      this.file = file;
+      this.keys = keys;
+      this.offer = offer;
+    }
+
+    public Path file() { return file; }
+    public Offer offer() { return offer; }
+    KeyringVerifier.Keyring keys() { return keys; }
+
+    public Path saveBeside(Path portable) throws IOException {
+      Path folder = portable.toAbsolutePath().getParent();
+      Path destination = folder.resolve(file.getFileName());
+      Path signature = destination.resolveSibling(destination.getFileName() + ".sig");
+      if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS) || Files.exists(signature, LinkOption.NOFOLLOW_LINKS)) {
+        throw new IOException("A file with this HiCT release name already exists in " + folder);
+      }
+      Path sourceSignature = file.resolveSibling(file.getFileName() + ".sig");
+      Files.move(sourceSignature, signature);
+      try {
+        return Files.move(file, destination);
+      } catch (IOException failure) {
+        Files.deleteIfExists(signature);
+        throw failure;
+      }
+    }
+
+    @Override
+    public void close() throws IOException {
+      removeDownload(directory);
+    }
+  }
+
+  private record Release(String tag, String version, UpdateVersion number, boolean signed) {}
+
+  @FunctionalInterface
+  interface FreeSpace {
+    long usable(Path path) throws IOException;
+  }
+
+  private final GitHubUpdateTransport transport;
+  private final UpdateKeyrings keyrings;
+  private final Clock clock;
+  private final UnaryOperator<URI> endpoint;
+  private final String platform;
+  private final FreeSpace space;
+
+  public UpdateClient(InstallPaths paths, String runningVersion) throws IOException, GeneralSecurityException {
+    this(new GitHubUpdateTransport(runningVersion), new UpdateKeyrings(paths.root(), KeyringVerifier.testOrEmbedded()),
+      Clock.systemUTC(), UnaryOperator.identity(), platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace());
+  }
+
+  public static long installedBuildNumber() throws IOException {
+    try (var input = UpdateClient.class.getResourceAsStream("/update-build-number.txt")) {
+      if (input == null) return 0;
+      String number = new String(input.readNBytes(24), java.nio.charset.StandardCharsets.US_ASCII).strip();
+      long build = Long.parseLong(number);
+      if (build < 0) throw new NumberFormatException();
+      return build;
+    } catch (NumberFormatException invalid) {
+      throw new IOException("Invalid HiCT update build number", invalid);
+    }
+  }
+
+  UpdateClient(GitHubUpdateTransport transport, UpdateKeyrings keyrings, Clock clock,
+               UnaryOperator<URI> endpoint, String platform, FreeSpace space) {
+    this.transport = transport;
+    this.keyrings = keyrings;
+    this.clock = clock;
+    this.endpoint = endpoint;
+    this.platform = platform;
+    this.space = space;
+  }
+
+  public Check check(Channel channel, String installed, long installedBuild) throws InterruptedException {
+    var running = UpdateVersion.parse(installed);
+    try {
+      var keys = keyrings.load(running.major());
+      if (keys.keys().isEmpty()) return result(State.NOT_CONFIGURED, null, KeyringVerifier.UNCONFIGURED);
+      keys = refreshKeys(keys, running.major());
+      List<Release> releases;
+      try {
+        releases = releaseList(channel);
+      } catch (IOException unavailable) {
+        if (channel == Channel.DEVELOPMENT) throw unavailable;
+        LOG.fine("Could not check unsigned Stable releases: " + unavailable.getMessage());
+        releases = List.of();
+      }
+      var newestUnsigned = releases.stream().filter(release -> !release.signed() && release.number().compareTo(running) > 0)
+        .findFirst();
+      Release candidate = releases.stream().filter(Release::signed).findFirst().orElse(null);
+      String tag = channel == Channel.STABLE ? STABLE_ALIAS : candidate == null ? null : candidate.tag();
+      if (tag == null) return newestUnsigned.map(this::unsigned).orElseGet(() -> result(State.CURRENT, null, ""));
+      String name = manifestName(channel);
+      byte[] document;
+      byte[] signature;
+      try {
+        document = metadata(tag, name, ManifestVerifier.MAX_BYTES);
+      } catch (GitHubUpdateTransport.ResponseError unavailable) {
+        if (unavailable.status == 404 && newestUnsigned.isPresent()) return unsigned(newestUnsigned.get());
+        if (unavailable.status == 404 && candidate == null) return result(State.CURRENT, null, "");
+        throw unavailable;
+      }
+      try {
+        signature = metadata(tag, name + ".sig", 72);
+      } catch (GitHubUpdateTransport.ResponseError unavailable) {
+        if (unavailable.status == 404) return result(State.BLOCKED, null, "No signature was published for the update manifest.");
+        throw unavailable;
+      }
+      try {
+        var manifest = ManifestVerifier.verify(document, signature, keys, signatureChannel(channel), tag, installed,
+          installedBuild, clock);
+        var asset = manifest.assets().stream().filter(item -> item.platform().equals(platform)
+          && item.name().equals(expectedPackage(manifest.version()))).findFirst();
+        if (asset.isEmpty()) return result(State.CURRENT, null, "No package was published for this platform.");
+        return new Check(State.AVAILABLE, manifest.version(), "",
+          new Offer(manifest, asset.get(), channel, installed, document, signature));
+      } catch (ManifestVerifier.Rejected rejected) {
+        if (rejected.reason == ManifestVerifier.Rejection.NOT_NEWER && newestUnsigned.isPresent()) {
+          return unsigned(newestUnsigned.get());
+        }
+        return switch (rejected.reason) {
+          case NOT_NEWER -> result(State.CURRENT, null, rejected.getMessage());
+          case EXPIRED -> result(State.EXPIRED, rejected.version, rejected.getMessage());
+          case NEW_MAJOR -> result(State.NEW_MAJOR, rejected.version, rejected.getMessage());
+          case WITHDRAWN -> result(State.WITHDRAWN, rejected.version, rejected.getMessage());
+          default -> result(State.BLOCKED, rejected.version, rejected.getMessage());
+        };
+      } catch (com.fasterxml.jackson.core.JacksonException invalid) {
+        return result(State.BLOCKED, null, "The signed update information is invalid.");
+      }
+    } catch (GeneralSecurityException invalid) {
+      return result(State.BLOCKED, null, invalid.getMessage());
+    } catch (IOException offline) {
+      return result(State.OFFLINE, null, offline.getMessage());
+    }
+  }
+
+  public Download download(Offer offer, Path directory, LongConsumer progress)
+    throws IOException, InterruptedException, GeneralSecurityException {
+    var keys = keyrings.load(UpdateVersion.parse(offer.installedVersion).major());
+    ManifestVerifier.verify(offer.content, offer.signature, keys, signatureChannel(offer.channel), offer.manifest.tag(),
+      offer.installedVersion, 0, clock);
+    Files.createDirectories(directory);
+    if (space.usable(directory) < offer.bytes()) {
+      throw new IOException("Needs " + offer.bytes() + " bytes free in " + directory);
+    }
+    Path scratch = Files.createTempDirectory(directory, ".hict-update-");
+    try {
+      Path partial = scratch.resolve(offer.version() + ".part");
+      URI url = endpoint.apply(GitHubUpdateTransport.download(offer.manifest.tag(), offer.asset.name()));
+      transport.read(url, DOWNLOAD_TIMEOUT, (input, size) -> {
+        if (size != -1 && size != offer.bytes()) throw damaged();
+        writeVerified(input, partial, offer.asset, progress);
+        return null;
+      });
+      byte[] signature = metadata(offer.manifest.tag(), offer.asset.name() + ".sig", 72);
+      if (SignatureVerifier.verify(keys, channelName(offer.channel), UpdateVersion.parse(offer.version()).major(),
+        partial, signature, offer.manifest.keyId()) != SignatureVerifier.Result.VERIFIED) {
+        throw new GeneralSecurityException("Update blocked: the download is not signed by HiCT");
+      }
+      Path complete = Files.move(partial, scratch.resolve(offer.asset.name()), StandardCopyOption.ATOMIC_MOVE);
+      Files.write(complete.resolveSibling(offer.asset.name() + ".sig"), signature, StandardOpenOption.CREATE_NEW);
+      return new Download(scratch, complete, keys, offer);
+    } catch (IOException | InterruptedException | GeneralSecurityException | RuntimeException failure) {
+      try {
+        removeDownload(scratch);
+      } catch (IOException cleanup) {
+        failure.addSuppressed(cleanup);
+      }
+      throw failure;
+    }
+  }
+
+  private KeyringVerifier.Keyring refreshKeys(KeyringVerifier.Keyring current, int major) throws InterruptedException {
+    try {
+      byte[] keyring = metadata(STABLE_ALIAS, "hict-keyring.json", KeyringVerifier.MAX_KEYRING_BYTES);
+      byte[] signature = metadata(STABLE_ALIAS, "hict-keyring.json.sig", 72);
+      return keyrings.advance(major, keyring, signature);
+    } catch (IOException | GeneralSecurityException unavailable) {
+      LOG.fine("HiCT keyring was not advanced: " + unavailable.getMessage());
+      return current;
+    }
+  }
+
+  private List<Release> releaseList(Channel channel) throws IOException, InterruptedException {
+    byte[] content = transport.metadata(endpoint.apply(GitHubUpdateTransport.RELEASE_LIST), 4 * 1024 * 1024, REQUEST_TIMEOUT);
+    JsonNode root = JSON.readTree(content);
+    if (root == null || !root.isArray()) throw new IOException("Unexpected release list from GitHub");
+    var candidates = new ArrayList<Release>();
+    String name = manifestName(channel);
+    for (JsonNode item : root) {
+      if (item.path("draft").asBoolean(false) || item.path("prerelease").asBoolean(false) != (channel == Channel.DEVELOPMENT)) continue;
+      String tag = item.path("tag_name").asText("");
+      String version = versionFromTag(channel, tag);
+      if (version == null) continue;
+      var names = new java.util.HashSet<String>();
+      item.path("assets").forEach(asset -> names.add(asset.path("name").asText("")));
+      try {
+        candidates.add(new Release(tag, version, UpdateVersion.parse(version), names.containsAll(Set.of(name, name + ".sig"))));
+      } catch (IllegalArgumentException invalid) {
+        LOG.fine("Ignored a non-versioned GitHub release");
+      }
+    }
+    return candidates.stream().sorted(Comparator.comparing(Release::number).reversed()).toList();
+  }
+
+  private static String versionFromTag(Channel channel, String tag) {
+    if (channel == Channel.STABLE && tag.startsWith("v")) return tag.substring(1);
+    String prefix = channel == Channel.STABLE ? "main-" : "jvm-sfx-native-";
+    return tag.startsWith(prefix) ? tag.substring(prefix.length()) : null;
+  }
+
+  private byte[] metadata(String tag, String file, int cap) throws IOException, InterruptedException {
+    return transport.metadata(endpoint.apply(GitHubUpdateTransport.download(tag, file)), cap, REQUEST_TIMEOUT);
+  }
+
+  private Check unsigned(Release release) {
+    return result(State.UNSIGNED_RELEASE, release.version(), "A newer build exists but is unsigned.");
+  }
+
+  private static Check result(State state, String version, String detail) {
+    return new Check(state, version, detail, null);
+  }
+
+  private static void writeVerified(InputStream input, Path target, ManifestVerifier.Asset asset, LongConsumer progress)
+    throws IOException {
+    MessageDigest digest;
+    try {
+      digest = MessageDigest.getInstance("SHA-256");
+    } catch (java.security.NoSuchAlgorithmException unavailable) {
+      throw new IllegalStateException(unavailable);
+    }
+    long total = 0;
+    try (var output = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW)) {
+      byte[] buffer = new byte[128 * 1024];
+      for (int count; (count = input.read(buffer)) != -1;) {
+        if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("Update download cancelled");
+        if (count > asset.size() - total) throw damaged();
+        output.write(buffer, 0, count);
+        digest.update(buffer, 0, count);
+        total += count;
+        progress.accept(total);
+      }
+    }
+    if (total != asset.size() || !HexFormat.of().formatHex(digest.digest()).equals(asset.sha256())) throw damaged();
+  }
+
+  private String expectedPackage(String version) {
+    return "HiCT-" + version + "-" + platform + (platform.equals("windows-x86_64") ? "-portable.zip" : ".run");
+  }
+
+  private static String platform(InstallPaths.Platform platform) {
+    return switch (platform) {
+      case WINDOWS -> "windows-x86_64";
+      case LINUX -> "linux-x86_64";
+      case MAC -> Set.of("aarch64", "arm64").contains(System.getProperty("os.arch")) ? "darwin-arm64" : "darwin-x86_64";
+    };
+  }
+
+  private static String channelName(Channel channel) {
+    return channel.name().toLowerCase(Locale.ROOT);
+  }
+
+  private static SignatureVerifier.Channel signatureChannel(Channel channel) {
+    return SignatureVerifier.Channel.valueOf(channel.name());
+  }
+
+  private static String manifestName(Channel channel) {
+    return "hict-update-" + channelName(channel) + ".json";
+  }
+
+  private static IOException damaged() {
+    return new IOException("Update stopped: the downloaded file is damaged");
+  }
+
+  private static void removeDownload(Path scratch) throws IOException {
+    try (var files = Files.list(scratch)) {
+      for (Path file : files.toList()) Files.deleteIfExists(file);
+    }
+    Files.deleteIfExists(scratch);
+  }
+}

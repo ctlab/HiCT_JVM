@@ -65,6 +65,7 @@ common_docker_args=(
   -e HICT_JHDF5_SOURCE_MODE=release
   -e HICT_REQUIRE_BUNDLED_JHDF5=1
   -e HICT_JHDF5_RELEASE_TAG
+  -e HICT_UPDATE_BUILD_NUMBER
   -e HICT_WEBUI_REF="${HICT_WEBUI_REF:-same-as-jvm}"
   -e HICT_LINUX_ABI_MODE="${abi_mode}"
   -e HICTK_CONAN_HOME="${HICTK_CONAN_HOME:-${repo_root}/.cache/hictk-conan/linux_x86_64-${abi_mode}}"

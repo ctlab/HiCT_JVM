@@ -214,6 +214,133 @@ class InstallManagerTest {
     assertEquals("3.0.1", manager.install(archive, options, ignored -> {}).current());
   }
 
+  @Test
+  void verifiesUpdateAndRestoresPreviousVersionWhenStarterExitsQuickly() throws Exception {
+    assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+    var paths = paths();
+    var manager = new InstallManager(paths);
+    Path maps = Files.createDirectory(scratch.resolve("maps"));
+    Path map = Files.writeString(maps.resolve("example.hict.hdf5"), "keep this map");
+    var options = new InstallManager.Options(maps, false, false, false, false);
+    manager.install(fixture("3.0.1", "previous build"), options, ignored -> {});
+    var keys = KeyPairGenerator.getInstance("EC");
+    keys.initialize(new ECGenParameterSpec("secp256r1"));
+    var pair = keys.generateKeyPair();
+    var key = new KeyringVerifier.Key("hict3-release-A", "release", Set.of(3), Set.of("stable"),
+      SignatureVerifier.ECDSA, pair.getPublic().getEncoded());
+    var trusted = new KeyringVerifier.Keyring(1, List.of(key), Set.of());
+    Path input = fixture("3.0.2", "candidate build");
+    Path archive = scratch.resolve("HiCT-3.0.2-linux-x86_64.zip");
+    Path signature = archive.resolveSibling(archive.getFileName() + ".sig");
+    try (var zip = new ZipOutputStream(Files.newOutputStream(archive)); var files = Files.walk(input)) {
+      for (Path file : files.filter(Files::isRegularFile).toList()) {
+        zip.putNextEntry(new ZipEntry("HiCT/" + PackageInventory.slash(input.relativize(file))));
+        Files.copy(file, zip);
+        zip.closeEntry();
+      }
+    }
+    var signer = Signature.getInstance("SHA256withECDSA");
+    signer.initSign(pair.getPrivate());
+    signer.update(Files.readAllBytes(archive));
+    Files.write(signature, signer.sign());
+    assertEquals("3.0.2", manager.installUpdate(archive, "3.0.2", "3.0.1", "stable", key.id(), trusted,
+      ignored -> {}).current());
+    var updates = new ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdates(
+      new LauncherInstallation(manager, paths.versionDirectory("3.0.2")));
+    checkSessionHandoffAndHealth(updates);
+    assertFalse(Files.exists(paths.root().resolve("pending.json")));
+    manager.useVersion("3.0.1");
+    assertEquals("3.0.2", manager.installUpdate(archive, "3.0.2", "3.0.1", "stable", key.id(), trusted,
+      ignored -> {}).current());
+
+    Path previous = paths.versionDirectory("3.0.1").resolve("bin/hict");
+    Path candidate = paths.versionDirectory("3.0.2").resolve("bin/hict");
+    Files.writeString(previous, "#!/bin/sh\nprintf '%s\\n' previous\n");
+    Files.writeString(candidate, "#!/bin/sh\n[ \"$HICT_UPDATE_PENDING_VERSION\" = 3.0.2 ] || exit 2\nexit 1\n");
+    for (Path file : List.of(previous, candidate)) {
+      Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwx------"));
+    }
+    var command = new ProcessBuilder(paths.root().resolve("hict").toString(), "launcher").redirectErrorStream(true);
+    command.environment().put("HOME", paths.home().toString());
+    command.environment().put("XDG_DATA_HOME", paths.root().getParent().toString());
+    command.environment().put("DATA_DIR", maps.toString());
+    var process = command.start();
+    String log = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+    assertEquals(0, process.waitFor(), log);
+    assertEquals("previous", log.strip());
+    assertEquals("3.0.1", manager.status().current());
+    assertTrue(Files.isRegularFile(paths.root().resolve("last-update-failed.json")));
+    assertTrue(Files.isDirectory(paths.versionDirectory("3.0.2")));
+    assertEquals("keep this map", Files.readString(map));
+  }
+
+  private static void checkSessionHandoffAndHealth(
+    ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdates updates) throws Exception {
+    var local = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+    var version = new java.util.concurrent.atomic.AtomicReference<>("3.0.1");
+    byte[] snapshot = "{\"schemaVersion\":2,\"primary\":{\"filename\":\"example.hict.hdf5\"}}"
+      .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    var restored = new java.util.concurrent.atomic.AtomicReference<byte[]>();
+    local.createContext("/version", exchange -> {
+      byte[] reply = ("{\"version\":\"" + version.get() + "\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      exchange.sendResponseHeaders(200, reply.length);
+      try (var out = exchange.getResponseBody()) { out.write(reply); }
+    });
+    local.createContext("/session/snapshot", exchange -> {
+      exchange.getRequestBody().readAllBytes();
+      exchange.sendResponseHeaders(200, snapshot.length);
+      try (var out = exchange.getResponseBody()) { out.write(snapshot); }
+    });
+    local.createContext("/session/restore", exchange -> {
+      restored.set(exchange.getRequestBody().readAllBytes());
+      exchange.sendResponseHeaders(200, -1);
+      exchange.close();
+    });
+    local.start();
+    try (var client = java.net.http.HttpClient.newHttpClient()) {
+      var server = java.net.URI.create("http://127.0.0.1:" + local.getAddress().getPort());
+      updates.saveOpenSession(client, server);
+      assertTrue(updates.hasSavedSession());
+      assertFalse(updates.healthy(client, server, "3.0.2"));
+      version.set("3.0.2");
+      assertTrue(updates.healthy(client, server, "3.0.2"));
+      updates.restoreSavedSession(client, server);
+      assertArrayEquals(snapshot, restored.get());
+      assertFalse(updates.hasSavedSession());
+    } finally {
+      local.stop(0);
+    }
+  }
+
+  @Test
+  void refusesUnsafeTarZipAndWindowsDeviceNames() throws Exception {
+    for (String entry : List.of("../outside.txt", "/absolute", "HiCT/.. /outside",
+        "C:/outside", "HiCT/COM1.txt", "HiCT/file.txt:stream", "HiCT/dir\\file")) {
+      Path archive = Files.createTempFile(scratch, "unsafe-", ".zip");
+      try (var zip = new ZipOutputStream(Files.newOutputStream(archive))) {
+        zip.putNextEntry(new ZipEntry(entry));
+        zip.write(1);
+      }
+      Path dest = Files.createTempDirectory(scratch, "zip-");
+      assertThrows(InstallManager.Failure.class, () ->
+        PackageExtraction.unpack(archive, dest, InstallPaths.Platform.WINDOWS), entry);
+    }
+    Path archive = scratch.resolve("unsafe-link.tar.gz");
+    try (var tar = new org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(
+        new java.util.zip.GZIPOutputStream(Files.newOutputStream(archive)))) {
+      var entry = new org.apache.commons.compress.archivers.tar.TarArchiveEntry(
+        "HiCT/unsafe-link", org.apache.commons.compress.archivers.tar.TarConstants.LF_SYMLINK);
+      entry.setLinkName("../../outside.txt");
+      tar.putArchiveEntry(entry);
+      tar.closeArchiveEntry();
+    }
+    Path dest = Files.createTempDirectory(scratch, "tar-");
+    var refusal = assertThrows(InstallManager.Failure.class, () ->
+      PackageExtraction.unpack(archive, dest, InstallPaths.Platform.LINUX));
+    assertTrue(refusal.getMessage().contains("link goes outside"));
+    assertFalse(Files.exists(scratch.resolve("outside.txt")));
+  }
+
   private static CompletableFuture<InstallManager.Status> installAsynchronously(InstallPaths paths, Path payload,
                                                                                InstallManager.Options settings) {
     return CompletableFuture.supplyAsync(() -> {

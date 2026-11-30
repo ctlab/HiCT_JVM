@@ -1,6 +1,7 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.update;
 
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,6 +44,14 @@ public final class SignatureVerifier {
     throws IOException, GeneralSecurityException {
     return verify(keyring, Channel.valueOf(channel.toUpperCase(java.util.Locale.ROOT)), major,
       file, Map.of(ECDSA, signature), Map.of(ECDSA, SignatureVerifier::verifyP256), claimedKeyId);
+  }
+
+  static Result verify(KeyringVerifier.Keyring keyring, Channel channel, int major,
+                       byte[] content, byte[] signature, String claimedKeyId)
+    throws IOException, GeneralSecurityException {
+    return verify(keyring, channel, major, null, Map.of(ECDSA, signature),
+      Map.of(ECDSA, (ignored, bytes, spki) -> verifyP256(new ByteArrayInputStream(content), bytes, spki)),
+      claimedKeyId);
   }
 
   static Result verify(KeyringVerifier.Keyring keyring, Channel channel, int major,

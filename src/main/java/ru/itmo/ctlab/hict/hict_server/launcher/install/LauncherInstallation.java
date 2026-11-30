@@ -23,7 +23,11 @@ public final class LauncherInstallation {
   private final Path payload;
 
   public LauncherInstallation(Path payload) {
-    this.manager = new InstallManager(InstallPaths.system());
+    this(new InstallManager(InstallPaths.system()), payload);
+  }
+
+  LauncherInstallation(InstallManager manager, Path payload) {
+    this.manager = manager;
     this.payload = payload.toAbsolutePath().normalize();
   }
 
@@ -128,6 +132,14 @@ public final class LauncherInstallation {
     start(command, data, null, true);
   }
 
+  public void restartUpdated(InstallManager.Status status) throws IOException {
+    Path starter = manager.paths().platform() == InstallPaths.Platform.MAC
+      ? manager.paths().versionDirectory(status.current()).resolve("HiCT.app/Contents/MacOS/HiCT")
+      : installedStarter(status);
+    if (!Files.isRegularFile(starter)) throw new IOException("The HiCT update starter is unavailable.");
+    start(starter, status.dataDirectory(), null, false);
+  }
+
   private Process start(Path command, Path data, Path ready, boolean portable) throws IOException {
     var arguments = new ArrayList<>(List.of(command.toString(), "launcher"));
     var process = new ProcessBuilder(arguments).directory(command.getParent().toFile());
@@ -136,8 +148,9 @@ public final class LauncherInstallation {
       var value = environment.get(key);
       if (value != null && Path.of(value).toAbsolutePath().normalize().startsWith(payload)) environment.remove(key);
     }
-    for (String key : List.of("HICT_APP_HOME", "HICT_JAR_PATH", "HICT_PORTABLE_DATA_DIR", READY_FILE,
-      "HICT_EXPLICIT_PORTABLE", "HICT_WINDOWS_LAUNCHER_ARGV")) environment.remove(key);
+    for (String key : List.of("HICT_APP_HOME", "HICT_JAR_PATH", "HICT_PORTABLE_DATA_DIR", "HICT_PORTABLE_PACKAGE_PATH",
+      "HICT_PORTABLE_EXE_PATH", "HICT_UPDATE_PENDING_VERSION", READY_FILE, "HICT_EXPLICIT_PORTABLE",
+      "HICT_WINDOWS_LAUNCHER_ARGV")) environment.remove(key);
     if (data != null) environment.put("DATA_DIR", data.toString());
     environment.put("HICT_LAUNCHER_DEFAULT_DATA_DIR", "1");
     environment.put("HICT_LAUNCHER_SELECTED_DATA_DIR", "1");

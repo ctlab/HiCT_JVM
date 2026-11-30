@@ -432,7 +432,41 @@ final class ShortcutService {
       fi
       HICT_LAUNCHER_CONFIG=${HICT_LAUNCHER_CONFIG:-"${XDG_CONFIG_HOME:-"$HOME/.config"}/HiCT/launcher.properties"}
       export HICT_LAUNCHER_CONFIG
-      exec "$launcher" "$@"
+      pending="$root/pending.json"
+      case ${1:-launcher} in
+          launcher) ;;
+          *) exec "$launcher" "$@" ;;
+      esac
+      if [ ! -f "$pending" ] || [ -L "$pending" ]; then exec "$launcher" "$@"; fi
+      IFS= read -r record < "$pending"
+      next=$(printf '%s\\n' "$record" | sed -En 's/^[{]"version":"([^"]*)","previous".*$/\\1/p')
+      fallback=$(printf '%s\\n' "$record" | sed -En 's/^[{]"version":"[^"]*","previous":"([^"]*)","since":[0-9]+[}]$/\\1/p')
+      case $fallback in
+          [0-9]*) ;;
+          *) exec "$launcher" "$@" ;;
+      esac
+      case $fallback in
+          *[!A-Za-z0-9._+-]*) exec "$launcher" "$@" ;;
+      esac
+      if [ "$next" != "$version" ] || [ "$fallback" = "$version" ] \
+          || [ ! -x "$root/versions/$fallback/bin/hict" ]; then exec "$launcher" "$@"; fi
+      started=$(date +%s)
+      result=0
+      HICT_UPDATE_PENDING_VERSION="$version" "$launcher" "$@" || result=$?
+      if [ "$result" = 0 ] || [ "$(($(date +%s) - started))" -ge 120 ] \
+          || [ ! -f "$pending" ] || [ "$(cat "$pending")" != "$record" ] \
+          || [ "$(cat "$root/current")" != "$version" ]; then exit "$result"; fi
+      pointer=$(mktemp "$root/.hict-rollback.XXXXXX")
+      if ! printf '%s\\n' "$fallback" > "$pointer" || ! mv -f "$pointer" "$root/current"; then
+          rm -f "$pointer"
+          exit "$result"
+      fi
+      mv -f "$pending" "$root/last-update-failed.json"
+      if [ "${HICT_LAUNCHER_DEFAULT_DATA_DIR:-}" = 1 ] && [ -f "$root/data/$fallback" ]; then
+          IFS= read -r DATA_DIR < "$root/data/$fallback"
+          export DATA_DIR
+      fi
+      exec "$root/versions/$fallback/bin/hict" "$@"
       """;
   }
 }

@@ -260,5 +260,6 @@ bootstrap_dir=
 trap - 0 HUP INT TERM
 umask "$previous_umask"
 HICT_PORTABLE_DATA_DIR=${DATA_DIR:-$self_dir}
-export HICT_PORTABLE_DATA_DIR
+HICT_PORTABLE_PACKAGE_PATH="$self_dir/${self_path##*/}"
+export HICT_PORTABLE_DATA_DIR HICT_PORTABLE_PACKAGE_PATH
 exec "$extract_root/$APP_PACKAGE_NAME/bin/hict" "$@"
