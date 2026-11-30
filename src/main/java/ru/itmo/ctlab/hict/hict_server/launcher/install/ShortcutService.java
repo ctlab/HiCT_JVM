@@ -202,7 +202,7 @@ final class ShortcutService {
   private void createWindowsLink(String label, String folder, Path fallback, Path launcher, Path data, List<String> recorded,
                                  Consumer<InstallManager.StepResult> progress) {
     attempt(label, recorded, progress, () -> {
-      String result = runOptional(List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+      var command = List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
         "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
           + "$dir=[Environment]::GetFolderPath($env:HICT_SHORTCUT_FOLDER,'DoNotVerify');"
           + "if (!$dir) { $dir=$env:HICT_SHORTCUT_FALLBACK };"
@@ -214,13 +214,44 @@ final class ShortcutService {
           + "$file=Join-Path $dir 'HiCT.lnk';"
           + "$shell=New-Object -ComObject WScript.Shell;"
           + "$link=$shell.CreateShortcut($file); $link.TargetPath=$env:HICT_SHORTCUT_TARGET;"
-          + "$link.WorkingDirectory=(Split-Path -LiteralPath $env:HICT_SHORTCUT_TARGET); $link.Save(); $file"),
-        Map.of("HICT_SHORTCUT_FOLDER", folder, "HICT_SHORTCUT_TARGET", launcher.toString(),
-          "HICT_SHORTCUT_FALLBACK", fallback.toString(), "HICT_SHORTCUT_DATA", data.toString()));
-      if (result == null || result.isBlank()) return null;
-      Path link = Path.of(result.strip());
-      return Files.isRegularFile(link) ? link : null;
+          + "$link.WorkingDirectory=(Split-Path -LiteralPath $env:HICT_SHORTCUT_TARGET); $link.Save(); $file");
+      var environment = Map.of("HICT_SHORTCUT_FOLDER", folder, "HICT_SHORTCUT_TARGET", launcher.toString(),
+        "HICT_SHORTCUT_FALLBACK", fallback.toString(), "HICT_SHORTCUT_DATA", data.toString());
+      try {
+        return runWindowsLink(command, environment);
+      } catch (IOException firstFailure) {
+        if (Thread.currentThread().isInterrupted()) throw firstFailure;
+        return runWindowsLink(command, environment);
+      }
     });
+  }
+
+  private static Path runWindowsLink(List<String> command, Map<String, String> environment) throws IOException {
+    var builder = new ProcessBuilder(command);
+    builder.environment().putAll(environment);
+    var process = builder.start();
+    try {
+      if (!process.waitFor(15, TimeUnit.SECONDS)) {
+        throw new IOException("PowerShell timed out creating the shortcut");
+      }
+      if (process.exitValue() == 3) return null;
+      if (process.exitValue() != 0) {
+        String diagnostic = new String(process.getErrorStream().readNBytes(8192), StandardCharsets.UTF_8).strip();
+        throw new IOException("PowerShell exited with " + process.exitValue() + ": " + diagnostic);
+      }
+      String output = new String(process.getInputStream().readNBytes(8192), StandardCharsets.UTF_8).strip();
+      if (output.isEmpty()) throw new IOException("PowerShell returned no shortcut path");
+      Path link = Path.of(output);
+      if (!Files.isRegularFile(link)) {
+        throw new IOException("PowerShell did not create the shortcut at " + link);
+      }
+      return link;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IOException("Shortcut creation was interrupted", interrupted);
+    } finally {
+      if (process.isAlive()) process.destroyForcibly();
+    }
   }
 
   static JsonArray mergeRecords(JsonObject first, JsonObject second) {

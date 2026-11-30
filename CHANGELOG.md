@@ -18,6 +18,8 @@
 
 ### Install and update
 
+- Retry interrupted Windows shortcut creation and report its failure details.
+
 - Distinguish incomplete downloads from checksum mismatches in both terminal installers.
 
 - Check portable installs for files and HiCT directories in the user profile.
