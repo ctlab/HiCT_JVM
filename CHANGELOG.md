@@ -18,6 +18,8 @@
 
 ### Install and update
 
+- Distinguish incomplete downloads from checksum mismatches in both terminal installers.
+
 - Check portable installs for files and HiCT directories in the user profile.
 
 - Report interrupted Windows installer downloads before checking the package checksum.
