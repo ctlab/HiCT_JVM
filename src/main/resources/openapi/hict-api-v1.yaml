@@ -126,6 +126,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/VersionResponse'
+  /update/status:
+    get:
+      tags: [Info]
+      summary: Read the Launcher's latest update check
+      operationId: getLauncherUpdateStatus
+      responses:
+        '200':
+          description: Current version and available signed update, when known
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateStatusResponse'
+        '404':
+          description: Launcher update status is unavailable for this server.
   /changelog:
     get:
       tags: [Info]
@@ -2893,6 +2907,14 @@ components:
         webuiRevision: { type: string }
         webuiVersion: { type: string }
       required: [version, webuiVersion]
+    UpdateStatusResponse:
+      type: object
+      properties:
+        current: { type: string }
+        available: { type: string, nullable: true }
+        channel: { type: string, enum: [stable, development, null], nullable: true }
+        checkedAt: { type: string, format: date-time, nullable: true }
+      required: [current, available, channel, checkedAt]
     ChangelogResponse:
       type: object
       properties:

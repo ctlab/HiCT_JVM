@@ -9,6 +9,7 @@ import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_library.nativeprocessing.NativeProcessingService;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.diagnostics.RequestStatistics;
+import ru.itmo.ctlab.hict.hict_server.dto.response.info.UpdateStatusResponseDTO;
 import ru.itmo.ctlab.hict.hict_server.util.BuildVersion;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 
@@ -34,6 +35,21 @@ public class InfoHandlersHolder extends HandlersHolder {
 
   @Override
   public void addHandlersToRouter(final @NotNull Router router) {
+    String updateState = System.getenv("HICT_UPDATE_STATE_FILE");
+    String launcherToken = System.getenv("HICT_LAUNCHER_SHUTDOWN_TOKEN");
+    Path updateFile = updateState == null || updateState.isBlank() || launcherToken == null || launcherToken.isBlank()
+      ? null : Path.of(updateState).toAbsolutePath().normalize();
+    router.get("/update/status").handler(ctx -> {
+      if (updateFile == null) {
+        ctx.response().setStatusCode(404).end();
+        return;
+      }
+      vertx.executeBlocking(
+        () -> UpdateStatusResponseDTO.fromLauncher(updateFile, BuildVersion.version()), false)
+        .onSuccess(status -> ctx.response().putHeader("content-type", "application/json")
+          .putHeader("cache-control", "no-store").end(status.toJson().encode()))
+        .onFailure(ctx::fail);
+    });
     router.get("/version").handler(ctx -> {
       final var version = BuildVersion.version();
       final var webuiVersion = readWebUiVersion();

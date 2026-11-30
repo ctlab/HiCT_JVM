@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show a one-time WebUI notice and About message when the Launcher finds a signed HiCT update.
+
 - Show signed updates in the Launcher, including a choice to save an open map session before restarting.
 
 - Verify Launcher updates before downloading and installing them, keep the previous version, and restore it if the new version fails to start.

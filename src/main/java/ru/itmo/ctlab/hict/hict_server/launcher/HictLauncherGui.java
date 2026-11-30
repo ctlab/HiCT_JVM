@@ -1299,6 +1299,10 @@ public final class HictLauncherGui {
       this.serverShutdownToken = java.util.UUID.randomUUID().toString();
       this.serverShutdownUri = URI.create("http://127.0.0.1:" + normalizedPort("HICT_PORT", "8080") + "/shutdown");
       env.put("HICT_LAUNCHER_SHUTDOWN_TOKEN", this.serverShutdownToken);
+      env.remove("HICT_UPDATE_STATE_FILE");
+      if (this.updateUi != null && !"1".equals(System.getenv("HICT_UPDATE_DISABLE"))) {
+        env.put("HICT_UPDATE_STATE_FILE", this.updateUi.statusFile().toString());
+      }
 
       appendLauncherLog("Starting HiCT with DATA_DIR=" + dataDir);
       appendLauncherLog("Runtime temp directory: " + tempDir);
