@@ -28,6 +28,7 @@ public final class SessionRestoreCandidate implements AutoCloseable {
   private ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions visualization;
   private Path primaryFasta;
   private Path secondaryFasta;
+  private final java.util.Map<String, ChunkedFile> additional = new java.util.LinkedHashMap<>();
 
   private SessionRestoreCandidate() {}
 
@@ -38,6 +39,7 @@ public final class SessionRestoreCandidate implements AutoCloseable {
   public ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions visualization() { return visualization; }
   public Path primaryFasta() { return primaryFasta; }
   public Path secondaryFasta() { return secondaryFasta; }
+  public ChunkedFile layerFile(String id) { return additional.get(id); }
 
   public static SessionRestoreCandidate prepare(Path dataDirectory, Path processedDirectory, JsonObject document) throws Exception {
     return prepare(dataDirectory, processedDirectory, document, 1, 2);
@@ -75,6 +77,14 @@ public final class SessionRestoreCandidate implements AutoCloseable {
       : resource(root, saved.secondary(), "filename", "fileFingerprint", "secondary", resources);
     final var primaryFasta = fasta(root, saved.primary(), "primary", resources);
     final var secondaryFasta = saved.secondary() == null ? null : fasta(root, saved.secondary(), "secondary", resources);
+    final var extraPaths = new java.util.LinkedHashMap<String, Path>();
+    for (int i = 0; i < saved.layers().size(); i++) {
+      var layer = saved.layers().getJsonObject(i);
+      if (layer.getJsonObject("source") != null) {
+        extraPaths.put(layer.getString("id"), resource(root, layer.getJsonObject("source"), "filename",
+          "fileFingerprint", "layers[" + i + "]", resources));
+      }
+    }
     for (int i = 0; i < definitions.size(); i++) {
       var track = saved.tracks().getJsonObject(i);
       var definition = definitions.get(i);
@@ -98,6 +108,14 @@ public final class SessionRestoreCandidate implements AutoCloseable {
     try {
       candidate.primary = open(primaryPath, saved.primary(), minDatasetPool, maxDatasetPool);
       if (secondaryPath != null) candidate.secondary = open(secondaryPath, saved.secondary(), minDatasetPool, maxDatasetPool);
+      for (int i = 0; i < saved.layers().size(); i++) {
+        var layer = saved.layers().getJsonObject(i);
+        var path = extraPaths.get(layer.getString("id"));
+        if (path != null) {
+          candidate.additional.put(layer.getString("id"),
+            open(path, layer.getJsonObject("source"), minDatasetPool, maxDatasetPool));
+        }
+      }
       candidate.primaryFasta = primaryFasta;
       candidate.secondaryFasta = secondaryFasta;
       candidate.tracks = new Track1DManager(root, processedDirectory);
@@ -184,6 +202,8 @@ public final class SessionRestoreCandidate implements AutoCloseable {
     owned.visualization = visualization;
     owned.primaryFasta = primaryFasta;
     owned.secondaryFasta = secondaryFasta;
+    owned.additional.putAll(additional);
+    additional.clear();
     primary = null;
     secondary = null;
     tracks = null;
@@ -196,10 +216,14 @@ public final class SessionRestoreCandidate implements AutoCloseable {
       try { tracks.close(); } catch (Exception e) { failure = e; }
       tracks = null;
     }
-    for (var file : new ChunkedFile[]{secondary, primary}) {
+    var files = new ArrayList<>(additional.values());
+    files.add(secondary);
+    files.add(primary);
+    for (var file : files) {
       if (file != null) try { file.close(); }
       catch (Exception e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
     }
+    additional.clear();
     secondary = null;
     primary = null;
     if (failure != null) throw failure;

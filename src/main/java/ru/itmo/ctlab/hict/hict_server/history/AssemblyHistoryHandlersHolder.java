@@ -20,6 +20,9 @@ import ru.itmo.ctlab.hict.hict_server.handlers.tiles.TileHandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.handlers.util.TileStatisticHolder;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 
+
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry;
+
 import java.util.*;
 
 /** A journal per assembly source within the open primary session. */
@@ -49,17 +52,21 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
     var result = new ArrayList<ChunkedFile>(2);
     for (var key : List.of("chunkedFile", "chunkedFileSecondary"))
       if (map.get(key) instanceof ShareableWrappers.ChunkedFileWrapper wrapper) result.add(wrapper.getChunkedFile());
+    for (var source : SourceRegistry.get(map).ordered()) {
+      if (source.file() != null && !result.contains(source.file())) result.add(source.file());
+    }
     return List.copyOf(result);
   }
   private List<ChunkedFile.AssemblySnapshot> capture() { return files.stream().map(ChunkedFile::snapshotAssembly).toList(); }
   private void ensureSession() {
     final var opened = openFiles();
-    final boolean removedSource = files.stream().anyMatch(file -> !opened.contains(file));
+    final var previous = files;
+    final boolean removedSource = previous.stream().anyMatch(file -> !opened.contains(file));
     files = opened;
     final var currentPrimary = map.get("chunkedFile") instanceof ShareableWrappers.ChunkedFileWrapper wrapper
       ? wrapper.getChunkedFile() : null;
     if (primary != currentPrimary) {
-      journals.clear();
+      if (currentPrimary == null || primary == null || !previous.contains(currentPrimary) || !opened.contains(primary)) journals.clear();
       primary = currentPrimary;
     }
     if (primary == null) {
@@ -110,6 +117,7 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
     if (map.get("Track1DManager") instanceof ShareableWrappers.Track1DManagerWrapper wrapper)
       wrapper.getTrack1DManager().invalidateInMemoryCache();
     FileOpHandlersHolder.refreshSecondaryCompatibility(map);
+    SourceRegistry.get(map).invalidateAll();
     return version;
   }
 

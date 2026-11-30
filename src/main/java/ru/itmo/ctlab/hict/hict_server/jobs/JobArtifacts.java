@@ -39,6 +39,13 @@ public final class JobArtifacts {
         }
       }
     }
+    for (var source : ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.get(map).ordered()) {
+      if (source.file() == null) continue;
+      var open = source.file().getHdfFilePath().toAbsolutePath().normalize();
+      if (open.equals(normalized) || Files.exists(normalized) && Files.exists(open) && Files.isSameFile(open, normalized)) {
+        throw new HttpException(409, "This map is open. Close it or choose another output name.");
+      }
+    }
   }
 
   public static void publish(LocalMap<String, Object> map, Path staged, Path target, boolean overwrite) throws IOException {

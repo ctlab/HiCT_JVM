@@ -602,8 +602,93 @@ paths:
               schema:
                 $ref: '#/components/schemas/GenericMap'
 
+  /sources/list:
+    post:
+      tags: [File operations]
+      summary: List the open data layers in display order
+      operationId: listSources
+      requestBody: { $ref: '#/components/requestBodies/EmptyBody' }
+      responses:
+        '200': { $ref: '#/components/responses/SourceList' }
+        '409': { description: No map is open }
+  /sources/attach:
+    post:
+      tags: [File operations]
+      summary: Add a Hi-C map or dotplot as a data layer
+      operationId: attachSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SourceAttach' }
+      responses:
+        '200': { $ref: '#/components/responses/SourceLayer' }
+        '400': { description: Invalid layer request }
+        '404': { description: Layer or file was not found }
+        '409': { description: Layer operation conflicts with the current session }
+  /sources/attach_comparison:
+    post:
+      tags: [File operations]
+      summary: Add a difference or log-ratio layer for two Hi-C maps
+      operationId: attachSourceComparison
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SourceComparison' }
+      responses:
+        '200': { $ref: '#/components/responses/SourceLayer' }
+        '400': { description: Invalid layer request }
+        '404': { description: Layer or file was not found }
+        '409': { description: Layer operation conflicts with the current session }
+  /sources/detach:
+    post:
+      tags: [File operations]
+      summary: Remove a layer and cancel its tiles
+      operationId: detachSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SourceId' }
+      responses:
+        '200': { $ref: '#/components/responses/SourceList' }
+        '400': { description: Invalid layer request }
+        '404': { description: Layer or file was not found }
+        '409': { description: Layer operation conflicts with the current session }
+  /sources/update:
+    post:
+      tags: [File operations]
+      summary: Update a layer name or half
+      operationId: updateSource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SourceUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/SourceLayer' }
+        '400': { description: Invalid layer request }
+        '404': { description: Layer or file was not found }
+        '409': { description: Layer operation conflicts with the current session }
+  /sources/set_assembly:
+    post:
+      tags: [File operations]
+      summary: Use a Hi-C map as the assembly layer
+      operationId: setAssemblySource
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SourceId' }
+      responses:
+        '200': { $ref: '#/components/responses/SourceList' }
+        '400': { description: Invalid layer request }
+        '404': { description: Layer or file was not found }
+        '409': { description: Layer operation conflicts with the current session }
   /secondary/status:
     post:
+      deprecated: true
       tags: [Secondary source]
       summary: Get secondary source status
       operationId: getSecondaryStatus
@@ -617,6 +702,7 @@ paths:
                 $ref: '#/components/schemas/SecondarySourceStatus'
   /secondary/open:
     post:
+      deprecated: true
       tags: [Secondary source]
       summary: Open secondary source
       operationId: openSecondarySource
@@ -638,6 +724,7 @@ paths:
                 $ref: '#/components/schemas/SecondarySourceStatus'
   /secondary/close:
     post:
+      deprecated: true
       tags: [Secondary source]
       summary: Close secondary source
       operationId: closeSecondarySource
@@ -690,6 +777,19 @@ paths:
                   snapshotVersion: { type: integer, enum: [1, 2], description: New captures use v2 with explicit bin origins and exact-cut replay support. V1 snapshots remain readable with their original destructive split semantics. }
                   filesFingerprinted: { type: boolean }
                   tracksVerified: { type: boolean }
+                  layers:
+                    type: array
+                    minItems: 1
+                    maxItems: 8
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/SourceLayer'
+                        - type: object
+                          properties:
+                            order: { type: integer, minimum: 0, maximum: 7 }
+                            slot: { type: string, enum: [PRIMARY, SECONDARY] }
+                            visualizationOptions: { $ref: '#/components/schemas/GenericMap' }
+                            source: { $ref: '#/components/schemas/GenericMap' }
                   assemblyVerified: { type: boolean, description: Whether isolated candidate assembly reconstruction succeeded for all open sources. Does not verify source content fingerprints or complete session restoration. }
                   primary: { $ref: '#/components/schemas/SessionSourceSnapshot' }
                   secondary:
@@ -740,6 +840,7 @@ paths:
         '400': { description: Malformed snapshot or a file whose identity changed }
   /secondary/set_assembly_source:
     post:
+      deprecated: true
       tags: [Secondary source]
       summary: Choose source of assembly descriptors (PRIMARY/SECONDARY)
       operationId: setAssemblySource
@@ -762,6 +863,8 @@ paths:
       tags: [Rendering]
       summary: Set visualization options and optionally preserve the active custom rendering pipeline
       operationId: setVisualizationOptions
+      parameters:
+        - $ref: '#/components/parameters/LayerSource'
       requestBody:
         required: true
         content:
@@ -782,6 +885,8 @@ paths:
       tags: [Rendering]
       summary: Get current visualization options
       operationId: getVisualizationOptions
+      parameters:
+        - $ref: '#/components/parameters/LayerSource'
       requestBody: { $ref: '#/components/requestBodies/EmptyBody' }
       responses:
         '200':
@@ -973,8 +1078,13 @@ paths:
         - in: query
           name: source
           required: false
-          schema: { type: string, enum: [PRIMARY, SECONDARY] }
-          description: Request one source. An omitted source returns the composed tile.
+          schema: { type: string }
+          description: Stable layer ID or PRIMARY or SECONDARY. An omitted source returns the legacy composed tile.
+        - in: query
+          name: half
+          required: false
+          schema: { type: string, enum: [full, upper, lower] }
+          description: Override the layer placement. Pixels outside the requested half are transparent.
         - in: query
           name: sequenceScale
           required: false
@@ -2835,6 +2945,11 @@ paths:
 
 components:
   parameters:
+    LayerSource:
+      name: source
+      in: query
+      description: Stable layer ID or PRIMARY or SECONDARY. Omit to use the legacy composed visualization.
+      schema: { type: string }
     jobId:
       name: jobId
       in: path
@@ -2848,7 +2963,69 @@ components:
           schema:
             $ref: '#/components/schemas/EmptyObject'
           example: {}
+  responses:
+    SourceLayer:
+      description: Data layer details
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SourceLayer' }
+    SourceList:
+      description: Data layers in display order
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [sources]
+            properties:
+              sources:
+                type: array
+                items: { $ref: '#/components/schemas/SourceLayer' }
+              assemblyInfo: { $ref: '#/components/schemas/GenericMap' }
   schemas:
+    SourceHalf:
+      type: string
+      enum: [FULL, UPPER, LOWER]
+    SourceId:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+    SourceAttach:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string, description: File path inside DATA_DIR }
+        displayName: { type: string, minLength: 1, maxLength: 256 }
+        half: { $ref: '#/components/schemas/SourceHalf' }
+    SourceUpdate:
+      allOf:
+        - $ref: '#/components/schemas/SourceId'
+        - type: object
+          properties:
+            displayName: { type: string, minLength: 1, maxLength: 256 }
+            half: { $ref: '#/components/schemas/SourceHalf' }
+    SourceComparison:
+      type: object
+      required: [a, b, mode]
+      properties:
+        a: { type: string }
+        b: { type: string }
+        mode: { type: string, enum: [LOG_RATIO, DIFFERENCE] }
+    SourceLayer:
+      type: object
+      required: [id, kind, displayName, half, assembly]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [HIC, DOTPLOT, MODDOTPLOT, COMPARISON] }
+        path: { type: string, nullable: true }
+        displayName: { type: string }
+        half: { $ref: '#/components/schemas/SourceHalf' }
+        assembly: { type: boolean }
+        version: { type: integer, format: int64 }
+        compatibility: { $ref: '#/components/schemas/GenericMap' }
+        capabilities: { $ref: '#/components/schemas/GenericMap' }
+        comparison: { $ref: '#/components/schemas/SourceComparison' }
+        error: { type: string }
     BackgroundJob:
       type: object
       required: [id, kind, state, canCancel, outputs]

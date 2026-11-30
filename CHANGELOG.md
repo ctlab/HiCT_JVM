@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Attach up to eight map, dotplot and comparison layers and preserve their settings in saved sessions.
+
 - Show a one-time WebUI notice and About message when the Launcher finds a signed HiCT update.
 
 - Show signed updates in the Launcher, including a choice to save an open map session before restarting.

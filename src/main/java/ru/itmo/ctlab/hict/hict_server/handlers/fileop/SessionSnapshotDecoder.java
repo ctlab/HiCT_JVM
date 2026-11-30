@@ -6,6 +6,8 @@ import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO;
 import ru.itmo.ctlab.hict.hict_server.handlers.tiles.SessionGraphValidator;
 import ru.itmo.ctlab.hict.hict_server.tracks.Track1DManager;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.Kind;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -48,6 +50,7 @@ public final class SessionSnapshotDecoder {
     }
     String active = choice(root, "assemblySource", "snapshot", "PRIMARY", "SECONDARY");
     if (active.equals("SECONDARY") && secondary == null) fail("snapshot.assemblySource", "secondary source is missing");
+    var layers = decodeLayers(root, primary, secondary, active, snapshotVersion);
     var trackArray = array(root, "tracks", "snapshot");
     var definitions = new ArrayList<Track1DManager.TrackSummary>();
     var ids = new HashSet<String>();
@@ -86,8 +89,90 @@ public final class SessionSnapshotDecoder {
     workspace(workspace, active.equals("SECONDARY") ? secondary : primary);
     return new Decoded(new SessionSnapshotDTO(snapshotVersion,
       bool(root, "assemblyVerified", "snapshot"), bool(root, "filesFingerprinted", "snapshot"),
-      bool(root, "tracksVerified", "snapshot"), primary, secondary, active, graph, trackArray, workspace, visualization),
+      bool(root, "tracksVerified", "snapshot"), primary, secondary, active, graph, trackArray, workspace, visualization, layers),
       List.copyOf(definitions));
+  }
+
+  private static JsonArray decodeLayers(JsonObject root, JsonObject primary, JsonObject secondary,
+                                        String active, int snapshotVersion) {
+    if (!root.containsKey("layers")) {
+      var legacy = new JsonArray().add(legacyLayer("PRIMARY", primary, active, 0));
+      if (secondary != null) legacy.add(legacyLayer("SECONDARY", secondary, active, 1));
+      return legacy;
+    }
+    var layers = array(root, "layers", "snapshot");
+    if (layers.isEmpty() || layers.size() > SourceRegistry.LIMIT) fail("snapshot.layers", "expected 1 to 8 layers");
+    var ids = new HashSet<String>();
+    var slots = new HashSet<String>();
+    var kinds = new java.util.HashMap<String, String>();
+    for (int i = 0; i < layers.size(); i++) {
+      var field = "layers[" + i + "]";
+      var layer = asObject(layers.getValue(i), field);
+      String id = string(layer, "id", field, false);
+      if (!validLayerId(id) || !ids.add(id)) fail(field + ".id", "invalid or duplicate layer ID");
+      String kind = choice(layer, "kind", field, "HIC", "DOTPLOT", "MODDOTPLOT", "COMPARISON");
+      kinds.put(id, kind);
+      if (string(layer, "displayName", field, false).length() > 256) fail(field + ".displayName", "too long");
+      choice(layer, "half", field, "FULL", "UPPER", "LOWER");
+      if (integer(layer, "order", field, 0, SourceRegistry.LIMIT - 1) != i) fail(field + ".order", "inconsistent layer order");
+      if (layer.getValue("visualizationOptions") != null) {
+        SessionVisualizationCodec.decode(object(layer, "visualizationOptions", field));
+      }
+      var slot = layer.containsKey("slot") ? choice(layer, "slot", field, "PRIMARY", "SECONDARY") : "";
+      if (bool(layer, "assembly", field) != active.equals(slot)) fail(field + ".assembly", "inconsistent assembly layer");
+      if (kind.equals("COMPARISON")) {
+        if (!slot.isEmpty()) fail(field + ".slot", "comparison cannot occupy a file slot");
+        var comparison = object(layer, "comparison", field);
+        for (var key : List.of("a", "b")) {
+          if (!validLayerId(string(comparison, key, field + ".comparison", false)))
+            fail(field + ".comparison." + key, "invalid layer ID");
+        }
+        choice(comparison, "mode", field + ".comparison", "DIFFERENCE", "LOG_RATIO");
+        continue;
+      }
+      if (layer.containsKey("comparison")) fail(field + ".comparison", "only comparison layers have inputs");
+      final String path = string(layer, "path", field, false);
+      if (!slot.isEmpty()) {
+        var alias = slot.equals("PRIMARY") ? primary : secondary;
+        if (alias == null || !slots.add(slot)) fail(field + ".slot", "missing or duplicate file slot");
+        // The file slot owns the fingerprint and path in both generations of snapshot.
+        layer.put("path", alias.getString("filename"));
+      } else {
+        var definition = object(layer, "source", field);
+        source(definition, field + ".source", snapshotVersion);
+        if (!path.equals(definition.getString("filename"))) fail(field + ".path", "does not match the source");
+      }
+    }
+    if (!slots.contains("PRIMARY") || (secondary != null) != slots.contains("SECONDARY"))
+      fail("snapshot.layers", "missing file slot");
+    for (int i = 0; i < layers.size(); i++) {
+      var comparison = layers.getJsonObject(i).getJsonObject("comparison");
+      if (comparison == null) continue;
+      for (var key : List.of("a", "b")) {
+        String input = kinds.get(comparison.getString(key));
+        if (input != null && !input.equals("HIC")) fail("layers[" + i + "].comparison." + key, "must refer to a Hi-C map");
+      }
+    }
+    return layers;
+  }
+
+  private static boolean validLayerId(String id) {
+    return id.matches("[a-z0-9][a-z0-9-]{0,31}");
+  }
+
+  private static JsonObject legacyLayer(String slot, JsonObject source, String active, int order) {
+    var path = source.getString("filename");
+    var capabilities = source.getJsonObject("capabilities", new JsonObject());
+    var kind = switch (capabilities.getString("units", "UNKNOWN")) {
+      case "IDENTITY_PERCENT" -> Kind.MODDOTPLOT;
+      case "ALIGNMENT_PRESENCE", "ALIGNMENT_SAMPLE_COUNT" -> Kind.DOTPLOT;
+      default -> Kind.HIC;
+    };
+    String portable = path.replace('\\', '/');
+    var name = portable.substring(portable.lastIndexOf('/') + 1);
+    return new JsonObject().put("id", slot.equals("PRIMARY") ? "source-primary" : "source-secondary")
+      .put("slot", slot).put("path", path).put("kind", kind.name()).put("displayName", name)
+      .put("order", order).put("half", "FULL").put("assembly", active.equals(slot));
   }
 
   private static void workspace(JsonObject workspace, JsonObject activeSource) {

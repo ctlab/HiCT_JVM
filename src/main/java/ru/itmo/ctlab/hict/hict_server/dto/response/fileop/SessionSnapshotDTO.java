@@ -13,7 +13,17 @@ import java.util.stream.Collectors;
 /** Server capture used to construct a portable session, not itself a saved session document. */
 public record SessionSnapshotDTO(int snapshotVersion, boolean assemblyVerified, boolean filesFingerprinted, boolean tracksVerified, JsonObject primary, JsonObject secondary,
                                  String assemblySource, JsonObject renderPipeline, JsonArray tracks,
-                                 JsonObject workspace, JsonObject visualizationOptions) {
+                                 JsonObject workspace, JsonObject visualizationOptions,
+                                 @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+                                 JsonArray layers) {
+  public SessionSnapshotDTO(int snapshotVersion, boolean assemblyVerified, boolean filesFingerprinted,
+                            boolean tracksVerified, JsonObject primary, JsonObject secondary,
+                            String assemblySource, JsonObject renderPipeline, JsonArray tracks,
+                            JsonObject workspace, JsonObject visualizationOptions) {
+    this(snapshotVersion, assemblyVerified, filesFingerprinted, tracksVerified, primary, secondary,
+      assemblySource, renderPipeline, tracks, workspace, visualizationOptions, new JsonArray());
+  }
+
   public static JsonObject source(ChunkedFile file, String filename, String fastaFilename) {
     return source(file, filename, fastaFilename, null);
   }

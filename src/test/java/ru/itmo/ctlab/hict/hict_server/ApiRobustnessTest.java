@@ -93,6 +93,41 @@ class ApiRobustnessTest {
     }
   }
 
+  @Test
+  void invalidLayerRequestsUseStableHttpErrors() throws Exception {
+    ReinforcementHdf5Fixture.create(data, "map", List.of(4L, 10L));
+    final var api = new ApiHttpIntegrationTest();
+    api.tempDataDir = data;
+    try {
+      api.startValidationServer();
+      var endpoints = List.of("list", "attach", "attach_comparison", "detach", "update", "set_assembly");
+      for (var route : endpoints) {
+        rejected(409, api.post("/sources/" + route, "{\"id\":\"absent\"}"));
+      }
+      rejected(409, api.post("/get_visualization_options?source=absent", "{}"));
+      assertEquals(200, api.post("/open", "{\"filename\":\"map.hict.hdf5\"}").statusCode());
+      final String agp = api.post("/get_agp_for_assembly", "{}").body();
+      final String history = api.post("/assembly/history", "{}").body();
+      for (var route : List.of("detach", "update", "set_assembly")) {
+        rejected(404, api.post("/sources/" + route, "{\"id\":\"absent\"}"));
+        rejected(400, api.post("/sources/" + route, "{\"id\":1}"));
+      }
+      rejected(404, api.post("/sources/attach_comparison", "{\"a\":\"PRIMARY\",\"b\":\"absent\",\"mode\":\"DIFFERENCE\"}"));
+      rejected(400, api.post("/sources/attach_comparison", "{\"a\":\"PRIMARY\",\"b\":\"PRIMARY\",\"mode\":\"X\"}"));
+      rejected(409, api.post("/sources/detach", "{\"id\":\"PRIMARY\"}"));
+      rejected(400, api.post("/sources/update", "{\"id\":\"PRIMARY\",\"half\":\"both\"}"));
+      rejected(400, api.post("/sources/attach", "{\"path\":\"map.hict.hdf5\",\"half\":2}"));
+      rejected(404, api.post("/sources/attach", "{\"path\":\"missing.hict.hdf5\"}"));
+      rejected(400, api.post("/sources/attach", "{\"path\":\"../out.hict.hdf5\"}"));
+      rejected(404, api.post("/get_visualization_options?source=absent", "{}"));
+      rejected(404, api.get("/get_tile?source=absent&level=1"));
+      rejected(400, api.get("/get_tile?source=PRIMARY&level=1&half=both"));
+      unchanged(api, agp, history);
+    } finally {
+      api.tearDown();
+    }
+  }
+
   private static void rejected(int status, HttpResponse<String> response) {
     assertEquals(status, response.statusCode(), () -> response.uri() + " " + response.body());
     final var error = new JsonObject(response.body()).getString("error");

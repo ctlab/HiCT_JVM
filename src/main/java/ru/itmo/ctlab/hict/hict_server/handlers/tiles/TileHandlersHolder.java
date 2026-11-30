@@ -41,12 +41,17 @@ import org.jetbrains.annotations.Nullable;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyBinGrid;
 import ru.itmo.ctlab.hict.hict_library.assembly.ProjectedMatrix;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.MatrixQueries.DoubleMatrix;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.MatrixQueries.MatrixWithWeights;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.SourceMetadata;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ResolutionSelection;
 import ru.itmo.ctlab.hict.hict_library.domain.QueryLengthUnit;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
 import ru.itmo.ctlab.hict.hict_library.visualization.CoolerWeightsNaNPolicy;
 import ru.itmo.ctlab.hict.hict_library.visualization.DistanceExpectedNormalizer;
 import ru.itmo.ctlab.hict.hict_library.visualization.SignalDisplayMode;
+import ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions;
+import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.SimpleLinearGradient;
 import ru.itmo.ctlab.hict.hict_library.visualization.TileVisualizationProcessor;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
@@ -56,6 +61,11 @@ import ru.itmo.ctlab.hict.hict_server.tracks.Track1DManager;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 
 import javax.imageio.ImageIO;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.Half;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.ComparisonMode;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.SourceHandle;
+
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -77,6 +87,11 @@ import java.util.stream.IntStream;
 public class TileHandlersHolder extends HandlersHolder {
   private final Vertx vertx;
   private final RenderCaptureRegistry renderCaptures = new RenderCaptureRegistry();
+  private final Map<SourceHandle, LinkedHashMap<LayerTileKey, TileResponsePayload>> layerTileCache = new WeakHashMap<>();
+  private static final int LAYER_CACHE_ENTRIES = 16;
+  private static final int LAYER_CACHE_MAX_PNG_BYTES = 160 * 1024;
+
+  private record LayerTileKey(long sourceVersion, long tileGeneration, String query) {}
   private final java.util.concurrent.Semaphore captureFitting = new java.util.concurrent.Semaphore(1);
   private final String statisticsInstance = java.util.UUID.randomUUID().toString();
   private record StatisticsExpectedProfile(String revision, long bpResolution,
@@ -155,6 +170,15 @@ public class TileHandlersHolder extends HandlersHolder {
           final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
           log.debug("Got map");
           final var optionsEntity = request.toEntity();
+          final var sourceId = ctx.request().getParam("source");
+          if (sourceId != null) {
+            final var registry = SourceRegistry.get(map);
+            final var layer = registry.require(sourceId);
+            layer.setVisualization(optionsEntity);
+            registry.invalidateComparisonsUsing(layer);
+            return VisualizationOptionsDTO.fromEntity(optionsEntity,
+              layer.file() != null ? layer.file() : registry.assembly().file());
+          }
           final var chunkedFileWrapper = ((ShareableWrappers.ChunkedFileWrapper) map.get("chunkedFile"));
           final var stats = (TileStatisticHolder) map.get("TileStatisticHolder");
           if (chunkedFileWrapper == null || stats == null) {
@@ -212,6 +236,13 @@ public class TileHandlersHolder extends HandlersHolder {
         () -> {
           final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
           log.debug("Got map");
+          final var sourceId = ctx.request().getParam("source");
+          if (sourceId != null) {
+            final var registry = SourceRegistry.get(map);
+            final var layer = registry.require(sourceId);
+            return VisualizationOptionsDTO.fromEntity(visualizationForLayer(map, layer),
+              layer.file() != null ? layer.file() : registry.assembly().file());
+          }
           final var chunkedFileWrapper = ((ShareableWrappers.ChunkedFileWrapper) (map.get("chunkedFile")));
           if (chunkedFileWrapper == null) {
             throw new NoOpenFileException("Chunked file is not present in the local map, maybe the file is not yet opened?");
@@ -475,7 +506,7 @@ public class TileHandlersHolder extends HandlersHolder {
         RequestTaskScheduler.CancellationDomain.TILE,
         () -> computeTileResponse(ctx),
         response -> {
-          if (response == null) {
+          if (response == null || !layerTileIsCurrent(response)) {
             respondCancelledTile(ctx, format);
             return;
           }
@@ -734,6 +765,74 @@ public class TileHandlersHolder extends HandlersHolder {
 
   private TileResponsePayload computeTileResponse(final @NotNull io.vertx.ext.web.RoutingContext ctx,
     RenderCaptureRegistry.Capture capture) {
+    final LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
+    final var registry = SourceRegistry.get(map);
+    final var sourceId = ctx.request().getParam("source");
+    final var half = ctx.request().getParam("half");
+    if (half != null) Half.parse(half);
+    if (sourceId == null || sourceId.isBlank()) {
+      final SourceRegistry.Lease primary;
+      final SourceRegistry.Lease secondary;
+      synchronized (map) {
+        primary = registry.assembly() == null ? null : registry.acquire("PRIMARY");
+        secondary = registry.secondary() == null ? null : registry.acquire("SECONDARY");
+      }
+      try (primary; secondary) {
+        var tile = computeTileResponse(ctx, capture, null, half == null ? Half.FULL : Half.parse(half));
+        if (primary != null) primary.requireCurrent();
+        if (secondary != null) secondary.requireCurrent();
+        return tile;
+      }
+    }
+    if ("SECONDARY".equalsIgnoreCase(sourceId) && registry.assembly() != null && registry.secondary() == null) {
+      return null;
+    }
+    try (var lease = registry.acquire(sourceId)) {
+      var source = lease.source();
+      var format = TileFormat.valueOf(ctx.request().getParam("format", "JSON_PNG_WITH_RANGES"));
+      var key = new LayerTileKey(lease.version(),
+        getScheduler(ctx).currentGeneration(RequestTaskScheduler.CancellationDomain.TILE), ctx.request().query());
+      boolean cacheable = capture == null && format != TileFormat.JSON_PNG_WITH_RANGES;
+      var response = cacheable ? readLayerTile(source, key) : null;
+      if (response == null) {
+        response = computeTileResponse(ctx, capture, source, half == null ? source.half() : Half.parse(half));
+      }
+      lease.requireCurrent();
+      if (response == null) return null;
+      if (cacheable && response.binaryBody() != null && response.binaryBody().length() <= LAYER_CACHE_MAX_PNG_BYTES) {
+        cacheLayerTile(source, key, response);
+      }
+      var headers = new HashMap<>(response.headers());
+      headers.put("x-hict-source-id", source.id());
+      headers.put("x-hict-source-version", Long.toString(lease.version()));
+      return new TileResponsePayload(response.contentType(), response.jsonBody(), response.binaryBody(), Map.copyOf(headers));
+    }
+  }
+
+  private TileResponsePayload readLayerTile(SourceHandle source, LayerTileKey key) {
+    synchronized (layerTileCache) {
+      var tiles = layerTileCache.get(source);
+      return tiles == null ? null : tiles.get(key);
+    }
+  }
+
+  private void cacheLayerTile(SourceHandle source, LayerTileKey key, TileResponsePayload response) {
+    synchronized (layerTileCache) {
+      var tiles = layerTileCache.computeIfAbsent(source, ignored -> new LinkedHashMap<>(LAYER_CACHE_ENTRIES, 0.75f, true));
+      tiles.put(key, response);
+      while (tiles.size() > LAYER_CACHE_ENTRIES) tiles.pollFirstEntry();
+    }
+  }
+
+  private boolean layerTileIsCurrent(TileResponsePayload response) {
+    var source = response.headers().get("x-hict-source-id");
+    if (source == null) return true;
+    var map = vertx.sharedData().<String, Object>getLocalMap("hict_server");
+    return SourceRegistry.get(map).isCurrent(source, Long.parseLong(response.headers().get("x-hict-source-version")));
+  }
+
+  private TileResponsePayload computeTileResponse(final @NotNull io.vertx.ext.web.RoutingContext ctx,
+    RenderCaptureRegistry.Capture capture, SourceHandle layer, Half half) {
     final var row = parseTileNumber(ctx, "row", "0", Long::parseLong);
     final var col = parseTileNumber(ctx, "col", "0", Long::parseLong);
     final var requestedVersion = parseTileNumber(ctx, "version", "0", Long::parseLong);
@@ -777,21 +876,20 @@ public class TileHandlersHolder extends HandlersHolder {
       if (visualization == null || stats == null) {
         throw new IllegalStateException("The open map has no visualization state");
       }
-      options = visualization.getSimpleVisualizationOptions();
+      options = layer != null && (layer.visualization() != null || !isLegacyAlias(ctx.request().getParam("source")))
+        ? visualizationForLayer(map, layer) : visualization.getSimpleVisualizationOptions();
       final var pipeline = (ShareableWrappers.RenderPipelineConfigWrapper) map.get(RenderPipelineConfig.LOCAL_MAP_KEY);
-      renderPipelineConfig = pipeline != null ? pipeline.getRenderPipelineConfig() : RenderPipelineConfig.disabled();
+      renderPipelineConfig = layer != null && (layer.visualization() != null || !isLegacyAlias(ctx.request().getParam("source")))
+        ? RenderPipelineConfig.disabled()
+        : pipeline != null ? pipeline.getRenderPipelineConfig() : RenderPipelineConfig.disabled();
       final var tracks = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
       track1DManager = tracks != null ? tracks.getTrack1DManager() : null;
     }
     final var requestedSourceParam = ctx.request().getParam("source");
-    final var sourceSpecificRequest = requestedSourceParam != null && !requestedSourceParam.isBlank();
-    final var requestedSource = "SECONDARY".equalsIgnoreCase(requestedSourceParam)
-      ? "SECONDARY"
-      : "PRIMARY";
-    final var requestedChunkedFile =
-      sourceSpecificRequest && "SECONDARY".equals(requestedSource) ? secondaryChunkedFile : chunkedFile;
-    if (requestedChunkedFile == null) return null;
-    final var resolutionLookupChunkedFile = sourceSpecificRequest ? requestedChunkedFile : chunkedFile;
+    final var sourceSpecificRequest = layer != null;
+    final var requestedSource = layer != null && layer.file() != chunkedFile ? "SECONDARY" : "PRIMARY";
+    final var requestedChunkedFile = layer != null && layer.file() != null ? layer.file() : chunkedFile;
+    final var resolutionLookupChunkedFile = requestedChunkedFile;
 
     final var requestedBpResolutionParam = ctx.request().getParam("bpResolution");
     final int level;
@@ -812,7 +910,7 @@ public class TileHandlersHolder extends HandlersHolder {
     }
 
     var currentVersion = stats.versionCounter().get();
-    long version = requestedVersion;
+    long version = layer != null && !isLegacyAlias(requestedSourceParam) ? currentVersion : requestedVersion;
     if (version < currentVersion) {
       version = currentVersion;
     }
@@ -821,6 +919,10 @@ public class TileHandlersHolder extends HandlersHolder {
     } while ((currentVersion < version) && !stats.versionCounter().compareAndSet(currentVersion, version));
 
     final var resolutionDescriptor = ResolutionDescriptor.fromResolutionOrder(level);
+    if (layer != null && layer.comparison() != null) {
+      return comparisonTile(map, layer, chunkedFile, resolutionDescriptor, options, half, format, stats,
+        startRowPx, endRowPx, startColPx, endColPx, tileWidth, tileHeight);
+    }
     final String sequenceScale = ctx.request().getParam("sequenceScale");
     if (sequenceScale != null && !sequenceScale.equalsIgnoreCase("true") && !sequenceScale.equalsIgnoreCase("false"))
       throw new io.vertx.ext.web.handler.HttpException(400, "sequenceScale must be true or false");
@@ -829,7 +931,8 @@ public class TileHandlersHolder extends HandlersHolder {
           || ctx.request().getParam("gridSampleFactor") != null)
         throw new io.vertx.ext.web.handler.HttpException(400, "Sequence-scale tiles require an explicit source and cannot use another projection grid");
       return sequenceScaleTile(map, requestedChunkedFile, requestedSource, resolutionDescriptor,
-        startRowPx, endRowPx, startColPx, endColPx, options, renderPipelineConfig, track1DManager, format, stats, chunkedFile, capture);
+        startRowPx, endRowPx, startColPx, endColPx, options, renderPipelineConfig, track1DManager, format, stats,
+        chunkedFile, capture, half, !isLegacyAlias(requestedSourceParam));
     }
 
     if (isSequenceOnly(requestedChunkedFile)
@@ -844,8 +947,9 @@ public class TileHandlersHolder extends HandlersHolder {
       final var selectedBpResolution = requestedChunkedFile.getResolutions()[level];
       final var gridParam = ctx.request().getParam("gridBpResolution");
       if (gridParam != null && (!"SECONDARY".equals(requestedSource)
-        || !(map.get("secondarySourceCompatibility") instanceof JsonObject compatibility)
-        || !compatibility.getBoolean("sharedReference", false))) {
+        || (!layer.sharesReference() && !(layer.file() == secondaryChunkedFile
+          && map.get("secondarySourceCompatibility") instanceof JsonObject compatibility
+          && compatibility.getBoolean("sharedReference", false))))) {
         throw new IllegalArgumentException("Primary-grid projection requires matching reference intervals");
       }
       final var gridFile = gridParam != null ? chunkedFile : requestedChunkedFile;
@@ -860,19 +964,21 @@ public class TileHandlersHolder extends HandlersHolder {
       if (sampleFactor < 1 || sampleFactor > 65_536 || sampleFactor > gridFile.getResolutions()[gridOrder]) {
         throw new io.vertx.ext.web.handler.HttpException(400, "gridSampleFactor is outside the supported range");
       }
-      final var selectedMatrixWithWeights = gridParam != null
+      final var selectedRawMatrix = gridParam != null
         ? queryProjectedSubmatrix(gridFile, gridDescriptor, requestedChunkedFile, resolutionDescriptor,
           startRowPx, startColPx, endRowPx, endColPx, sampleFactor)
         : querySourceSubmatrix(requestedChunkedFile, resolutionDescriptor, startRowPx, startColPx, endRowPx, endColPx);
-      if (selectedMatrixWithWeights == null) {
+      if (selectedRawMatrix == null) {
         return encodeTileImage(
           new BufferedImage(Math.max(1, tileWidth), Math.max(1, tileHeight), BufferedImage.TYPE_INT_ARGB),
           format,
           stats,
           chunkedFile,
-          tileSignals.snapshot(requestedSource, selectedBpResolution, tileRevision)
+          tileSignals.snapshot(isLegacyAlias(requestedSourceParam) ? requestedSource : layer.id(), selectedBpResolution, tileRevision)
         );
       }
+      final var selectedMatrixWithWeights = isLegacyAlias(requestedSourceParam) ? selectedRawMatrix
+        : layerSignalInDeclaredUnits(requestedChunkedFile, selectedRawMatrix);
       final var raw = selectedMatrixWithWeights.matrix();
       final var mask = diagonalGrid(options.getDiagonalMask(), gridFile, selectedMatrixWithWeights,
         QueryLengthUnit.PIXELS, sampleFactor);
@@ -911,12 +1017,14 @@ public class TileHandlersHolder extends HandlersHolder {
         );
         if (mask != null) mask.clear(sourceImage);
       }
+      final var padded = padTileImage(sourceImage, selectedMatrixWithWeights, startRowPx, startColPx, tileHeight, tileWidth);
+      clearOutsideHalf(padded, half, startRowPx, startColPx);
       return encodeTileImage(
-        padTileImage(sourceImage, selectedMatrixWithWeights, startRowPx, startColPx, tileHeight, tileWidth),
+        padded,
         format,
         stats,
         chunkedFile,
-        tileSignals.snapshot(requestedSource, selectedBpResolution, tileRevision)
+        tileSignals.snapshot(isLegacyAlias(requestedSourceParam) ? requestedSource : layer.id(), selectedBpResolution, tileRevision)
       );
     }
 
@@ -968,12 +1076,156 @@ public class TileHandlersHolder extends HandlersHolder {
     }
     final var mask = diagonalGrid(options.getDiagonalMask(), chunkedFile, matrixWithWeights, QueryLengthUnit.PIXELS, 1);
     if (mask != null) mask.clear(image);
+    final var padded = padTileImage(image, matrixWithWeights, startRowPx, startColPx, tileHeight, tileWidth);
+    clearOutsideHalf(padded, half, startRowPx, startColPx);
     return encodeTileImage(
-      padTileImage(image, matrixWithWeights, startRowPx, startColPx, tileHeight, tileWidth),
+      padded,
       format,
       stats,
       chunkedFile
     );
+  }
+
+  private static boolean isLegacyAlias(String id) {
+    return "PRIMARY".equalsIgnoreCase(id) || "SECONDARY".equalsIgnoreCase(id);
+  }
+
+  private static SimpleVisualizationOptions visualizationForLayer(LocalMap<String, Object> map, SourceHandle layer) {
+    var configured = layer.visualization();
+    if (configured != null) return configured;
+    var global = ((ShareableWrappers.SimpleVisualizationOptionsWrapper) map.get("visualizationOptions"))
+      .getSimpleVisualizationOptions();
+    return switch (layer.kind()) {
+      case HIC -> global;
+      case COMPARISON -> new SimpleVisualizationOptions(0, 0, false, false, false,
+        new SimpleLinearGradient(8, Color.WHITE, new Color(168, 18, 39), 0, 2));
+      case DOTPLOT -> new SimpleVisualizationOptions(0, 0, false, false, false,
+        new SimpleLinearGradient(8, new Color(255, 255, 255, 0), Color.RED, 0, 1));
+      case MODDOTPLOT -> new SimpleVisualizationOptions(0, 0, false, false, false,
+        new SimpleLinearGradient(8, new Color(255, 255, 255, 0), new Color(167, 3, 39), 80, 100));
+    };
+  }
+
+  static void clearOutsideHalf(BufferedImage image, Half half, long rowStart, long colStart) {
+    if (half == Half.FULL) return;
+    int[] transparent = new int[image.getWidth()];
+    for (int row = 0; row < image.getHeight(); row++) {
+      long position = rowStart + row;
+      int boundary;
+      if (position < colStart) boundary = 0;
+      else if (position >= colStart + image.getWidth()) boundary = image.getWidth();
+      else boundary = (int)(position - colStart);
+      int start = half == Half.UPPER ? 0 : boundary;
+      int width = half == Half.UPPER ? boundary : image.getWidth() - boundary;
+      if (width > 0) image.setRGB(start, row, width, 1, transparent, 0, width);
+    }
+  }
+
+  private static MatrixWithWeights layerSignalInDeclaredUnits(ChunkedFile file, MatrixWithWeights raw) {
+    final var metadata = file.getSourceMetadata();
+    if (metadata.units() != SourceMetadata.Units.IDENTITY_PERCENT || metadata.scoreScale() == 1) return raw;
+    var values = new double[raw.matrix().rows()][raw.matrix().cols()];
+    for (int row = 0; row < values.length; row++) {
+      for (int col = 0; col < values[row].length; col++) {
+        values[row][col] = raw.matrix().getAsDouble(row, col) / metadata.scoreScale();
+      }
+    }
+    return new MatrixWithWeights(new DoubleMatrix(values), raw.rowWeights(), raw.colWeights(),
+      raw.startRowIncl(), raw.startColIncl(), raw.endRowExcl(), raw.endColExcl(), raw.units(),
+      raw.resolutionDescriptor(), raw.computedCells());
+  }
+
+  private static final double COMPARISON_EPSILON = 1.0e-9;
+  private static final RenderPipelineConfig COMPARISON_DIFFERENCE = comparisonPipeline(ComparisonMode.DIFFERENCE);
+  private static final RenderPipelineConfig COMPARISON_LOG_RATIO = comparisonPipeline(ComparisonMode.LOG_RATIO);
+
+  private static RenderPipelineConfig comparisonPipeline(ComparisonMode mode) {
+    var a = new JsonObject().put("type", "SOURCE").put("source", "PRIMARY");
+    var b = new JsonObject().put("type", "SOURCE").put("source", "SECONDARY");
+    JsonObject formula;
+    if (mode == ComparisonMode.DIFFERENCE) {
+      formula = comparisonBinary("SUB", a, b);
+    } else {
+      var epsilon = new JsonObject().put("type", "CONSTANT").put("value", COMPARISON_EPSILON);
+      var ratio = comparisonBinary("DIV", comparisonBinary("ADD", a, epsilon), comparisonBinary("ADD", b, epsilon));
+      formula = new JsonObject().put("type", "UNARY").put("op", "LOG2").put("input", ratio);
+    }
+    return RenderPipelineConfig.fromJson(new JsonObject().put("enabled", true).put("upper", formula).put("lower", formula));
+  }
+
+  private static JsonObject comparisonBinary(String operation, JsonObject left, JsonObject right) {
+    return new JsonObject().put("type", "BINARY").put("op", operation).put("left", left).put("right", right);
+  }
+
+  private TileResponsePayload comparisonTile(LocalMap<String, Object> map, SourceHandle layer, ChunkedFile grid,
+                                               ResolutionDescriptor resolution, SimpleVisualizationOptions options, Half half,
+                                               TileFormat format, TileStatisticHolder stats, long rowStart, long rowEnd,
+                                               long colStart, long colEnd, int width, int height) {
+    var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+    var registry = SourceRegistry.get(map);
+    var comparison = layer.comparison();
+    if (registry.describe(layer).containsKey("error")) return encodeTileImage(image, format, stats, grid);
+    var pipeline = comparison.mode() == ComparisonMode.DIFFERENCE ? COMPARISON_DIFFERENCE : COMPARISON_LOG_RATIO;
+    try (var a = registry.acquire(comparison.a()); var b = registry.acquire(comparison.b())) {
+      var left = readComparisonInput(map, a.source(), grid, resolution, rowStart, colStart, rowEnd, colEnd);
+      var right = a.source() == b.source() ? left
+        : readComparisonInput(map, b.source(), grid, resolution, rowStart, colStart, rowEnd, colEnd);
+      if (left != null && right != null) {
+        var pixel = new RenderPipelineConfig.MutablePixelContext();
+        for (int row = 0; row < height; row++) {
+          for (int col = 0; col < width; col++) {
+            pixel.primaryValue = left.valueAt(rowStart + row, colStart + col);
+            pixel.secondaryValue = right.valueAt(rowStart + row, colStart + col);
+            if (!Double.isFinite(pixel.primaryValue) || !Double.isFinite(pixel.secondaryValue)) continue;
+            var value = pipeline.evaluate(true, pixel);
+            image.setRGB(col, row, comparisonColor(value, options));
+          }
+        }
+        clearOutsideHalf(image, half, rowStart, colStart);
+      }
+      a.requireCurrent();
+      b.requireCurrent();
+    } catch (io.vertx.ext.web.handler.HttpException missing) {
+      if (missing.getStatusCode() != 404) throw missing;
+      throw new java.util.concurrent.CancellationException("A map used in this comparison was detached");
+    }
+    return encodeTileImage(image, format, stats, grid);
+  }
+
+  private static int comparisonColor(double value, SimpleVisualizationOptions options) {
+    if (value == 0) return Color.WHITE.getRGB();
+    var color = options.getColormap().mapSignal(Math.abs(value));
+    if (value >= 0) return color.getRGB();
+    return new Color(color.getBlue(), color.getGreen(), color.getRed(), color.getAlpha()).getRGB();
+  }
+
+  private ComparisonInput readComparisonInput(LocalMap<String, Object> map, SourceHandle layer, ChunkedFile grid,
+                                              ResolutionDescriptor resolution, long rowStart, long colStart,
+                                              long rowEnd, long colEnd) {
+    var file = layer.file();
+    long bpResolution = grid.getResolutions()[resolution.getResolutionOrderInArray()];
+    int order = ResolutionSelection.nearestOrder(file.getResolutions(), bpResolution);
+    if (order < 1) return null;
+    var nativeLevel = ResolutionDescriptor.fromResolutionOrder(order);
+    var raw = file == grid ? querySourceSubmatrix(file, resolution, rowStart, colStart, rowEnd, colEnd)
+      : queryProjectedSubmatrix(grid, resolution, file, nativeLevel, rowStart, colStart, rowEnd, colEnd, 1);
+    if (raw == null) return null;
+    var input = new MatrixWithWeights(raw.matrix(), raw.rowWeights(), raw.colWeights(),
+      raw.startRowIncl(), raw.startColIncl(), raw.endRowExcl(), raw.endColExcl(), raw.units(), nativeLevel);
+    var options = visualizationForLayer(map, layer);
+    var expected = options.getSignalDisplayMode() == SignalDisplayMode.OBSERVED ? null
+      : capturedExpectedProfile(null, map, grid, raw, options, true);
+    return new ComparisonInput(raw, file.tileVisualizationProcessor().processDisplaySignal(input, options, expected).values());
+  }
+
+  private record ComparisonInput(MatrixWithWeights matrix, double[][] values) {
+    double valueAt(long row, long col) {
+      if (row < matrix.startRowIncl() || row >= matrix.endRowExcl()
+          || col < matrix.startColIncl() || col >= matrix.endColExcl()) return Double.NaN;
+      int r = Math.toIntExact(row - matrix.startRowIncl());
+      int c = Math.toIntExact(col - matrix.startColIncl());
+      return matrix.isComputed(r, c) ? values[r][c] : Double.NaN;
+    }
   }
 
   /** Render native-bin colors first, then clip/replicate them over uniform one-base intervals. */
@@ -982,7 +1234,8 @@ public class TileHandlersHolder extends HandlersHolder {
     long rowStartBp, long rowEndBp, long colStartBp, long colEndBp,
     ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions options,
     RenderPipelineConfig pipeline, Track1DManager tracks, TileFormat format,
-    TileStatisticHolder statistics, ChunkedFile primary, RenderCaptureRegistry.Capture capture
+    TileStatisticHolder statistics, ChunkedFile primary, RenderCaptureRegistry.Capture capture, Half half,
+    boolean declaredUnits
   ) {
     final BufferedImage image;
     if (isSequenceOnly(file)) {
@@ -996,7 +1249,8 @@ public class TileHandlersHolder extends HandlersHolder {
       } else {
         image = projection.render(matrix -> {
           final var expected = "PRIMARY".equals(source) ? capturedExpectedProfile(capture, map, file, matrix, options, false) : null;
-          return file.tileVisualizationProcessor().visualizeTile(matrix, options, expected);
+          var signal = declaredUnits ? layerSignalInDeclaredUnits(file, matrix) : matrix;
+          return file.tileVisualizationProcessor().visualizeTile(signal, options, expected);
         });
       }
     }
@@ -1007,6 +1261,7 @@ public class TileHandlersHolder extends HandlersHolder {
     }
     // Native-cell histogram counts would misdescribe the expanded display. Keep
     // source contrast limits, but do not publish native sample counts as base samples.
+    clearOutsideHalf(image, half, rowStartBp, colStartBp);
     final var encoded = encodeTileImage(image, format, statistics, primary);
     final long nativeBp = file.getResolutions()[resolution.getResolutionOrderInArray()];
     final var grid = new JsonObject().put("unit", "BASE_PAIRS").put("bpPerPixel", 1)

@@ -521,6 +521,7 @@ public final class RenderPipelineConfig {
         yield switch (op) {
           case "ABS" -> context -> Math.abs(inputExpression.eval(context));
           case "LOG", "LOG1P" -> context -> Math.log1p(Math.max(0.0d, inputExpression.eval(context)));
+          case "LOG2" -> context -> Math.log(inputExpression.eval(context)) / Math.log(2.0d);
           case "EXP" -> context -> {
             final var value = inputExpression.eval(context);
             final var bounded = Math.max(-60.0d, Math.min(60.0d, value));

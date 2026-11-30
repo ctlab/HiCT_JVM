@@ -67,6 +67,16 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import io.vertx.core.json.JsonArray;
+import io.vertx.core.json.JsonObject;
+import io.vertx.ext.web.handler.HttpException;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.Comparison;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.ComparisonMode;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.Half;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.Kind;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.SourceHandle;
+
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -121,6 +131,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
 
   @Override
   public void addHandlersToRouter(final @NotNull Router router) {
+    addSourceRoutes(router);
     router.post("/open").handler(ctx -> {
       final var scheduler = getScheduler(ctx);
       if (scheduler == null) {
@@ -211,12 +222,15 @@ public class FileOpHandlersHolder extends HandlersHolder {
               .put("stage", "failed").put("progress", 0.0));
             throw failure;
           }
-          final var oldPrimary = (ShareableWrappers.ChunkedFileWrapper) map.get(PRIMARY_CHUNKED_FILE_KEY);
-          final var oldSecondary = (ShareableWrappers.ChunkedFileWrapper) map.get(SECONDARY_CHUNKED_FILE_KEY);
+          final var replacement = new ShareableWrappers.ChunkedFileWrapper(chunkedFile, exampleProvenance);
+          final var primaryLayer = sourceHandle(replacement, requestedFilename, Kind.of(chunkedFile),
+            null, Half.FULL, null);
+          final var registry = SourceRegistry.get(map);
           final var oldTracks = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
           synchronized (map) {
             cancelCoverage.run();
-            map.put(PRIMARY_CHUNKED_FILE_KEY, new ShareableWrappers.ChunkedFileWrapper(chunkedFile, exampleProvenance));
+            replaceRegistry(registry, primaryLayer, null);
+            map.put(PRIMARY_CHUNKED_FILE_KEY, replacement);
             map.put("Track1DManager", new ShareableWrappers.Track1DManagerWrapper(candidateTracks));
             map.put("openedFilename", requestedFilename);
             map.put("workspaceStateStore", workspace);
@@ -240,8 +254,6 @@ public class FileOpHandlersHolder extends HandlersHolder {
             try { oldTracks.getTrack1DManager().close(); }
             catch (Exception failure) { log.warn("Previous track resources could not be closed", failure); }
           }
-          closeChunkedFileWrapper(oldPrimary);
-          closeChunkedFileWrapper(oldSecondary);
           try { ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(map); }
           catch (Exception failure) { log.warn("Superseded overlay cleanup deferred", failure); }
 
@@ -476,6 +488,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
             }
           }
         }
+        captureSessionLayers(map, snapshot, verify, fingerprintFiles, fingerprintAlgorithm);
         if (verify && fingerprintFiles && verifyTracks) {
           final var dataDirectory = ((ShareableWrappers.PathWrapper) map.get("dataDirectory")).getPath();
           final var processed = (ShareableWrappers.PathWrapper) map.get("processedDirectory");
@@ -510,12 +523,14 @@ public class FileOpHandlersHolder extends HandlersHolder {
         final io.vertx.core.json.JsonObject openResponse;
         final SecondaryCompatibility compatibility;
         final TileStatisticHolder statistics;
+        final List<SourceHandle> preparedLayers;
         try (var candidate = SessionRestoreCandidate.prepare(dataDirectory, processed, document,
             (int) map.getOrDefault("MIN_DS_POOL", 4), (int) map.getOrDefault("MAX_DS_POOL", 16))) {
           openResponse = io.vertx.core.json.JsonObject.mapFrom(generateOpenFileResponse(candidate.primary()));
           compatibility = candidate.secondary() == null ? null
             : analyzeSecondaryCompatibility(candidate.primary(), candidate.secondary());
           statistics = TileStatisticHolder.newDefaultStatisticHolder(candidate.primary().getResolutions().length);
+          preparedLayers = prepareSessionLayers(candidate, saved);
           owned = candidate.detach();
         } catch (IllegalArgumentException invalid) {
           throw new io.vertx.ext.web.handler.HttpException(400, invalid.getMessage());
@@ -527,14 +542,20 @@ public class FileOpHandlersHolder extends HandlersHolder {
         }
         final var workspace = WorkspaceStateStore.restored(saved.workspace() == null ? null : saved.workspace().getJsonObject("workspaceState"));
         final var primaryName = saved.primary().getString("filename");
-        final var oldPrimary = (ShareableWrappers.ChunkedFileWrapper) map.get(PRIMARY_CHUNKED_FILE_KEY);
-        final var oldSecondary = (ShareableWrappers.ChunkedFileWrapper) map.get(SECONDARY_CHUNKED_FILE_KEY);
         final var oldTracks = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
         final String primaryFasta = saved.primary().getString("fastaFilename", "");
         final String secondaryFasta = saved.secondary() == null ? "" : saved.secondary().getString("fastaFilename", "");
+        final var primaryWrapper = preparedLayers.stream().filter(layer -> layer.file() == owned.primary())
+          .findFirst().orElseThrow().wrapper();
+        final var secondaryWrapper = owned.secondary() == null ? null
+          : preparedLayers.stream().filter(layer -> layer.file() == owned.secondary()).findFirst().orElseThrow().wrapper();
         synchronized (map) {
+          var registry = SourceRegistry.get(map);
+          registry.clear();
+          preparedLayers.forEach(registry::add);
+          registry.setInitialAssembly(registry.find(owned.primary()));
           cancelCoverage.run();
-          map.put(PRIMARY_CHUNKED_FILE_KEY, new ShareableWrappers.ChunkedFileWrapper(owned.primary(), saved.primary().getJsonObject("exampleProvenance")));
+          map.put(PRIMARY_CHUNKED_FILE_KEY, primaryWrapper);
           map.put("Track1DManager", new ShareableWrappers.Track1DManagerWrapper(owned.tracks()));
           map.put("openedFilename", primaryName);
           map.put("workspaceStateStore", workspace);
@@ -542,7 +563,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
           map.put(RenderPipelineConfig.LOCAL_MAP_KEY, new ShareableWrappers.RenderPipelineConfigWrapper(owned.pipeline()));
           map.put("visualizationOptions", new ShareableWrappers.SimpleVisualizationOptionsWrapper(owned.visualization()));
           if (owned.secondary() != null) {
-            map.put(SECONDARY_CHUNKED_FILE_KEY, new ShareableWrappers.ChunkedFileWrapper(owned.secondary(), saved.secondary().getJsonObject("exampleProvenance")));
+            map.put(SECONDARY_CHUNKED_FILE_KEY, secondaryWrapper);
             map.put(OPENED_SECONDARY_FILENAME_KEY, saved.secondary().getString("filename"));
             map.put(SECONDARY_COMPATIBILITY_KEY, compatibility.toJson());
           } else {
@@ -577,8 +598,6 @@ public class FileOpHandlersHolder extends HandlersHolder {
           try { oldTracks.getTrack1DManager().close(); }
           catch (Exception failure) { log.warn("Previous track resources could not be closed", failure); }
         }
-        closeChunkedFileWrapper(oldPrimary);
-        closeChunkedFileWrapper(oldSecondary);
         try { ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(map); }
         catch (Exception failure) { log.warn("Superseded overlay cleanup deferred", failure); }
         map.put("openProgress", new io.vertx.core.json.JsonObject().put("stage", "done").put("progress", 1.0));
@@ -944,17 +963,321 @@ public class FileOpHandlersHolder extends HandlersHolder {
     });
   }
 
+  private static void captureSessionLayers(LocalMap<String, Object> map,
+      ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO snapshot,
+      boolean verify, boolean fingerprintFiles, String fingerprintAlgorithm) throws Exception {
+    var registry = SourceRegistry.get(map);
+    var primary = (ShareableWrappers.ChunkedFileWrapper) map.get(PRIMARY_CHUNKED_FILE_KEY);
+    var secondary = (ShareableWrappers.ChunkedFileWrapper) map.get(SECONDARY_CHUNKED_FILE_KEY);
+    var active = snapshot.assemblySource().equals(ASSEMBLY_SOURCE_SECONDARY) ? secondary : primary;
+    for (var layer : registry.ordered()) {
+      var value = registry.describe(layer).put("assembly", layer.wrapper() != null && layer.wrapper() == active)
+        .put("order", snapshot.layers().size());
+      value.remove("version");
+      value.remove("error");
+      value.remove("compatibility");
+      value.remove("capabilities");
+      if (layer.visualization() != null) {
+        value.put("visualizationOptions", SessionVisualizationCodec.encode(layer.visualization()));
+      }
+      if (layer.wrapper() == primary) value.put("slot", ASSEMBLY_SOURCE_PRIMARY);
+      else if (layer.wrapper() != null && layer.wrapper() == secondary) value.put("slot", ASSEMBLY_SOURCE_SECONDARY);
+      else if (layer.file() != null) {
+        var saved = ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO.source(
+          layer.file(), layer.path(), "", layer.wrapper().getExampleProvenance());
+        if (fingerprintFiles) fingerprintSessionSource(map, layer.file(), saved, "", fingerprintAlgorithm);
+        if (verify) verifySessionAssembly(layer.file(), saved);
+        value.put("source", saved);
+      }
+      snapshot.layers().add(value);
+    }
+  }
+
+  private static List<SourceHandle> prepareSessionLayers(SessionRestoreCandidate candidate,
+      ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO saved) {
+    var result = new java.util.ArrayList<SourceHandle>();
+    for (int i = 0; i < saved.layers().size(); i++) {
+      var layer = saved.layers().getJsonObject(i);
+      var id = layer.getString("id");
+      var kind = Kind.valueOf(layer.getString("kind"));
+      var half = Half.valueOf(layer.getString("half"));
+      var name = layer.getString("displayName");
+      var path = layer.getString("path");
+      final SourceHandle handle;
+      if (kind == Kind.COMPARISON) {
+        var comparison = layer.getJsonObject("comparison");
+        handle = new SourceHandle(id, kind, null, name, half, null, null,
+          new Comparison(comparison.getString("a"), comparison.getString("b"), ComparisonMode.valueOf(comparison.getString("mode"))));
+      } else {
+        var slot = layer.getString("slot", "");
+        var file = switch (slot) {
+          case ASSEMBLY_SOURCE_PRIMARY -> candidate.primary();
+          case ASSEMBLY_SOURCE_SECONDARY -> candidate.secondary();
+          default -> candidate.layerFile(id);
+        };
+        var source = switch (slot) {
+          case ASSEMBLY_SOURCE_PRIMARY -> saved.primary();
+          case ASSEMBLY_SOURCE_SECONDARY -> saved.secondary();
+          default -> layer.getJsonObject("source");
+        };
+        var wrapper = new ShareableWrappers.ChunkedFileWrapper(file, source.getJsonObject("exampleProvenance"));
+        var compatibility = file == candidate.primary() ? null
+          : analyzeSecondaryCompatibility(candidate.primary(), file).toJson();
+        handle = new SourceHandle(id, Kind.of(file), path, name, half, wrapper, compatibility, null);
+      }
+      if (layer.getJsonObject("visualizationOptions") != null) {
+        handle.setVisualization(SessionVisualizationCodec.decode(layer.getJsonObject("visualizationOptions")));
+      }
+      result.add(handle);
+    }
+    return List.copyOf(result);
+  }
+
+  private void addSourceRoutes(Router router) {
+    sourceRoute(router, "/sources/list", (map, registry, body) -> {
+      registry.require("PRIMARY");
+      return describeSources(registry);
+    });
+    sourceRoute(router, "/sources/attach", (map, registry, body) -> {
+      registry.require("PRIMARY");
+      registry.requireRoom();
+      var path = RequestJson.requireString(body, "path");
+      var name = optionalSourceName(body);
+      var half = body.containsKey("half") ? Half.parse(body.getValue("half")) : Half.FULL;
+      var source = prepareLayer(map, registry.assembly(), path, name, half);
+      synchronized (map) {
+        registry.add(source);
+        updateSecondaryAlias(map, registry);
+      }
+      return registry.describe(source);
+    });
+    sourceRoute(router, "/sources/attach_comparison", (map, registry, body) -> {
+      registry.require("PRIMARY");
+      registry.requireRoom();
+      var a = registry.require(RequestJson.requireString(body, "a"));
+      var b = registry.require(RequestJson.requireString(body, "b"));
+      if (a.kind() != Kind.HIC || b.kind() != Kind.HIC) {
+        throw new HttpException(400, "Choose two Hi-C maps to compare.");
+      }
+      final ComparisonMode mode;
+      try {
+        mode = ComparisonMode.valueOf(RequestJson.requireString(body, "mode").toUpperCase(java.util.Locale.ROOT));
+      } catch (IllegalArgumentException invalid) {
+        throw new HttpException(400, "Comparison mode must be LOG_RATIO or DIFFERENCE.");
+      }
+      if (!analyzeSecondaryCompatibility(a.file(), b.file()).sharedReference()
+          || !analyzeSecondaryCompatibility(registry.assembly().file(), a.file()).sharedReference()) {
+        throw new HttpException(409, "Comparison requires maps with matching reference intervals.");
+      }
+      var source = new SourceHandle(SourceRegistry.newId(), Kind.COMPARISON, null,
+        a.describe(false).getString("displayName") + " vs " + b.describe(false).getString("displayName"),
+        Half.FULL, null, null, new Comparison(a.id(), b.id(), mode));
+      registry.add(source);
+      return registry.describe(source);
+    });
+    sourceRoute(router, "/sources/detach", (map, registry, body) -> {
+      var source = registry.require(RequestJson.requireString(body, "id"));
+      synchronized (map) {
+        if (source == registry.secondary() && source != registry.assembly()) cancelSecondaryCoverage.run();
+        registry.detach(source);
+        updateSecondaryAlias(map, registry);
+      }
+      try { ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(map); }
+      catch (java.io.IOException failure) { log.warn("Superseded overlay cleanup deferred", failure); }
+      return describeSources(registry);
+    });
+    sourceRoute(router, "/sources/update", (map, registry, body) -> {
+      var source = registry.require(RequestJson.requireString(body, "id"));
+      var name = optionalSourceName(body);
+      var half = body.containsKey("half") ? Half.parse(body.getValue("half")) : null;
+      source.update(name, half);
+      return registry.describe(source);
+    });
+    sourceRoute(router, "/sources/set_assembly", (map, registry, body) -> {
+      var source = registry.require(RequestJson.requireString(body, "id"));
+      if (source != registry.assembly()) switchAssemblyLayer(map, registry, source);
+      return describeSources(registry)
+        .put("assemblyInfo", JsonObject.mapFrom(AssemblyInfoDTO.generateFromChunkedFile(source.file())));
+    });
+  }
+
+  @FunctionalInterface
+  private interface SourceAction {
+    JsonObject apply(LocalMap<String, Object> map, SourceRegistry registry, JsonObject body) throws Exception;
+  }
+
+  private void sourceRoute(Router router, String path, SourceAction action) {
+    router.post(path).handler(ctx -> {
+      var scheduler = getScheduler(ctx);
+      if (scheduler == null) return;
+      var body = RequestJson.requireObject(ctx);
+      var map = vertx.sharedData().<String, Object>getLocalMap("hict_server");
+      scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY, null,
+        () -> action.apply(map, SourceRegistry.get(map), body),
+        result -> ctx.response().putHeader("content-type", "application/json").end(result.encode()));
+    });
+  }
+
+  private static JsonObject describeSources(SourceRegistry registry) {
+    return new JsonObject().put("sources", new JsonArray(registry.ordered().stream().map(registry::describe).toList()));
+  }
+
+  private static String optionalSourceName(JsonObject body) {
+    if (!body.containsKey("displayName")) return null;
+    var name = RequestJson.requireString(body, "displayName").strip();
+    if (name.isEmpty() || name.length() > 256) {
+      throw new HttpException(400, "Layer name must contain between 1 and 256 characters.");
+    }
+    return name;
+  }
+
+  private static SourceHandle sourceHandle(ShareableWrappers.ChunkedFileWrapper wrapper,
+                                           String path, Kind kind, String name, Half half, JsonObject compatibility) {
+    return new SourceHandle(SourceRegistry.newId(), kind, path,
+      name == null ? Path.of(path).getFileName().toString() : name, half, wrapper, compatibility, null);
+  }
+
+  private static SourceHandle prepareLayer(LocalMap<String, Object> map, SourceHandle assembly, String name,
+                                           String displayName, Half half) throws Exception {
+    final var directory = ((ShareableWrappers.PathWrapper) map.get("dataDirectory")).getPath().toRealPath();
+    final var path = directory.resolve(name).normalize();
+    if (!path.startsWith(directory)) throw new HttpException(400, "Layer file must be inside DATA_DIR.");
+    if (!Files.isRegularFile(path)) throw new HttpException(404, "Layer file was not found.");
+    final var real = path.toRealPath();
+    // As with /open, a symlink deliberately placed under DATA_DIR may point to a map elsewhere.
+    if (!HDF5Factory.isHDF5File(real.toFile())) throw new HttpException(400, "Select a HiCT HDF5 file.");
+    final ChunkedFile file;
+    try {
+      file = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(real,
+        (int) map.getOrDefault("MIN_DS_POOL", 4), (int) map.getOrDefault("MAX_DS_POOL", 16)));
+    } catch (RuntimeException invalid) {
+      throw new HttpException(400, "The selected file could not be opened as a HiCT map or dotplot.");
+    }
+    boolean ready = false;
+    try {
+      var compatibility = analyzeSecondaryCompatibility(assembly.file(), file);
+      if (compatibility.sharedReference()) {
+        synchronizeOverlayAssembly(assembly.file(), file, ASSEMBLY_SOURCE_PRIMARY);
+        compatibility = analyzeSecondaryCompatibility(assembly.file(), file);
+      }
+      var processed = (ShareableWrappers.PathWrapper) map.get("processedDirectory");
+      var exampleProvenance = ru.itmo.ctlab.hict.hict_server.examples.ExampleSourceProvenance.capture(
+        directory, processed == null ? directory.resolve("processed") : processed.getPath(), real,
+        new ru.itmo.ctlab.hict.hict_server.util.cache.FileFingerprintService());
+      var layer = sourceHandle(new ShareableWrappers.ChunkedFileWrapper(file, exampleProvenance),
+        directory.relativize(path).toString(), Kind.of(file), displayName, half, compatibility.toJson());
+      ready = true;
+      return layer;
+    } finally {
+      if (!ready) closeChunkedFileWrapper(new ShareableWrappers.ChunkedFileWrapper(file));
+    }
+  }
+
+  private static void replaceRegistry(SourceRegistry registry, SourceHandle primary, SourceHandle secondary) {
+    registry.clear();
+    registry.add(primary);
+    registry.setInitialAssembly(primary);
+    if (secondary != null) registry.add(secondary);
+  }
+
+  private void updateSecondaryAlias(LocalMap<String, Object> map, SourceRegistry registry) {
+    var secondary = registry.secondary();
+    synchronized (map) {
+      var before = map.get(SECONDARY_CHUNKED_FILE_KEY);
+      var after = secondary == null ? null : secondary.wrapper();
+      if (before == after) return;
+      cancelSecondaryCoverage.run();
+      map.remove(SECONDARY_FASTA_PATH_KEY);
+      map.remove(SECONDARY_FASTA_FILENAME_KEY);
+      map.remove(SECONDARY_SEQUENCE_METADATA_KEY);
+      if (after == null) {
+        map.remove(SECONDARY_CHUNKED_FILE_KEY);
+        map.remove(OPENED_SECONDARY_FILENAME_KEY);
+        map.remove(SECONDARY_COMPATIBILITY_KEY);
+      } else {
+        map.put(SECONDARY_CHUNKED_FILE_KEY, after);
+        map.put(OPENED_SECONDARY_FILENAME_KEY, secondary.path());
+        refreshSecondaryCompatibility(map);
+        if (ru.itmo.ctlab.hict.hict_library.assembly.SequenceOverlayCompatibility.isGenerated(secondary.file())) {
+          map.put(SECONDARY_SEQUENCE_METADATA_KEY, readSequenceMetadata(secondary.file()));
+        }
+      }
+      if (ASSEMBLY_SOURCE_SECONDARY.equals(map.get(ASSEMBLY_SOURCE_KEY))) {
+        map.put(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY);
+      }
+      TileHandlersHolder.clearExpectedProfileCache(map);
+    }
+  }
+
+  private void switchAssemblyLayer(LocalMap<String, Object> map, SourceRegistry registry, SourceHandle source) {
+    if (source.kind() != Kind.HIC) throw new HttpException(409, "Choose a Hi-C map as the assembly layer.");
+    var previous = registry.assembly();
+    var states = registry.ordered().stream().filter(layer -> layer.file() != null)
+      .map(layer -> layer.file().snapshotAssembly()).toList();
+    try {
+      synchronizeFollowingLayers(registry, source);
+    } catch (RuntimeException failure) {
+      states.forEach(state -> state.owner().restoreAssembly(state));
+      throw failure;
+    }
+    synchronized (map) {
+      cancelCoverage.run();
+      registry.setAssembly(source);
+      map.put(PRIMARY_CHUNKED_FILE_KEY, source.wrapper());
+      map.put("openedFilename", source.path());
+      map.put(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY);
+      var oldFastaPath = map.remove(PRIMARY_FASTA_PATH_KEY);
+      var oldFastaName = map.remove(PRIMARY_FASTA_FILENAME_KEY);
+      map.remove("linkedFastaPath");
+      map.remove("linkedFastaFilename");
+      var nextFastaPath = source.wrapper() == map.get(SECONDARY_CHUNKED_FILE_KEY)
+        ? map.get(SECONDARY_FASTA_PATH_KEY) : null;
+      var nextFastaName = source.wrapper() == map.get(SECONDARY_CHUNKED_FILE_KEY)
+        ? map.get(SECONDARY_FASTA_FILENAME_KEY) : null;
+      if (nextFastaPath != null && nextFastaName != null) {
+        map.put("linkedFastaPath", nextFastaPath);
+        map.put("linkedFastaFilename", nextFastaName);
+        map.put(PRIMARY_FASTA_PATH_KEY, nextFastaPath);
+        map.put(PRIMARY_FASTA_FILENAME_KEY, nextFastaName);
+      }
+      updateSecondaryAlias(map, registry);
+      if (registry.secondary() == previous && oldFastaPath != null && oldFastaName != null) {
+        map.put(SECONDARY_FASTA_PATH_KEY, oldFastaPath);
+        map.put(SECONDARY_FASTA_FILENAME_KEY, oldFastaName);
+      }
+      var stats = (TileStatisticHolder) map.get("TileStatisticHolder");
+      map.put("TileStatisticHolder", TileStatisticHolder.resetRangesWithIncrementedVersion(stats,
+        maxOpenResolutionCount(map, source.file())));
+      if (map.get("Track1DManager") instanceof ShareableWrappers.Track1DManagerWrapper tracks) {
+        tracks.getTrack1DManager().invalidateInMemoryCache();
+      }
+      var scheduler = (ShareableWrappers.RequestTaskSchedulerWrapper) map.get(RequestTaskScheduler.LOCAL_MAP_KEY);
+      if (scheduler != null) scheduler.getRequestTaskScheduler().bumpAssemblyGeneration();
+    }
+  }
+
+  private static void synchronizeFollowingLayers(SourceRegistry registry, SourceHandle source) {
+    for (var layer : registry.ordered()) {
+      if (layer == source || layer.file() == null) continue;
+      var compatibility = analyzeSecondaryCompatibility(source.file(), layer.file());
+      if (compatibility.sharedReference()) {
+        synchronizeOverlayAssembly(source.file(), layer.file(), ASSEMBLY_SOURCE_PRIMARY);
+        compatibility = analyzeSecondaryCompatibility(source.file(), layer.file());
+      }
+      layer.setCompatibility(compatibility.toJson());
+    }
+  }
+
   /** Release the published map and its linked sequence indexes on close or server shutdown. */
   public io.vertx.core.json.JsonObject closeSession() {
     final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
     final var schedulerWrapper = (ShareableWrappers.RequestTaskSchedulerWrapper) map.get(RequestTaskScheduler.LOCAL_MAP_KEY);
-    final ShareableWrappers.ChunkedFileWrapper primary;
-    final ShareableWrappers.ChunkedFileWrapper secondary;
     final ShareableWrappers.Track1DManagerWrapper tracks;
     synchronized (map) {
       cancelCoverage.run();
-      primary = (ShareableWrappers.ChunkedFileWrapper) map.remove(PRIMARY_CHUNKED_FILE_KEY);
-      secondary = (ShareableWrappers.ChunkedFileWrapper) map.remove(SECONDARY_CHUNKED_FILE_KEY);
+      SourceRegistry.get(map).clear();
+      map.remove(PRIMARY_CHUNKED_FILE_KEY);
+      map.remove(SECONDARY_CHUNKED_FILE_KEY);
       tracks = (ShareableWrappers.Track1DManagerWrapper) map.remove("Track1DManager");
       map.remove(OPENED_SECONDARY_FILENAME_KEY);
       map.remove(SECONDARY_COMPATIBILITY_KEY);
@@ -972,8 +1295,6 @@ public class FileOpHandlersHolder extends HandlersHolder {
       TileHandlersHolder.clearExpectedProfileCache(map);
       if (schedulerWrapper != null) schedulerWrapper.getRequestTaskScheduler().bumpAssemblyGeneration();
     }
-    closeChunkedFileWrapper(primary);
-    closeChunkedFileWrapper(secondary);
     if (tracks != null) {
       tracks.getTrack1DManager().setLinkedFastaAliasesBySource(java.util.Map.of());
       tracks.getTrack1DManager().close();
@@ -1157,11 +1478,23 @@ public class FileOpHandlersHolder extends HandlersHolder {
                                                  final @NotNull String assemblySource) {
     final var primaryWrapper = (ShareableWrappers.ChunkedFileWrapper) map.get(PRIMARY_CHUNKED_FILE_KEY);
     final var secondaryWrapper = (ShareableWrappers.ChunkedFileWrapper) map.get(SECONDARY_CHUNKED_FILE_KEY);
-    if (primaryWrapper == null || secondaryWrapper == null) {
-      return;
+    if (primaryWrapper != null && secondaryWrapper != null) {
+      synchronizeOverlayAssembly(primaryWrapper.getChunkedFile(), secondaryWrapper.getChunkedFile(), assemblySource);
     }
-
-    synchronizeOverlayAssembly(primaryWrapper.getChunkedFile(), secondaryWrapper.getChunkedFile(), assemblySource);
+    var registry = SourceRegistry.get(map);
+    var wrapper = ASSEMBLY_SOURCE_SECONDARY.equalsIgnoreCase(assemblySource) ? secondaryWrapper : primaryWrapper;
+    var active = wrapper == null ? null : registry.find(wrapper.getChunkedFile());
+    if (active == null) return;
+    for (var layer : registry.ordered()) {
+      if (layer == active || layer.file() == null) continue;
+      var compatibility = analyzeSecondaryCompatibility(active.file(), layer.file());
+      if (compatibility.sharedReference() && layer.wrapper() != primaryWrapper && layer.wrapper() != secondaryWrapper) {
+        synchronizeOverlayAssembly(active.file(), layer.file(), ASSEMBLY_SOURCE_PRIMARY);
+        compatibility = analyzeSecondaryCompatibility(active.file(), layer.file());
+      }
+      layer.setCompatibility(compatibility.toJson());
+    }
+    registry.invalidateAll();
   }
 
   private static void synchronizeOverlayAssembly(final ChunkedFile primary,
@@ -1569,14 +1902,17 @@ public class FileOpHandlersHolder extends HandlersHolder {
       closeChunkedFileWrapper(new ShareableWrappers.ChunkedFileWrapper(secondaryChunkedFile));
       throw failure;
     }
-    final var oldSecondary = (ShareableWrappers.ChunkedFileWrapper) map.get(SECONDARY_CHUNKED_FILE_KEY);
+    final var registry = SourceRegistry.get(map);
     final var processed = (ShareableWrappers.PathWrapper) map.get("processedDirectory");
     final var exampleProvenance = ru.itmo.ctlab.hict.hict_server.examples.ExampleSourceProvenance.capture(
       dataDirectory, processed == null ? dataDirectory.resolve("processed") : processed.getPath(), filePath,
       new ru.itmo.ctlab.hict.hict_server.util.cache.FileFingerprintService());
     synchronized (map) {
       cancelSecondaryCoverage.run();
-      map.put(SECONDARY_CHUNKED_FILE_KEY, new ShareableWrappers.ChunkedFileWrapper(secondaryChunkedFile, exampleProvenance));
+      var wrapper = new ShareableWrappers.ChunkedFileWrapper(secondaryChunkedFile, exampleProvenance);
+      registry.replaceSecondary(sourceHandle(wrapper, filename, Kind.of(secondaryChunkedFile),
+        null, Half.FULL, synchronizedCompatibility.toJson()));
+      map.put(SECONDARY_CHUNKED_FILE_KEY, wrapper);
     }
     map.put(OPENED_SECONDARY_FILENAME_KEY, filename);
     map.put(SECONDARY_COMPATIBILITY_KEY, synchronizedCompatibility.toJson());
@@ -1585,7 +1921,6 @@ public class FileOpHandlersHolder extends HandlersHolder {
     map.putIfAbsent(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY);
     map.remove(SECONDARY_FASTA_PATH_KEY);
     map.remove(SECONDARY_FASTA_FILENAME_KEY);
-    closeChunkedFileWrapper(oldSecondary);
     try { ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(map); }
     catch (Exception failure) { log.warn("Superseded overlay cleanup deferred", failure); }
     TileHandlersHolder.clearExpectedProfileCache(map);
@@ -1599,15 +1934,15 @@ public class FileOpHandlersHolder extends HandlersHolder {
   /** Caller runs on the assembly scheduler. */
   public io.vertx.core.json.JsonObject closeSecondarySource() {
     final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
-    final ShareableWrappers.ChunkedFileWrapper secondary;
+    final var registry = SourceRegistry.get(map);
     synchronized (map) {
-      cancelSecondaryCoverage.run();
-      secondary = (ShareableWrappers.ChunkedFileWrapper) map.remove(SECONDARY_CHUNKED_FILE_KEY);
+      var secondary = registry.secondary();
+      if (secondary != null) {
+        cancelSecondaryCoverage.run();
+        registry.detach(secondary);
+        updateSecondaryAlias(map, registry);
+      }
     }
-    closeChunkedFileWrapper(secondary);
-    map.remove(OPENED_SECONDARY_FILENAME_KEY);
-    map.remove(SECONDARY_COMPATIBILITY_KEY);
-    map.remove(SECONDARY_SEQUENCE_METADATA_KEY);
     try { ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(map); }
     catch (java.io.IOException e) { log.warn("Superseded overlay cleanup deferred: {}", e.getMessage()); }
     TileHandlersHolder.clearExpectedProfileCache(map);

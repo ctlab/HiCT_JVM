@@ -3,6 +3,7 @@ package ru.itmo.ctlab.hict.hict_server.handlers.conversion;
 import io.vertx.core.json.JsonObject;
 import io.vertx.core.shareddata.LocalMap;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry;
 import java.nio.file.*;
 import java.io.IOException;
 import java.util.*;
@@ -19,6 +20,9 @@ public final class SequenceOverlayCleanup {
     for (String key : List.of("chunkedFile", "chunkedFileSecondary")) {
       var map = (ShareableWrappers.ChunkedFileWrapper) shared.get(key);
       if (map != null) open.add(map.getChunkedFile().getHdfFilePath().toRealPath());
+    }
+    for (var source : SourceRegistry.get(shared).ordered()) {
+      if (source.file() != null) open.add(source.file().getHdfFilePath().toRealPath());
     }
     // Keep the receipt graph: an attached A may outlive intermediate B in A -> B -> C.
     var successors = new LinkedHashMap<Path, Path>();
