@@ -3,6 +3,7 @@ package ru.itmo.ctlab.hict.hict_server.launcher.update;
 import io.vertx.core.json.JsonObject;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallManager;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
 
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
@@ -68,7 +69,7 @@ public final class LauncherUpdateUi {
   private final JPanel banner = new JPanel(new BorderLayout());
   private final JPanel stableSwitch = new JPanel();
   private final JPanel footer = new JPanel(new BorderLayout(5, 0));
-  private final JLabel footerText = new JLabel();
+  private final WrappedText footerText = new WrappedText("", this::footerTextWidth);
   private final JButton forceCheck;
   private UpdateClient.Check latest;
   private Instant checkedAt;
@@ -98,6 +99,18 @@ public final class LauncherUpdateUi {
   public JPanel banner() { return banner; }
   public JPanel footer() { return footer; }
   public Path statusFile() { return storage.file(); }
+
+  private int footerTextWidth() {
+    int width = footer.getWidth();
+    if (footer.getParent() != null && footer.getParent().getWidth() > 0) {
+      var insets = footer.getParent().getInsets();
+      width = footer.getParent().getWidth() - insets.left - insets.right;
+    }
+    var insets = footer.getInsets();
+    int buttonWidth = forceCheck != null && forceCheck.isVisible()
+      ? forceCheck.getPreferredSize().width + ((BorderLayout) footer.getLayout()).getHgap() : 0;
+    return width - insets.left - insets.right - buttonWidth;
+  }
 
   public void opened() {
     refresh();

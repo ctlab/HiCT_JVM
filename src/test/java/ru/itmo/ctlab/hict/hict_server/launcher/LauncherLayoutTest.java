@@ -15,9 +15,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
+import javax.swing.AbstractButton;
 import javax.swing.JLabel;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
@@ -26,6 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class LauncherLayoutTest {
+  private static final Set<String> PERFORMANCE_CONTROLS = Set.of("Automatic", "Light", "Heavy", "Custom",
+    "Custom limits");
+
   @TempDir Path home;
 
   @Test
@@ -117,6 +122,11 @@ final class LauncherLayoutTest {
       if (child instanceof JScrollPane scroll && (scroll.getHorizontalScrollBarPolicy()
         != JScrollPane.HORIZONTAL_SCROLLBAR_NEVER || scroll.getHorizontalScrollBar().isVisible())) {
         throw new AssertionError("Unexpected horizontal scrollbar");
+      }
+      if (child instanceof AbstractButton button && button.getText() != null
+        && PERFORMANCE_CONTROLS.contains(button.getText())
+        && button.getHeight() < button.getMinimumSize().height) {
+        throw new AssertionError("Performance control clipped vertically: " + button.getText());
       }
       if (child instanceof JLabel label && label.getText() != null && !label.getText().startsWith("<html>")) {
         FontMetrics metrics = label.getFontMetrics(label.getFont());

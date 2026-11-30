@@ -4,6 +4,8 @@
 
 ### Install and update
 
+- Keep Launcher settings and update status readable when the window is narrow.
+
 - Reject stale Linux runfile unpackers that cannot verify release signatures.
 
 - Compute Development and Stable versions from release tags and prevent older packages from replacing newer releases.

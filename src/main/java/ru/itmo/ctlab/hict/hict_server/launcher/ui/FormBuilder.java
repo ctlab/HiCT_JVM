@@ -7,7 +7,8 @@ import java.awt.Insets;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
-import javax.swing.JTextArea;
+import javax.swing.JViewport;
+import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 
 public final class FormBuilder {
@@ -32,12 +33,10 @@ public final class FormBuilder {
     group.add(name, BorderLayout.NORTH);
     group.add(control, BorderLayout.CENTER);
     if (hint != null && !hint.isBlank()) {
-      var text = new JTextArea(hint);
-      text.setLineWrap(true);
-      text.setWrapStyleWord(true);
-      text.setEditable(false);
-      text.setFocusable(false);
-      text.setOpaque(false);
+      var text = new WrappedText(hint, () -> {
+        var viewport = SwingUtilities.getAncestorOfClass(JViewport.class, group);
+        return viewport == null ? group.getWidth() : viewport.getWidth();
+      });
       var muted = UIManager.getColor("Label.disabledForeground");
       if (muted != null) {
         text.setForeground(muted);
