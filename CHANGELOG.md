@@ -4,6 +4,8 @@
 
 - Fit the colour range of an additional contact map at sequence zoom.
 
+- Qualify browser responsiveness on standalone HiCT servers, where the Launcher update status is unavailable.
+
 ### Install and update
 
 - Trust the first recovery-signed keyring in the Launcher and terminal installers.

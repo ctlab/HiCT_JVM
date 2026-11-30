@@ -11,6 +11,7 @@ import json
 import platform
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -57,8 +58,16 @@ def main():
         page = context.new_page()
         page.set_default_timeout(30000)
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.on("response", lambda response: http_errors.append({"url": response.url, "status": response.status})
-                if response.status >= 400 else None)
+
+        def record_http_error(response):
+            # Update status is optional in the standalone browser session.
+            if (response.status == 404 and response.request.method == "GET"
+                    and urlsplit(response.url).path == "/update/status"):
+                return
+            if response.status >= 400:
+                http_errors.append({"url": response.url, "status": response.status})
+
+        page.on("response", record_http_error)
         page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
         cdp = context.new_cdp_session(page)
         cdp.send("Performance.enable")
