@@ -97,6 +97,12 @@ jobs:
               --import-arg=--no-build-resolution-pyramid --import-arg=--no-balance-input-coolers \
               --jsonl build/reports/converter-bench/fixture.jsonl
           done
+      - name: Check portable release staging and signing with disposable keys
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m unittest discover -s tests/release -p test_update_manifest.py
+          python3 scripts/ci/test_publish_versioned_release.py
+          node --test scripts/ci/rolling_release.test.cjs scripts/ci/portable_workflow.test.cjs
       - name: Audit macOS JNI deployment targets and relocatable install names
         if: runner.os == 'macOS'
         shell: bash

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sign release packages and update manifests when signing is configured and attest the platform packages in GitHub Actions.
+
 - Add verified terminal installers for Linux, macOS and Windows with release selection and per-user shortcuts.
 
 - Let the Launcher choose install or portable mode on first start and manage installed versions and shortcuts in Settings.

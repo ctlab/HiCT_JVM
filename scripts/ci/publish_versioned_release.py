@@ -88,6 +88,39 @@ def upload_missing_asset(repo, tag, release_id, file, digest):
     raise RuntimeError(f"Could not verify uploaded asset: {file.name}")
 
 
+def release_inventory(directory, checksum_file):
+    digests = {}
+    for line in checksum_file.read_text(encoding="ascii").splitlines():
+        entry = re.fullmatch(r"([a-f0-9]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]{0,239})", line)
+        if not entry or entry[2] in digests:
+            raise RuntimeError("Invalid release checksum entry")
+        digests[entry[2]] = entry[1]
+
+    files = {file.name for file in directory.iterdir() if file.is_file()}
+    expected = set(digests) | {checksum_file.name}
+    checksum_signature = f"{checksum_file.name}.sig"
+    update_manifests = {"hict-update-stable.json", "hict-update-development.json"} & files
+    if update_manifests:
+        if len(update_manifests) != 1 or not {
+            "hict-keyring.json", "hict-keyring.json.sig", "install-hict.sh", "install-hict.ps1",
+        } <= expected:
+            raise RuntimeError("The signed update is missing release metadata")
+        expected.add(checksum_signature)
+        for name in set(digests):
+            if name.endswith(".sig"):
+                continue
+            suffix = ".release.sig" if name == "hict-keyring.json" else ".sig"
+            if name + suffix not in digests:
+                raise RuntimeError(f"Missing detached signature for {name}")
+        digests[checksum_signature] = file_digest(directory / checksum_signature)
+    elif files & {"install-hict.sh", "install-hict.ps1", checksum_signature}:
+        raise RuntimeError("An unsigned release cannot contain update installers")
+
+    if expected != files or any(file_digest(directory / name) != digest for name, digest in digests.items()):
+        raise RuntimeError("The staged files do not match the release manifest")
+    return digests
+
+
 def publish(repo, tag, version, source, directory, notes, *, channel="jvm-sfx-native"):
     if (
         not re.fullmatch(r"\d+\.\d+\.\d+-ci1-[0-9a-f]{7}", version)
@@ -106,15 +139,9 @@ def publish(repo, tag, version, source, directory, notes, *, channel="jvm-sfx-na
 
     origin = directory / f"HiCT-{version}-build-origin.txt"
     manifest = directory / f"HiCT-{version}-release-assets.sha256"
-    digests = {}
-    for line in manifest.read_text().splitlines():
-        digest, name = line.split(maxsplit=1)
-        if not re.fullmatch(r"[a-f0-9]{64}", digest) or name in digests:
-            raise RuntimeError(f"Invalid checksum entry: {name}")
-        digests[name] = digest
-    staged_files = {file.name for file in directory.iterdir() if file.is_file()}
-    if file_digest(origin) != digests.get(origin.name) or set(digests) | {manifest.name} != staged_files:
-        raise RuntimeError("The staged files do not match the release manifest")
+    digests = release_inventory(directory, manifest)
+    if origin.name not in digests:
+        raise RuntimeError("The release inventory is missing build provenance")
 
     release = current_release(repo, tag)
     if release is None:
@@ -133,7 +160,8 @@ def publish(repo, tag, version, source, directory, notes, *, channel="jvm-sfx-na
         raise RuntimeError(f"Unexpected release metadata for {tag}")
 
     assets = uploaded_assets(repo, release["id"])
-    if origin.name in assets:
+    if (origin.name in assets and not matches(assets[origin.name], origin, digests[origin.name])
+            and f"{manifest.name}.sig" not in digests):
         use_previous_origin(repo, tag, assets[origin.name], origin)
         digests[origin.name] = file_digest(origin)
         manifest.write_text("".join(f"{digests[name]}  {name}\n" for name in sorted(digests)))

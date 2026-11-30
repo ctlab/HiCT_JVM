@@ -13,9 +13,10 @@ function job(name) {
 }
 function condition(name, overrides = {}) {
   const raw = job(name).match(/^    if: \$\{\{ (.*) \}\}$/m)[1];
-  const expression = raw.replace(/needs\.([\w-]+)\.result/g, 'needs["$1"].result');
+  const expression = raw.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
   return vm.runInNewContext(expression, {
     always: () => true,
+    cancelled: () => false,
     startsWith: (text, prefix) => text.startsWith(prefix),
     github: { event_name: 'push', ref_name: 'jvm-sfx-native' },
     inputs: {},
@@ -41,14 +42,14 @@ test('portable release builds verify JHDF5 before packaging on every platform', 
 
 test('early publication is a manual boolean, default disabled', () => {
   assert.match(workflow, /publish_before_tests:\n(?:        .*\n)*?        type: boolean\n(?:        .*\n)*?        default: false/);
-  assert.ok(condition('publish-release-assets'));
+  assert.ok(condition('prepare-release'));
   for (const result of ['failure', 'cancelled', 'skipped']) {
     const needs = Object.fromEntries([...platforms, 'regression-gate'].map(p => [p, { result: 'success' }]));
     needs['regression-gate'].result = result;
-    assert.equal(condition('publish-release-assets', { needs }), false);
-    assert.equal(condition('publish-release-assets', { needs, github: manual, inputs: { publish_before_tests: false } }), false);
-    assert.equal(condition('publish-release-assets', { needs, github: manual, inputs: { publish_before_tests: true } }), true);
-    assert.equal(condition('publish-release-assets', { needs, inputs: { publish_before_tests: true } }), false);
+    assert.equal(condition('prepare-release', { needs }), false);
+    assert.equal(condition('prepare-release', { needs, github: manual, inputs: { publish_before_tests: false } }), false);
+    assert.equal(condition('prepare-release', { needs, github: manual, inputs: { publish_before_tests: true } }), true);
+    assert.equal(condition('prepare-release', { needs, inputs: { publish_before_tests: true } }), false);
   }
 });
 test('no override bypasses a failed, skipped or cancelled platform build', () => {
@@ -57,12 +58,12 @@ test('no override bypasses a failed, skipped or cancelled platform build', () =>
     for (const result of ['failure', 'cancelled', 'skipped']) {
       const needs = Object.fromEntries([...platforms, 'regression-gate'].map(p => [p, { result: 'success' }]));
       needs[platform].result = result;
-      assert.equal(condition('publish-release-assets', { needs, github: manual, inputs: { publish_before_tests: true } }), false);
+      assert.equal(condition('prepare-release', { needs, github: manual, inputs: { publish_before_tests: true } }), false);
     }
   }
 });
 test('tests still run with early publication and ordinary publication waits for them', () => {
-  assert.match(job('publish-release-assets'), /      - regression-gate\n/);
+  assert.match(job('prepare-release'), /      - regression-gate\n/);
   for (const early of [false, true]) {
     const context = { github: manual, inputs: { publish_before_tests: early } };
     assert.equal(condition('regression-gate', context), !early);
@@ -70,27 +71,28 @@ test('tests still run with early publication and ordinary publication waits for 
   }
 });
 test('artifact-only and fix branch safeguards survive early publication', () => {
-  assert.equal(condition('publish-release-assets', { github: manual, inputs: { publish_before_tests: true, publish_target: 'artifacts-only' } }), false);
-  assert.equal(condition('publish-release-assets', { github: { event_name: 'push', ref_name: 'fix/example' } }), false);
+  assert.equal(condition('prepare-release', { github: manual, inputs: { publish_before_tests: true, publish_target: 'artifacts-only' } }), false);
+  assert.equal(condition('prepare-release', { github: { event_name: 'push', ref_name: 'fix/example' } }), false);
 });
 
 test('both channels publish versioned assets before refreshing stable links', () => {
   const publish = job('publish-release-assets');
-  const branch = publish.match(/if \[\[ \( "\$\{release_channel\}" == "jvm-sfx-native" \|\| "\$\{release_channel\}" == "main" \) &&([\s\S]+?)\n +elif/)?.[1];
+  const prepare = job('prepare-release');
+  const branch = prepare.match(/if \[\[ \( "\$\{release_channel\}" == "jvm-sfx-native" \|\| "\$\{release_channel\}" == "main" \) &&([\s\S]+?)\n +elif/)?.[1];
   assert.ok(branch, 'Missing run-specific branch tag selection');
   assert.match(branch, /"\$\{GITHUB_EVENT_NAME\}" == "push" \|\| "\$\{GITHUB_EVENT_NAME\}" == "workflow_dispatch"/);
   assert.match(branch, /^ +release_tag="\$\{release_channel\}-\$\{version\}"\n +versioned_branch_release="true"$/m);
   assert.match(branch, /"\$\{PUBLISH_TARGET\}" != "release-tag"/);
   assert.match(branch, /-n "\$\{SELECTED_RELEASE_TAG\}" && "\$\{SELECTED_RELEASE_TAG\}" != "\$\{release_tag\}"/);
   assert.match(branch, /exit 1/);
-  assert.match(publish, /"\$\{release_tag\}" == "latest-jvm-sfx-native" \|\| "\$\{release_tag\}" == jvm-sfx-native-\* \|\|\s+"\$\{release_tag\}" == "latest-master" \|\| "\$\{release_tag\}" == main-\*/);
+  assert.match(prepare, /"\$\{release_tag\}" == "latest-jvm-sfx-native" \|\| "\$\{release_tag\}" == jvm-sfx-native-\* \|\|\s+"\$\{release_tag\}" == "latest-master" \|\| "\$\{release_tag\}" == main-\*/);
   const ensure = publish.match(/      - name: Ensure the versioned channel tag points to the build\n([\s\S]+?)(?=\n      - name: Publish versioned channel release)/)?.[1];
   assert.ok(ensure, 'Verify the exact tag before handing publication to the release action');
-  assert.match(ensure, /steps\.collect-assets\.outputs\.versioned_branch_release == 'true'/);
+  assert.match(ensure, /needs\.prepare-release\.outputs\.versioned_branch_release == 'true'/);
   assert.match(ensure, /await ensureVersionedTarget\(/);
   const versioned = publish.match(/      - name: Publish versioned channel release\n([\s\S]+?)(?=\n      - name:)/)?.[1];
   assert.ok(versioned, 'Missing versioned branch publication');
-  assert.match(versioned, /steps\.collect-assets\.outputs\.versioned_branch_release == 'true'/);
+  assert.match(versioned, /needs\.prepare-release\.outputs\.versioned_branch_release == 'true'/);
   assert.match(versioned, /python scripts\/ci\/test_publish_versioned_release\.py/);
   assert.match(versioned, /python scripts\/ci\/publish_versioned_release\.py --directory release-dist --notes release-body\.md/);
   assert.doesNotMatch(versioned, /target_commitish:/);
@@ -100,6 +102,28 @@ test('both channels publish versioned assets before refreshing stable links', ()
   assert.match(verify, /await verifyAssets\(.*exact: true/);
   assert.match(publish, /update_branch_release_index\.py/);
   assert.doesNotMatch(publish, /await prune\(|overwrite_files: true/);
+});
+
+test('only verified staging and the matching environment can provide signed assets', () => {
+  const prepare = job('prepare-release');
+  const signing = job('update-manifest');
+  const publishing = job('publish-release-assets');
+  assert.match(prepare, /actions\/attest-build-provenance@v4/);
+  assert.match(prepare, /id-token: write/);
+  assert.match(prepare, /attestations: write/);
+  assert.match(signing, /environment: .*'main' && 'release-signing' \|\| 'development-signing'/);
+  assert.match(signing, /STABLE_SIGNING_KEY: .* == 'main' && secrets\.HICT_UPDATE_SIGNING_KEY \|\| ''/);
+  assert.match(signing, /DEVELOPMENT_SIGNING_KEY: .* != 'main' && secrets\.HICT_UPDATE_DEV_SIGNING_KEY \|\| ''/);
+  assert.doesNotMatch(signing, /contents: write|gradlew|npm |uses: (?!actions\/)/);
+  assert.doesNotMatch(prepare + publishing, /secrets\.(HICT_UPDATE|HICT_RELEASE)/);
+  const branch = versioned => ({ result: 'success', outputs: { versioned_branch_release: versioned } });
+  const canPublish = (versioned, result) => condition('publish-release-assets', {
+    needs: { 'prepare-release': branch(versioned), 'update-manifest': { result } },
+  });
+  assert.equal(canPublish('true', 'success'), true);
+  assert.equal(canPublish('true', 'skipped'), false);
+  assert.equal(canPublish('true', 'failure'), false);
+  assert.equal(canPublish('false', 'skipped'), true);
 });
 
 test('Windows qualification loads native DLLs from each installed package', () => {
@@ -177,9 +201,9 @@ test('Linux Conan cache reuse requires an exact source-built ABI scope', () => {
 
 test('source regression gate starts alongside packaging and publication still waits', () => {
   assert.doesNotMatch(job('regression-gate'), /^    needs:/m);
-  assert.match(job('publish-release-assets'), /      - regression-gate/);
+  assert.match(job('prepare-release'), /      - regression-gate/);
   for (const platform of platforms)
-    assert.ok(job('publish-release-assets').includes(`      - ${platform}`));
+    assert.ok(job('prepare-release').includes(`      - ${platform}`));
   const regression = fs.readFileSync('.github/workflows/java-regressions.yml', 'utf8');
   assert.doesNotMatch(regression, /actions\/download-artifact/, 'Parallel source checks must not consume unfinished package artifacts');
 });
@@ -194,7 +218,7 @@ test('all portable packages and release provenance share one immutable WebUI rev
     assert.match(packaging, /needs: \[resolve-webui, sequence-tools-[\w-]+\]/);
     assert.match(packaging, /HICT_WEBUI_REF: \$\{\{ needs\.resolve-webui\.outputs\.commit \}\}/);
   }
-  const publish = job('publish-release-assets');
-  assert.match(publish, /^      - resolve-webui$/m);
-  assert.match(publish, /HICT_WEBUI_REF: \$\{\{ needs\.resolve-webui\.outputs\.commit \}\}/);
+  const prepare = job('prepare-release');
+  assert.match(prepare, /^      - resolve-webui$/m);
+  assert.match(prepare, /HICT_WEBUI_REF: \$\{\{ needs\.resolve-webui\.outputs\.commit \}\}/);
 });

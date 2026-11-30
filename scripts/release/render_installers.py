@@ -2,12 +2,11 @@
 """Assemble the self-contained release installers from the public keyring."""
 
 import argparse
-import hashlib
 from pathlib import Path
 import tempfile
 
 from hict_keyring import render_verifier
-from hict_update_manifest import TAG
+from hict_update_manifest import TAG, sha256_file
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -15,8 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def render(tag, unpacker, keys, output):
     if not TAG.fullmatch(tag):
         raise ValueError("Invalid HiCT release tag")
-    with unpacker.open("rb") as helper:
-        checksum = hashlib.file_digest(helper, "sha256").hexdigest()
+    checksum = sha256_file(unpacker)
     output.mkdir(parents=True, exist_ok=True)
     templates = ROOT / "scripts/install"
     for language, library in (("sh", "verify.sh"), ("ps1", "Verify.ps1")):

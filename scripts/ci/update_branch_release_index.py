@@ -24,6 +24,9 @@ DOWNLOADS = {
     "Linux x64 AppImage": "x86_64.AppImage",
     "Windows x64 portable ZIP": "windows-x86_64-portable.zip",
 }
+KEYRING_ASSETS = ("hict-keyring.json.sig", "hict-keyring.json")
+INSTALLER_ASSETS = ("install-hict.sh", "install-hict.ps1")
+STABLE_UPDATE_ASSETS = ("hict-update-stable.json.sig", "hict-update-stable.json")
 
 
 def release_by_tag(repo, tag):
@@ -49,9 +52,16 @@ def verified_links(repo, release, version):
                    (line.split(maxsplit=1) for line in manifest.read_text().splitlines())}
     expected = set(names.values()) | {prefix + suffix for suffix in (
         "linux-x86_64.tar.gz", "linux-x86_64.sha256", "x86_64.AppImage.sha256",
-        "windows-x86_64.sha256", "darwin-arm64.tar.gz", "darwin-arm64.sha256",
-        "darwin-x86_64.tar.gz", "darwin-x86_64.sha256", "build-origin.txt",
-    )} | {f"hict_server-{version}-fat.jar"}
+        "windows-x86_64.sha256", "darwin-arm64.tar.gz", "darwin-arm64.sha256", "darwin-arm64-app.zip",
+        "darwin-x86_64.tar.gz", "darwin-x86_64.sha256", "darwin-x86_64-app.zip", "build-origin.txt",
+    )} | {f"hict_server-{version}-fat.jar", "hict-unpack-linux-x86_64"}
+    if set(KEYRING_ASSETS) & digests.keys():
+        expected.update(KEYRING_ASSETS)
+    manifest = "hict-update-development.json" if release["prerelease"] else "hict-update-stable.json"
+    if manifest in digests:
+        expected.update((*INSTALLER_ASSETS, manifest))
+        expected.update(f"{name}.sig" for name in expected - set(KEYRING_ASSETS))
+        expected.add("hict-keyring.json.release.sig")
     if set(digests) != expected:
         raise RuntimeError(f"Manifest does not list all platform files for {tag}")
     for name in expected:
@@ -62,6 +72,48 @@ def verified_links(repo, release, version):
             raise RuntimeError(f"Missing or unverified release asset: {name}")
     names["SHA-256 checksums"] = manifest_name
     return {title: assets[name]["browser_download_url"] for title, name in names.items()}
+
+
+def rename_asset(repo, asset, name):
+    return json.loads(gh("api", "--method", "PATCH", f"repos/{repo}/releases/assets/{asset['id']}",
+                         "-f", f"name={name}"))
+
+
+def refresh_stable_update_files(repo, alias, release):
+    # Publish the small signed channel files at the fixed URLs. Keep every
+    # former asset under an archival name, and leave package assets untouched.
+    source = uploaded_assets(repo, release["id"])
+    names = [*KEYRING_ASSETS, *STABLE_UPDATE_ASSETS, *INSTALLER_ASSETS,
+             *(f"{name}.sig" for name in INSTALLER_ASSETS)]
+    selected = [name for name in names if name in source]
+    present = uploaded_assets(repo, alias["id"])
+    pending = []
+    with TemporaryDirectory() as directory:
+        for name in selected:
+            asset = source[name]
+            if name in present and present[name]["digest"] == asset["digest"]:
+                continue
+            staged_name = f"incoming-{asset['id']}-{name}"
+            staged = Path(directory) / staged_name
+            gh("release", "download", release["tag_name"], "--repo", repo, "--pattern", name,
+               "--output", str(staged))
+            digest = file_digest(staged)
+            if not matches(asset, staged, digest):
+                raise RuntimeError(f"Unexpected channel file contents for {name}")
+            if staged_name not in present:
+                gh("release", "upload", alias["tag_name"], "--repo", repo, str(staged))
+            pending.append((name, staged, digest))
+
+        present = uploaded_assets(repo, alias["id"])
+        for _, staged, digest in pending:
+            if staged.name not in present or not matches(present[staged.name], staged, digest):
+                raise RuntimeError(f"Could not validate staged channel file {staged.name}")
+        for name, staged, digest in pending:
+            if name in present:
+                retained = present[name]
+                rename_asset(repo, retained, f"archive-{retained['id']}-{name}")
+            if not matches(rename_asset(repo, present[staged.name], name), staged, digest):
+                raise RuntimeError(f"Could not validate channel file {name}")
 
 
 def index_body(repo, channel, version, release, links, previous_body):
@@ -100,6 +152,11 @@ def update(repo, channel, tag, version):
     release = current if tag == alias else release_by_tag(repo, tag)
     links = verified_links(repo, release, version)
     body = index_body(repo, channel, version, release, links, current["body"])
+    marker = re.match(rf"{re.escape(START)} ({VERSION}) -->", body)
+    if marker is None or marker[1] != version:
+        return
+    if channel == "main" and tag != alias:
+        refresh_stable_update_files(repo, current, release)
     options = ("--prerelease=false", "--latest=true") if channel == "main" else ("--latest=false",)
     with TemporaryDirectory() as directory:
         notes = Path(directory) / "notes.md"

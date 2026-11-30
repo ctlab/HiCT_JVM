@@ -115,13 +115,9 @@ def canonical_p256_der(signature):
     return cursor == len(signature)
 
 
-def render_verifier(template, keyring_path, signature, recovery_spki):
-    marker = "# HICT_EMBEDDED_KEY_TABLE"
-    body = template.read_text(encoding="utf-8")
-    if body.count(marker) != 1:
-        raise ValueError("Expected one installer key table marker")
+def load_verified_keyring(keyring_path, signature, recovery_spki):
     if not any(path.exists() for path in [keyring_path, signature, recovery_spki]):
-        return body
+        return None
     if keyring_path.stat().st_size > 65536 or signature.stat().st_size > 72 or recovery_spki.stat().st_size > 128:
         raise ValueError("Embedded keyring exceeds the allowed size")
     if not canonical_p256_der(signature.read_bytes()):
@@ -142,7 +138,20 @@ def render_verifier(template, keyring_path, signature, recovery_spki):
         )
         if verified.returncode:
             raise ValueError("Invalid embedded HiCT keyring signature")
-    rows = installer_table(json.loads(keyring_bytes, object_pairs_hook=reject_duplicate_members))
+    keyring = json.loads(keyring_bytes, object_pairs_hook=reject_duplicate_members)
+    installer_table(keyring)
+    return keyring
+
+
+def render_verifier(template, keyring_path, signature, recovery_spki):
+    marker = "# HICT_EMBEDDED_KEY_TABLE"
+    body = template.read_text(encoding="utf-8")
+    if body.count(marker) != 1:
+        raise ValueError("Expected one installer key table marker")
+    keyring = load_verified_keyring(keyring_path, signature, recovery_spki)
+    if keyring is None:
+        return body
+    rows = installer_table(keyring)
     if template.suffix == ".ps1":
         emitted = "\n    ".join(f"'{row}'" for row in rows)
     else:

@@ -2065,8 +2065,8 @@ jobs:
     uses: ./.github/workflows/java-regressions.yml
 
   # Fix branches validate and upload artifacts on push without mutating releases.
-  publish-release-assets:
-    name: Publish release assets
+  prepare-release:
+    name: Stage release assets and attest provenance
     needs:
       - resolve-webui
       - regression-gate
@@ -2075,7 +2075,20 @@ jobs:
       - macos-portable
       - macos-intel-portable
     if: ${{ always() && needs.linux-portable.result == 'success' && needs.windows-portable.result == 'success' && needs.macos-portable.result == 'success' && needs.macos-intel-portable.result == 'success' && (needs.regression-gate.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.publish_before_tests)) && (github.event_name == 'release' || (github.event_name == 'push' && !startsWith(github.ref_name, 'fix/')) || (github.event_name == 'workflow_dispatch' && inputs.publish_target != 'artifacts-only')) }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      package-artifact-id: ${{ steps.staged.outputs.artifact-id }}
+      release_tag: ${{ steps.collect-assets.outputs.release_tag }}
+      rolling_release: ${{ steps.collect-assets.outputs.rolling_release }}
+      versioned_branch_release: ${{ steps.collect-assets.outputs.versioned_branch_release }}
+      channel: ${{ steps.collect-assets.outputs.channel }}
+      version: ${{ steps.collect-assets.outputs.version }}
+      published: ${{ steps.collect-assets.outputs.published }}
     env:
       HICTK_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.hictk_ref || 'v2.2.0' }}
       MINIMAP2_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.minimap2_ref || 'v2.31' }}
@@ -2102,7 +2115,7 @@ jobs:
           github-token: ${{ github.token }}
           run-id: ${{ github.run_id }}
           path: downloaded-artifacts
-          pattern: '{hict-jvm-fat-jar,hict-linux-portable*,hict-linux-appimage*,hict-windows-portable,hict-darwin-*-portable}'
+          pattern: '{hict-jvm-fat-jar,hict-linux-unpack,hict-linux-portable*,hict-linux-appimage*,hict-windows-portable,hict-darwin-*-portable}'
 
       - name: Collect assets and provenance
         id: collect-assets
@@ -2159,6 +2172,7 @@ jobs:
             exit 1
           fi
           git check-ref-format "refs/tags/${release_tag}"
+          published="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at)"
           {
             echo "HICT_PORTABLE_RELEASE_TAG=${release_tag}"
             echo "HICT_PORTABLE_ROLLING_RELEASE=${rolling_release}"
@@ -2167,13 +2181,16 @@ jobs:
           {
             echo "release_tag=${release_tag}"
             echo "rolling_release=${rolling_release}"
+            echo "channel=${release_channel}"
+            echo "version=${version}"
+            echo "published=${published}"
             echo "versioned_branch_release=${versioned_branch_release}"
           } >> "${GITHUB_OUTPUT}"
 
           rm -rf release-dist
           mkdir -p release-dist
           while IFS= read -r -d '' file; do
-            cp -f "${file}" "release-dist/$(basename "${file}")"
+            ln -f "${file}" "release-dist/$(basename "${file}")"
           done < <(
             find downloaded-artifacts -type f \( -name "HiCT-${version}-*" -o -name "hict_server-${version}-fat.jar" \) \( \
               -name '*.jar' -o \
@@ -2186,10 +2203,6 @@ jobs:
             \) -print0
           )
           install -m 0755 downloaded-artifacts/hict-linux-unpack/hict-unpack-linux-x86_64 release-dist/
-          if [[ -s src/main/resources/update/hict-keyring.json ]]; then
-            python3 scripts/release/render_installers.py --tag "$release_tag" \
-              --unpacker release-dist/hict-unpack-linux-x86_64 --output release-dist
-          fi
           required_assets=(
             "hict_server-${version}-fat.jar"
             "hict-unpack-linux-x86_64"
@@ -2246,6 +2259,8 @@ jobs:
                   expected = {f"{base}-portable.zip"}
                   if f"{base}.exe" in actual:
                       expected.add(f"{base}.exe")
+              elif base.endswith(("-darwin-arm64", "-darwin-x86_64")):
+                  expected = {f"{base}.run", f"{base}.tar.gz", f"{base}-app.zip"}
               else:
                   expected = {f"{base}.run", f"{base}.tar.gz"}
               reported = checksums(manifest)
@@ -2266,7 +2281,6 @@ jobs:
             echo "source_sha: ${GITHUB_SHA}"
             echo "workflow: ${GITHUB_WORKFLOW}"
             echo "run_id: ${GITHUB_RUN_ID}"
-            echo "run_attempt: ${GITHUB_RUN_ATTEMPT}"
             echo "run_url: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             echo "bundled_refs:"
@@ -2293,12 +2307,132 @@ jobs:
             --source "${GITHUB_SHA}" --run-id "${GITHUB_RUN_ID}" \
             --assets release-dist --output release-body.md
 
+      - name: Attest the platform packages
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            release-dist/*.run
+            release-dist/*.exe
+            release-dist/*.zip
+            release-dist/*.tar.gz
+            release-dist/*.AppImage
+            release-dist/*.jar
+            release-dist/hict-unpack-linux-x86_64
+
+      - name: Upload verified package staging
+        id: staged
+        uses: actions/upload-artifact@v6
+        with:
+          name: hict-release-staging-${{ github.run_attempt }}
+          path: |
+            release-dist/
+            release-body.md
+          compression-level: 0
+          if-no-files-found: error
+
+  update-manifest:
+    name: Sign release assets and update manifest
+    needs: prepare-release
+    if: ${{ needs.prepare-release.outputs.versioned_branch_release == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    environment: ${{ needs.prepare-release.outputs.channel == 'main' && 'release-signing' || 'development-signing' }}
+    outputs:
+      signed-artifact-id: ${{ steps.sealed.outputs.artifact-id }}
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download the attested package staging
+        uses: actions/download-artifact@v6
+        with:
+          artifact-ids: ${{ needs.prepare-release.outputs.package-artifact-id }}
+
+      - name: Test manifest signing with disposable keys
+        run: python3 -m unittest discover -s tests/release -p test_update_manifest.py
+
+      - name: Build and verify the release signatures
+        env:
+          STABLE_SIGNING_KEY: ${{ needs.prepare-release.outputs.channel == 'main' && secrets.HICT_UPDATE_SIGNING_KEY || '' }}
+          DEVELOPMENT_SIGNING_KEY: ${{ needs.prepare-release.outputs.channel != 'main' && secrets.HICT_UPDATE_DEV_SIGNING_KEY || '' }}
+          UPDATE_CHANNEL: ${{ needs.prepare-release.outputs.channel == 'main' && 'stable' || 'development' }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+          RELEASE_PUBLISHED: ${{ needs.prepare-release.outputs.published }}
+        run: |
+          set -euo pipefail
+          if [[ "$UPDATE_CHANNEL" == stable ]]; then
+            key_env=STABLE_SIGNING_KEY
+          else
+            key_env=DEVELOPMENT_SIGNING_KEY
+          fi
+          python3 scripts/release/hict_update_manifest.py seal \
+            --key-env "$key_env" --keys src/main/resources/update \
+            --channel "$UPDATE_CHANNEL" --tag "$RELEASE_TAG" \
+            --version "$RELEASE_VERSION" --build "$GITHUB_RUN_NUMBER" \
+            --published "$RELEASE_PUBLISHED" --dist release-dist --output signed-release
+          manifest="signed-release/hict-update-${UPDATE_CHANNEL}.json"
+          if [[ -s "$manifest" ]]; then
+            python3 scripts/release/hict_update_manifest.py verify \
+              --keys src/main/resources/update "$manifest"
+          fi
+
+      - name: Upload the verified signing output
+        id: sealed
+        uses: actions/upload-artifact@v6
+        with:
+          name: hict-release-signatures-${{ github.run_attempt }}
+          path: signed-release/
+          if-no-files-found: error
+
+  publish-release-assets:
+    name: Publish release assets
+    needs: [prepare-release, update-manifest]
+    if: ${{ !cancelled() && needs.prepare-release.result == 'success' && (needs.update-manifest.result == 'success' || (needs.update-manifest.result == 'skipped' && needs.prepare-release.outputs.versioned_branch_release == 'false')) }}
+    runs-on: ubuntu-24.04
+    env:
+      HICT_PORTABLE_RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+      HICT_RELEASE_CHANNEL: ${{ needs.prepare-release.outputs.channel }}
+      HICT_BUILD_VERSION: ${{ needs.prepare-release.outputs.version }}
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download the attested package staging
+        uses: actions/download-artifact@v6
+        with:
+          artifact-ids: ${{ needs.prepare-release.outputs.package-artifact-id }}
+
+      - name: Download the verified signing output
+        if: ${{ needs.update-manifest.result == 'success' }}
+        uses: actions/download-artifact@v6
+        with:
+          artifact-ids: ${{ needs.update-manifest.outputs.signed-artifact-id }}
+          path: signed-release
+
+      - name: Verify the complete release staging
+        env:
+          EXPECT_SIGNING_OUTPUT: ${{ needs.update-manifest.result == 'success' }}
+        run: |
+          set -euo pipefail
+          if [[ "$EXPECT_SIGNING_OUTPUT" == true ]]; then
+            cp signed-release/* release-dist/
+          fi
+          cd release-dist
+          sha256sum --strict --check "HiCT-${HICT_BUILD_VERSION}-release-assets.sha256"
+
       - name: Check rolling release publication safeguards
-        run: node --test scripts/ci/rolling_release.test.cjs
+        run: node --test scripts/ci/rolling_release.test.cjs scripts/ci/portable_workflow.test.cjs
 
       - name: Inspect rolling release without deleting assets
         id: rolling-release
-        if: ${{ steps.collect-assets.outputs.rolling_release == 'true' }}
+        if: ${{ needs.prepare-release.outputs.rolling_release == 'true' }}
         uses: actions/github-script@v8
         with:
           script: |
@@ -2306,10 +2440,10 @@ jobs:
             await prepare({ github, context, core, tag: process.env.HICT_PORTABLE_RELEASE_TAG });
 
       - name: Publish rolling release
-        if: ${{ steps.collect-assets.outputs.rolling_release == 'true' }}
+        if: ${{ needs.prepare-release.outputs.rolling_release == 'true' }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.collect-assets.outputs.release_tag }}
+          tag_name: ${{ needs.prepare-release.outputs.release_tag }}
           target_commitish: ${{ steps.rolling-release.outputs.target_commitish }}
           name: Latest ${{ github.ref_name }} portable build
           body_path: release-body.md
@@ -2321,7 +2455,7 @@ jobs:
           overwrite_files: false
 
       - name: Verify rolling upload
-        if: ${{ success() && steps.collect-assets.outputs.rolling_release == 'true' }}
+        if: ${{ success() && needs.prepare-release.outputs.rolling_release == 'true' }}
         uses: actions/github-script@v8
         env:
           HICT_PREVIOUS_RELEASE_ID: ${{ steps.rolling-release.outputs.release_id }}
@@ -2341,7 +2475,7 @@ jobs:
           overwrite_files: false
 
       - name: Ensure the versioned channel tag points to the build
-        if: ${{ steps.collect-assets.outputs.versioned_branch_release == 'true' }}
+        if: ${{ needs.prepare-release.outputs.versioned_branch_release == 'true' }}
         uses: actions/github-script@v8
         with:
           script: |
@@ -2351,7 +2485,7 @@ jobs:
             });
 
       - name: Publish versioned channel release
-        if: ${{ steps.collect-assets.outputs.versioned_branch_release == 'true' }}
+        if: ${{ needs.prepare-release.outputs.versioned_branch_release == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_PROMPT_DISABLED: '1'
@@ -2360,7 +2494,7 @@ jobs:
           python scripts/ci/publish_versioned_release.py --directory release-dist --notes release-body.md
 
       - name: Verify versioned channel assets
-        if: ${{ steps.collect-assets.outputs.versioned_branch_release == 'true' }}
+        if: ${{ needs.prepare-release.outputs.versioned_branch_release == 'true' }}
         uses: actions/github-script@v8
         with:
           script: |
@@ -2370,7 +2504,7 @@ jobs:
             await verifyAssets({ github, context, tag, directory: 'release-dist', exact: true });
 
       - name: Refresh the channel download links
-        if: ${{ steps.collect-assets.outputs.versioned_branch_release == 'true' && (github.event_name != 'workflow_dispatch' || (inputs.build_linux_appimage && inputs.create_windows_exe)) }}
+        if: ${{ needs.prepare-release.outputs.versioned_branch_release == 'true' && (github.event_name != 'workflow_dispatch' || (inputs.build_linux_appimage == 'true' && inputs.create_windows_exe == 'true')) }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_PROMPT_DISABLED: '1'
@@ -2379,7 +2513,7 @@ jobs:
             --channel "$HICT_RELEASE_CHANNEL" --tag "$HICT_PORTABLE_RELEASE_TAG" --version "$HICT_BUILD_VERSION"
 
       - name: Attach assets to selected release tag
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_target == 'release-tag' && inputs.release_tag != '' && steps.collect-assets.outputs.versioned_branch_release == 'false' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_target == 'release-tag' && inputs.release_tag != '' && needs.prepare-release.outputs.versioned_branch_release == 'false' }}
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag }}
