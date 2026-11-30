@@ -2,15 +2,7 @@
 
 ## Unreleased
 
-- Preserve layer appearance in saved sessions and add an optional layer legend to exported figures.
-
-- Keep generated dotplot results in separate layers and compare two Hi-C maps using their own normalization.
-
-- Manage map and dotplot layers from one panel with ordering, individual colors and settings, an on-map legend and Undo for removal.
-
-- Draw each visible map layer independently with its own placement, opacity and blend mode.
-
-- Attach up to eight map, dotplot and comparison layers and preserve their settings in saved sessions.
+### Install and update
 
 - Show a one-time WebUI notice and About message when the Launcher finds a signed HiCT update.
 
@@ -28,7 +20,7 @@
 
 - Verify ECDSA release signatures with recovery-signed HiCT keyrings across the Launcher and installer toolchains.
 
-### Start HiCT and connect
+#### Start HiCT and connect
 
 - Move Launcher settings into a searchable window with hardware-aware performance presets and inline validation.
 
@@ -46,7 +38,25 @@
 - Check the legacy fine-only overview using the current dotplot result metadata.
 - Pin the JHDF5 build with direct HDF5 chunk access and report its version and features at startup.
 
-### Select and edit assemblies
+### Layers
+
+- Preserve layer appearance in saved sessions and add an optional layer legend to exported figures.
+
+- Keep generated dotplot results in separate layers and compare two Hi-C maps using their own normalization.
+
+- Manage map and dotplot layers from one panel with ordering, individual colors and settings, an on-map legend and Undo for removal.
+
+- Draw each visible map layer independently with its own placement, opacity and blend mode.
+
+- Attach up to eight map, dotplot and comparison layers and preserve their settings in saved sessions.
+
+### Fixes
+
+- Keep the desktop top bar on one row, with a readable search box and the full source name in the chip tooltip.
+- Use a single Continue button for a running map session, and show one copyable Launcher address.
+- Refresh the layer controls after attachment and fit each Hi-C map to its own signal. Hide contact controls on dotplot layers.
+
+#### Select and edit assemblies
 
 - Select whole scaffolds with Shift and keep the selected contigs highlighted across edits. Use the contig menu to move one contig.
 - Selecting a scaffold followed by short hidden contigs now highlights and edits exactly that scaffold at every zoom level.
@@ -59,7 +69,7 @@
 - Keep assembly edits available while opening tracks or linking FASTA, retain Undo when overlays change, and protect open maps from replacement.
 - Reject invalid map edits and file requests without changing the assembly, and refresh tiles after applying an AGP.
 
-### Move, zoom and navigate tracks
+#### Move, zoom and navigate tracks
 
 - Keep zoom controls off the map diagonal and make assembly-edge translocation targets easier to click. Show or hide map zoom controls from View.
 - Move contigs and scaffolds to either end of the assembly using the outer translocation triangles.
@@ -73,7 +83,7 @@
 - Keep every map tool visible in desktop windows and indicate when more tools are below in shorter windows.
 - Keep signal scales readable when the track background changes.
 
-### Use the map ribbon
+#### Use the map ribbon
 
 - Keep search, scope and signal controls in place as the selection changes. Find Selection and Square selection at the end of the left ribbon group.
 - Show the full region dimensions in the desktop ribbon while keeping it on one row. Align the empty workspace card and its opening actions.
@@ -83,7 +93,7 @@
 - Keep Notifications visible in short windows while the editing tools scroll independently.
 - Keep the Selection menu accessible in short windows and replace rounded thresholds cleanly when entering exact values.
 
-### Choose dotplot detail and review estimates
+#### Choose dotplot detail and review estimates
 
 - Choose one finest detail or enter custom sizes for Dotplot and ModDotPlot. Review expected storage and acknowledge large worst cases before generating. Jobs stop if free disk space runs low.
 - Browse FASTA files while discovery runs, and generate a standalone ModDotPlot from the Tools menu.
@@ -92,13 +102,13 @@
 - Open ModDotPlot and assembly dotplots on the selected rectangle from either menu. If the selected sizes exceed the budget, use coarser sizes that fit.
 - Show readable errors with diagnostic details, check for an open map before joining a running session, and show the tool log when dotplot generation fails.
 
-### Accumulate, save and reopen dotplot results
+#### Accumulate, save and reopen dotplot results
 
 - Add Dotplot and ModDotPlot regions to compatible results across different levels of detail. Missing regions remain transparent and computed regions follow assembly edits.
 - Pass the chosen thread count to the Dotplot aligner while keeping compatible results together across execution settings.
 - List dotplot result sets, jump to their regions, and save or reopen complete result files. Region outlines follow assembly edits.
 
-### Follow matrix conversions
+#### Follow matrix conversions
 
 - Import Cooler resolutions in parallel, with memory-budgeted balancing and parallel pyramid generation for compatible resolution lists. Use `--converter-engine legacy` to select the previous importer.
 - Add a shared conversion engine with bounded memory, parallel worker stages and direct HDF5 chunk codecs.
@@ -111,12 +121,12 @@
 - Keep the opening wizard controls in view, clarify menu guidance, and move optional gap and compatibility settings under Advanced.
 - Keep everyday dialog controls visible and move detailed options under Advanced. Open maps with optional sequence and layout in three steps, and read the user guide inside HiCT.
 
-### Work on a light contact map
+#### Work on a light contact map
 
 - Keep the contact map workspace white when the operating system uses a dark theme.
 - Keep the empty workspace focused on opening a map, and retain full signal threshold precision while editing rounded values.
 
-### Reuse square-root coverage and zoom-level colour limits
+#### Reuse square-root coverage and zoom-level colour limits
 
 - Save square-root coverage once per map and reuse colour limits when returning to a zoom level. Manage saved coverage under Processed data.
 - Stop repeated coverage-status requests on idle maps while keeping progress updates during normalization.
@@ -128,30 +138,30 @@
 - Put the Normalization label above its full-width selector and keep Apply visible at desktop window sizes.
 - Refresh the threshold fields immediately when a visualization preset changes the signal range.
 
-### Shape the colour curve
+#### Shape the colour curve
 
 - Draw S-shaped colour curves on the Log slider scale, with an inflection through the control point. Linear curves also retain the interpolation used to create them.
 - Drag or use the keyboard on the square histogram endpoints to set colors at and beyond the Lower and Upper limits.
 
-### Set the histogram view
+#### Set the histogram view
 
 - Zoom, pan or type a histogram view range independently of the map colours.
 - Keep the histogram in place when you grab a colour-curve endpoint.
 - Put Slider scale beside Fit levels below the histogram and label the map's value transform Displayed signal.
 
-### Use bookmarks and keyboard controls
+#### Use bookmarks and keyboard controls
 
 - Show new bookmarks first in Entities and highlight them briefly. Pan the focused, unlocked contact map with arrow keys or Shift+arrows.
 - Zoom around the center with +, =, and − while the map has keyboard focus.
 
-### Windows launch and tool fixes
+#### Windows launch and tool fixes
 
 - Recover from failed FASTA searches and stale export previews. On Windows, handle Unicode paths, shorten deep tool paths, and report failures before server readiness.
 - Wait briefly for Windows to release temporary files in the cancellation tests.
 - Prefer per-user working folders in the Windows portable launcher and recover when redirected temporary folders are unwritable.
 - Preserve Unicode command-line filenames in the Windows EXE and portable ZIP.
 
-### Open, save and recover
+#### Open, save and recover
 
 - Open curated datasets from **File → Examples…**. Follow downloads and conversion in Jobs, cancel or retry a stage, and reopen a ready example with its FASTA and recorded source attribution.
 - Browse large data folders in the file picker as entries load in pages. Start matrix conversion directly from a selected file or browse conversion folders to select several inputs.
@@ -159,7 +169,7 @@
 - Save sessions, FASTA, AGP and figures to a chosen destination. HiCT remembers file choices by purpose and keeps edits available if a write fails. Open sessions from the startup screen or the File menu and export AGP from FASTA-only assemblies.
 - Find the active Hi-C map, FASTA and AGP next to Jobs. Stop HiCT returns the Launcher to its Start view and keeps the stopped session’s console available. The packaged Electron interface can reopen locally when its page is unavailable.
 
-### Select, navigate and edit
+#### Select, navigate and edit
 
 - Shift-click or drag to select contigs or scaffolds. Ctrl-drag (⌘-drag on macOS) creates a persistent analysis region. Set its bounds in assembly or contig coordinates, copy the coordinates or a PNG to the clipboard, and export the selected sequence.
 - Enter, convert and copy region boundaries in assembly, scaffold or contig coordinates. Choose 1-based inclusive or 0-based half-open coordinates in the region editor.
@@ -167,7 +177,7 @@
 - Search contigs, scaffolds and features from the map toolbar with a clearer search field and Go to control.
 - Cut exactly with the scissors at FASTA zoom, by a typed coordinate, or at a GTF/GFF feature edge. HiCT preserves sequence and source contact bins, projects edits to secondary maps, and restores exact cuts when reopening sessions.
 
-### Render maps and analyse sequences
+#### Render maps and analyse sequences
 
 - Put both visible bin sizes in the main Info overlay and figure notes, including the outgoing level while a finer overlay loads. Keep Apply accessible with both sources open.
 - Manage 1D tracks separately from sources and layers. Add a track file or Cooler weights, resize the track panels, and examine signed BigWig values and aligned-base BAM depth.
@@ -179,7 +189,7 @@
 - Select a ModDotPlot or alignment dotplot resolution range, omit individual resolutions, or enter custom values. Display finer sequence bins as an overlay or in one triangle while the Hi-C map keeps its stored contact resolution.
 - Export Cooler files with source counts and weights preserved where available. Sequence-cut rebins are labelled estimates, with their provenance carried forward when reopened.
 
-### Capture and share figures
+#### Capture and share figures
 
 - Show Print width and Label size together. Offer larger labels when the smallest text may be unreadable in print.
 - Confirm expensive selection exports and clipboard copies with the sampled bin count and figure dimensions.
@@ -190,7 +200,7 @@
 - Review the dimensions and bin count before rendering a large region. Copy a region as PNG or choose PNG, SVG or PDF from the Export submenu.
 - Reproduce the public-data Borrelia editing figure using the pinned inputs, caption, vector artwork and 900-dpi TIFF in the [figure guide](docs/publication/borrelia-editing/README.md).
 
-### Portable packages
+#### Portable packages
 
 - Extract Linux runfiles with a built-in static unpacker that checks the download without system archive tools.
 - Extract macOS runfiles with system tar and support macOS 12.0. ModDotPlot requires macOS 12.3 when the package uses the fallback SciPy build.
@@ -210,6 +220,11 @@
 - Portable package builds keep the verified BLAST cache when ModDotPlot requirements change.
 
 ### Known limitations
+
+- Windows and macOS desktop testing is pending the owner’s run.
+- If macOS blocks the ZIP app, verify the checksum and select Open Anyway in Privacy & Security, or use the signed terminal installer when available.
+- Updates require release signing. The first automatic update requires two signed releases.
+- Packages using the fallback SciPy build require macOS 12.3 for ModDotPlot. The other macOS tools target macOS 12.0.
 
 - Sequence-analysis output goes under `DATA_DIR/processed`.
 - Windows re-tests for Unicode input paths, Launcher startup, export preview retry and deeply nested installs are pending the owner's live run (F1, F2, F3, F5 and F8).

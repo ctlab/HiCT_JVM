@@ -30,6 +30,33 @@ macOS desktop rows are pending the owner's run.
 | B14 | Add a Log-scale curve point and verify the inflection. Change Slider scale without changing colours and try Reset curve. | NOT TESTED | NOT TESTED |
 | B15 | Narrow the histogram view. Type bounds, wheel-zoom and pan. Fit levels preserves the manual view and Whole data restores Auto. | NOT TESTED | NOT TESTED |
 
+### Runfiles, installation, updates and layers
+
+Run the Linux-only bootstrap checks on Linux. Record the desktop checks on the
+matching Windows or macOS artifact. Use a disposable data folder and retain the
+filename, SHA-256 and both source revisions with each result.
+
+| Step | Behavior to verify | Windows | macOS |
+|---|---|---|---|
+| D0 | Match the release download, About, `/version` and the build provenance. | NOT TESTED | NOT TESTED |
+| D1 | On Linux, extract and start the runfile in BusyBox and manylinux2014 without root or system xz. Check the damaged, low-space and extraction-only cases. | NOT TESTED | NOT TESTED |
+| D2 | On both Mac architectures, extract and start the runfile without Homebrew. Verify the macOS deployment targets and any documented ModDotPlot minimum. | NOT TESTED | NOT TESTED |
+| LX1 | Start and open HiCT from the Launcher. Copy the address, view the stopped server log and check the layout at 100% and 200%. | NOT TESTED | NOT TESTED |
+| LX2 | Search Settings, switch performance presets and load settings written by 2.0.543. | NOT TESTED | NOT TESTED |
+| I1 | Install per user, verify the shortcuts, switch versions, uninstall and check that the data folder is unchanged. | NOT TESTED | NOT TESTED |
+| I2 | Choose Install and Portable on first start. Use Settings to switch modes and manage the installed versions and shortcuts. | NOT TESTED | NOT TESTED |
+| I3 | Test the signed terminal installer with Stable, Development and an explicit version. Verify a modified download is rejected. | NOT TESTED | NOT TESTED |
+| U1 | Check release provenance and signatures. For an unsigned build, verify there is no update manifest or installer. | NOT TESTED | NOT TESTED |
+| U2 | Reject a modified update manifest or package. Confirm an unsuccessful launch rolls back automatically. | NOT TESTED | NOT TESTED |
+| U3 | Start a signed update from Settings, save and reopen the session, and test Go back. | NOT TESTED | NOT TESTED |
+| U4 | Verify the once-per-version WebUI notice and About information on a Launcher-managed server. | NOT TESTED | NOT TESTED |
+| L0 | Rejoin a running map, verify the single-row desktop bar and compare each layer's signal settings. | NOT TESTED | NOT TESTED |
+| L1 | Attach four compatible sources and verify assembly edits propagate to each. Remove a comparison input and verify its error row. | NOT TESTED | NOT TESTED |
+| L2 | Pan and zoom with two contacts, a dotplot and a ModDotPlot. Check placement, opacity and blend mode, and hide each layer. | NOT TESTED | NOT TESTED |
+| L3 | Reorder the panel, try the keyboard actions, cancel a properties edit and Undo removal. Toggle the layer legend in Info. | NOT TESTED | NOT TESTED |
+| L4 | Generate and extend two result sets while another Hi-C map is open. Compare a map with itself and verify the output is white. | NOT TESTED | NOT TESTED |
+| L5 | Restore a four-layer session and a 2.0.543 session. Export figures with and without their layer legend. | NOT TESTED | NOT TESTED |
+
 | Windows case | What to try | Result |
 |---|---|---|
 | F1 | Convert a valid MCOOL with a Unicode path. | NOT TESTED |
