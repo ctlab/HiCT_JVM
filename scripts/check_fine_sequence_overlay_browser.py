@@ -55,6 +55,24 @@ def main():
             assert res.ok, (res.status, res.text())
             return res.json()
 
+        def sources():
+            return request("/sources/list", {})["sources"]
+
+        def result_layer(kind):
+            result, = [entry for entry in request("/sequence/overlays/list", {}) if entry["kind"] == kind]
+            layer, = [entry for entry in sources() if entry["id"] == result["layerId"]]
+            assert layer["resultSetId"] == result["id"]
+            return layer
+
+        def placement(kind, mode):
+            layer = result_layer(kind)
+            row = check.layer_row(layer["displayName"])
+            row.locator(".thumb").click()
+            group = page.get_by_role("group", name="Shown", exact=True)
+            label = {"above": "◥ Above", "below": "◣ Below", "overlay": "Full"}[mode]
+            group.get_by_role("button", name=label, exact=True).click()
+            check.settle()
+
         def select(start, end, row_start=None, row_end=None):
             page.evaluate(
                 """([start,end,rowStart,rowEnd]) => {
@@ -128,23 +146,25 @@ def main():
             (out / "moddotplot-defaults.json").write_text(json.dumps(observations, indent=2) + "\n")
 
         def observe(kind, numeric_levels, sample, expected, position, mode, letters=False, whole=False, wide=False):
-            state = request("/secondary/status", {})
+            state = result_layer(kind)
             actual = sorted(state["compatibility"]["secondaryResolutions"])
-            assert state["attached"] and actual == numeric_levels, state
+            assert actual == numeric_levels, state
             started = time.monotonic()
             x, y = position
             view = page.evaluate(
-                """([bp,x,y,letters,whole])=>{
+                """([bp,x,y,letters,whole,id])=>{
                   const m=window.__hictBenchmark.manager(), l=m.viewAndLayersManager;
                   if (whole) l.fitViewToActiveExtent();
                   else l.restoreViewPosition({centerBp:[x+0.5,y+0.5],
-                      resolution:l.getPixelResolutionForBpResolution(bp)/(letters ? 24 : 1)});
+                      resolution:bp/l.coordinateBaseBp/(letters ? 24 : 1)});
                   m.getMap().renderSync();
                   return {center:l.captureViewPosition().centerBp,
                       viewport:m.getMap().getSize(),
                       primary:l.getNativeResolutionDescriptor('PRIMARY').bpResolution,
-                      secondary:l.getNativeResolutionDescriptor('SECONDARY').bpResolution};
-                }""", [expected,x,y,letters,whole])
+                      secondary:l.getDisplayedLayerResolution(id),
+                      grid:l.captureViewPosition().displayGrid,
+                      viewResolution:m.getView().getResolution()};
+                }""", [expected,x,y,letters,whole,state["id"]])
             check.settle()
             if whole:
                 expected = view["secondary"]
@@ -176,7 +196,7 @@ def main():
                     page.locator("canvas.sequence-axis."+axis).wait_for(state="visible")
             primary = view["primary"]
             grid = "sequenceScale=true" if letters else f"gridBpResolution={primary}&gridSampleFactor={sample}"
-            query = f"/get_tile?source=SECONDARY&bpResolution={expected}&{grid}&row={int(y/primary*sample if not letters else y)-24}&col={int(x/primary*sample if not letters else x)-24}&rows=48&cols=48&format=PNG_BY_PIXELS"
+            query = f"/get_tile?source={state['id']}&bpResolution={expected}&{grid}&row={int(y/primary*sample if not letters else y)-24}&col={int(x/primary*sample if not letters else x)-24}&rows=48&cols=48&format=PNG_BY_PIXELS"
             result = page.request.get(args.api + query)
             assert result.ok and result.body().startswith(b"\x89PNG"), (
                 result.status,
@@ -186,19 +206,19 @@ def main():
             alpha_pixels = sum(rgba.getchannel("A").histogram()[1:])
             assert alpha_pixels > 0, (kind, mode)
             (out / f"{kind}-{mode}-projected.png").write_bytes(result.body())
-            painted = page.evaluate("""([x,y]) => {
+            painted = page.evaluate("""([x,y,id]) => {
               const m=window.__hictBenchmark.manager(), l=m.viewAndLayersManager;
               const d=l.currentViewState.resolutionDesciptor, h=m.contigDimensionHolder;
               const point=m.getMap().getPixelFromCoordinate([x,y].map((bp,i)=>
                  (i?-1:1)*h.getFractionalPxOfBp(bp+.5,d.bpResolution)*d.pixelResolution));
-              const layers=l.layersHolder.secondaryHiCDataLayers.filter(layer=>layer.getVisible());
+              const layers=m.getMap().getLayers().getArray().filter(layer=>layer.getVisible()&&layer.get("layerId")===id);
               for(let dx=-3; dx<=3; dx++) for(let dy=-3; dy<=3; dy++)
                 for(const layer of layers) {
                   const color=layer.getData([point[0]+dx,point[1]+dy]);
                   if(color?.[3]>0) return {point, offset:[dx,dy], rgba:Array.from(color)};
                 }
               return null;
-            }""", [x,y])
+            }""", [x,y,state["id"]])
             assert painted, (kind, mode, expected, position, view)
             suffix = 'whole' if whole else 'letters' if letters else str(expected)
             if wide:
@@ -209,16 +229,16 @@ def main():
 
             def visible():
                 return page.evaluate("""() => {
-                    const l=window.__hictBenchmark.manager().viewAndLayersManager.layersHolder;
-                    return l.hicDataLayers.filter(layer=>layer.getVisible()).map(layer=>({source:layer.get('sourceName'),bp:layer.get('bpResolution'),projection:layer.get('projectionKey')}))
+                    const layers=window.__hictBenchmark.manager().getMap().getLayers().getArray();
+                    return layers.filter(layer=>layer.getVisible()&&layer.get('layerId')).map(layer=>({source:layer.get('layerId'),bp:layer.get('bpResolution'),projection:layer.get('projectionKey')}))
                 }""")
 
             if letters:
-                assert sorted(row["source"] for row in visible()) == ["PRIMARY", "SECONDARY"], visible()
+                assert {row["source"] for row in visible()} == {primary_layer_id, state["id"]}, visible()
             assert letters or any(
                 row.get("projection") == f"{primary}/{expected}/{sample}"
                 for row in visible()
-            ), visible()
+            ), (view, visible())
             checks.append(
                 {
                     "tool": kind,
@@ -241,6 +261,7 @@ def main():
                 args.api,
             )
             check.settle()
+            primary_layer_id = next(source["id"] for source in sources() if source["assembly"])
             nan = page.get_by_role(
                 "button", name="Show raw contacts (no balancing)", exact=True
             )
@@ -303,7 +324,7 @@ def main():
             assert submitted.value.request.post_data_json["resolutions"] == [37, 50]
             dialog.get_by_role("button", name="Generate another region", exact=True).click(timeout=180000)
             checks.append({"job": submitted.value.json()["jobId"], "generationAndAttachmentSeconds": time.monotonic()-cold_start})
-            native = request("/secondary/status", {})["compatibility"]["primaryResolutions"]
+            native = result_layer("moddotplot")["compatibility"]["primaryResolutions"]
             def pyramid(requested):
                 anchors = sorted(set(requested) | {r for r in native if r > min(requested)})
                 levels = [anchors[0]]
@@ -314,11 +335,13 @@ def main():
                 return levels
             overview = pyramid([37, 50])
             for mode in ("below","overlay","above"):
-                page.get_by_label("Sequence overlay view").select_option(mode)
+                placement("moddotplot", mode)
                 position = (439080,435835) if mode == "above" else (435835,439080)
                 observe("moddotplot", overview, 1, 1000, position, mode, whole=True)
                 observe("moddotplot", overview, 20, 50, position, mode)
                 observe("moddotplot", overview, 55, 37, position, mode)
+            identity = result_layer("moddotplot")
+            check.layer_row(identity["displayName"]).get_by_role("button", name=f"Hide {identity['displayName']}").click()
             # Ch1 has identical 601 bp intervals at offsets 435535 and 438780.
             # Their separation makes the hit visible on either side of the diagonal.
             select(435535, 436136, 438780, 439381)
@@ -352,7 +375,7 @@ def main():
             checks.append({"job": submitted.value.json()["jobId"], "generationAndAttachmentSeconds": time.monotonic()-cold_start})
             levels = pyramid([1, 50, 1000])
             for mode in ("above", "overlay", "below"):
-                page.get_by_label("Sequence overlay view").select_option(mode)
+                placement("dotplot", mode)
                 position = (435835,439080) if mode == "below" else (439080,435835)
                 observe("dotplot", levels, 1, 1000, position, mode, whole=True)
                 for expected, sample in ((1000, 1), (1, 1000)):
@@ -363,7 +386,7 @@ def main():
             page.set_viewport_size({"width": 2100, "height": 1620})
             check.settle()
             for mode in ("above", "overlay", "below"):
-                page.get_by_label("Sequence overlay view").select_option(mode)
+                placement("dotplot", mode)
                 position = (435835,439080) if mode == "below" else (439080,435835)
                 observe("dotplot", levels, 1, 1000, position, mode, whole=True, wide=True)
                 observe("dotplot", levels, 1000, 1, position, mode, letters=True, wide=True)
@@ -381,7 +404,7 @@ def main():
             chosen.value.set_files(saved)
             page.get_by_text("Session restored. Undo history starts from the restored assembly.").wait_for()
             observe("dotplot", levels, 1, 1000, (435835,439080), "restored")
-            previous = request("/secondary/status", {})["filename"]
+            previous = result_layer("dotplot")
             retry = submitted.value.request.post_data_json.copy()
             retry.update(mergeCompatible=True, region={"rowStart":435535,"rowEnd":436136,
                                                       "columnStart":438780,"columnEnd":439381})
@@ -395,8 +418,8 @@ def main():
                     break
                 time.sleep(.1)
             assert row["status"]=="cancelled" and not row["outputFile"], row
-            assert request("/secondary/status", {})["filename"] == previous
-            checks.append({"cancelled":pending,"retainedOverlay":previous})
+            assert result_layer("dotplot") == previous
+            checks.append({"cancelled":pending,"retainedOverlay":previous["path"]})
             # Reverse the chromosome containing both landmarks and follow the
             # mirrored source bases into the same lower-triangle alignment.
             length = 910724
@@ -413,7 +436,7 @@ def main():
             # alignment visible and then assigned to the opposite triangle.
             exported = []
             for triangle in ("below", "above"):
-                page.get_by_label("Sequence overlay view").select_option(triangle)
+                placement("dotplot", triangle)
                 check.settle()
                 with page.expect_download(timeout=90000) as delivery:
                     page.evaluate("""()=>window.__hictBenchmark.manager().exportCurrentMapPng(
@@ -429,8 +452,9 @@ def main():
             assert changed, "The lower-triangle landmark disappeared from the figure export"
             checks.append({"exportPixels":list(exported[0].size),"interiorDifferenceBounds":list(changed)})
             fetched_native = {(v.get("source"),v.get("bpResolution"),v.get("sequenceScale")) for v in fetched}
-            assert {("PRIMARY","1000","true"),("SECONDARY","1","true")} <= fetched_native
-            assert any(s=="SECONDARY" and int(bp or 0)>=1000 for s,bp,_ in fetched_native)
+            dotplot_layer_id = previous["id"]
+            assert {(primary_layer_id,"1000","true"),(dotplot_layer_id,"1","true")} <= fetched_native
+            assert any(s==dotplot_layer_id and int(bp or 0)>=1000 for s,bp,_ in fetched_native)
             assert not errors and not tile_failures, (errors, tile_failures)
         finally:
             (out / "results.json").write_text(

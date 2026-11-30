@@ -40,7 +40,10 @@ def main():
     folder = data / "legacy-fixture"
     folder.mkdir(exist_ok=True)
     legacy = folder / "fine-only.hict.hdf5"
-    make_legacy_file(data / snapshot["secondary"]["filename"], legacy)
+    dotplot = next((layer["source"] for layer in snapshot.get("layers", [])
+                    if layer["kind"] == "DOTPLOT" and "source" in layer), snapshot.get("secondary"))
+    assert dotplot, "The input session must contain the saved fine dotplot"
+    make_legacy_file(data / dotplot["filename"], legacy)
     before = hashlib.sha256(legacy.read_bytes()).hexdigest()
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
