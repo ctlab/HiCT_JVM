@@ -499,6 +499,82 @@ class ApiHttpIntegrationTest {
   }
 
   @Test
+  void multipartConversionPublishesADownloadAndCleansUpFailedUploads() throws Exception {
+    ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture.create(tempDataDir, "tiny", List.of(4L, 10L));
+    startServerWithInfoAndFileHandlers();
+    var uploads = tempDataDir.resolve(ConversionHandlersHolder.UPLOAD_DIRECTORY_NAME);
+    var successful = awaitConversion(uploadCooler(Files.readAllBytes(tempDataDir.resolve("tiny.mcool"))));
+    assertEquals("finished", successful.getString("status"), successful.encode());
+    var output = uploads.resolve(successful.getString("outputFilename"));
+    var downloadRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/convert/download/"
+      + successful.getString("jobId"))).GET().build();
+    var downloaded = httpClient.send(downloadRequest, HttpResponse.BodyHandlers.ofByteArray());
+    assertEquals(200, downloaded.statusCode());
+    assertArrayEquals(Files.readAllBytes(output), downloaded.body());
+    try (var map = ch.systemsx.cisd.hdf5.HDF5Factory.openForReading(output.toFile())) {
+      assertEquals(Set.of("4", "10"), Set.copyOf(map.object().getGroupMembers("/resolutions")));
+    }
+    var failed = awaitConversion(uploadCooler("invalid cooler".getBytes(StandardCharsets.UTF_8)));
+    assertEquals("failed", failed.getString("status"), failed.encode());
+    assertFalse(failed.getString("error").isBlank());
+    try (var files = Files.list(uploads)) {
+      assertEquals(List.of(output), files.toList(), "Only the earlier completed download should remain");
+    }
+    assertArrayEquals(downloaded.body(), Files.readAllBytes(output), "Failed upload changed the previous download");
+  }
+
+  @Test
+  void exportingCurrentAssemblyUsesItsSnapshotAndRemovesItOnCompletion() throws Exception {
+    ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture.create(tempDataDir, "input", List.of(4L, 10L));
+    startValidationServer();
+    assertEquals(200, post("/open", "{\"filename\":\"input.hict.hdf5\"}").statusCode());
+    assertEquals(200, post("/reverse_selection_range", "{\"startBP\":0,\"endBP\":17}").statusCode());
+    var request = new JsonObject().put("filename", "input.hict.hdf5").put("outputFilename", "reversed.mcool")
+      .put("useCurrentAssembly", true).put("exportMode", "internal").put("balanceExportedCoolers", false)
+      .put("exportAllResolutions", true).put("parallelism", 1);
+    var submitted = post("/convert/jobs", request.encode());
+    assertEquals(200, submitted.statusCode(), submitted.body());
+    var jobId = new JsonObject(submitted.body()).getString("jobId");
+    var job = awaitConversion(jobId);
+    assertEquals("finished", job.getString("status"), job.encode());
+    try (var snapshots = Files.newDirectoryStream(Path.of(System.getProperty("java.io.tmpdir")),
+      "hict-current-assembly-" + jobId + "-*.agp")) {
+      assertFalse(snapshots.iterator().hasNext(), "Completed job retained its private AGP snapshot");
+    }
+    try (var output = ch.systemsx.cisd.hdf5.HDF5Factory.openForReading(tempDataDir.resolve("reversed.mcool").toFile())) {
+      assertArrayEquals(new long[]{ru.itmo.ctlab.hict.hict_library.domain.ContigDirection.REVERSED.ordinal()},
+        output.int64().readArray(ru.itmo.ctlab.hict.hict_library.converters.HictToMcoolConverter.HICT_METADATA_AGP_COMPONENT_DIRECTION_PATH));
+    }
+  }
+
+  private String uploadCooler(byte[] file) throws Exception {
+    String boundary = "hict-" + UUID.randomUUID();
+    var body = HttpRequest.BodyPublishers.concat(
+      HttpRequest.BodyPublishers.ofString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"tiny.mcool\"\r\n"
+        + "Content-Type: application/octet-stream\r\n\r\n"),
+      HttpRequest.BodyPublishers.ofByteArray(file),
+      HttpRequest.BodyPublishers.ofString("\r\n--" + boundary + "--\r\n"));
+    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+        + "/convert/upload?buildResolutionPyramid=false&balanceInputCoolers=false&parallelism=1"))
+      .header("Content-Type", "multipart/form-data; boundary=" + boundary).POST(body).build();
+    var submitted = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+    assertEquals(200, submitted.statusCode(), submitted.body());
+    return new JsonObject(submitted.body()).getString("jobId");
+  }
+
+  private JsonObject awaitConversion(String jobId) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (true) {
+      var response = get("/convert/jobs/" + jobId);
+      assertEquals(200, response.statusCode(), response.body());
+      var job = new JsonObject(response.body());
+      if (Set.of("finished", "cancelled", "failed").contains(job.getString("status"))) return job;
+      assertTrue(System.nanoTime() < deadline, "Timed out waiting for job " + jobId + ": " + job.encode());
+      Thread.sleep(25);
+    }
+  }
+
+  @Test
   void workspaceDiscoveryHidesRuntimeArtifactsAndKeepsDatasetsInTmp() throws Exception {
     final var runtime = Files.createDirectories(tempDataDir.resolve("tmp"));
     final var library = Files.createDirectories(runtime.resolve("hict-jhdf5-native-328"));
@@ -1497,7 +1573,9 @@ class ApiHttpIntegrationTest {
     );
 
     final var router = Router.router(vertx);
-    router.route().handler(BodyHandler.create());
+    router.route().handler(BodyHandler.create()
+      .setUploadsDirectory(tempDataDir.resolve(ConversionHandlersHolder.UPLOAD_DIRECTORY_NAME).toString())
+      .setDeleteUploadedFilesOnEnd(true));
     configure.accept(router);
     router.route().failureHandler(MainVerticle::respondFailure);
 

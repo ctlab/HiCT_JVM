@@ -25,6 +25,11 @@
 package ru.itmo.ctlab.hict.hict_server.fastaonly;
 
 import ru.itmo.ctlab.hict.hict_server.jobs.BackgroundJob;
+import ru.itmo.ctlab.hict.hict_server.jobs.JobArtifacts;
+import ru.itmo.ctlab.hict.hict_server.handlers.conversion.ConversionChildProcess;
+import ru.itmo.ctlab.hict.hict_server.handlers.conversion.ConversionDirection;
+import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkLoadOptions;
+import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
 
 import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.NotNull;
@@ -81,6 +86,7 @@ public final class FastaOnlyJobService {
   private final Object lock = new Object();
   private Status status = IDLE;
   private AtomicBoolean cancel = new AtomicBoolean(false);
+  private Process activeProcess;
   private String jobId;
   private long startedAtMs;
   private long finishedAtMs;
@@ -115,8 +121,16 @@ public final class FastaOnlyJobService {
     synchronized (lock) {
       if (status.state() == State.RUNNING) {
         cancel.set(true);
+        ProcessTree.stop(activeProcess);
       }
       return status;
+    }
+  }
+
+  private void setActiveProcess(Process process) {
+    synchronized (lock) {
+      activeProcess = process;
+      if (process != null && cancel.get()) ProcessTree.stop(process);
     }
   }
 
@@ -137,8 +151,7 @@ public final class FastaOnlyJobService {
   }
 
   private void run(final @NotNull Path dataDirectory, final @NotNull Request request, final @NotNull AtomicBoolean flag) {
-    Path output = null;
-    Path agpPath = null;
+    Path staging = null;
     try {
       final var root = dataDirectory.toRealPath();
       final var fasta = resolveInside(root, request.fastaFilename());
@@ -153,8 +166,8 @@ public final class FastaOnlyJobService {
       }
       final var stem = UNSAFE.matcher(fasta.getFileName().toString()).replaceAll("_")
         + (request.splitAtN() ? ".split" + minRun : ".whole");
-      output = outputDirectory.resolve(stem + ".hict.hdf5");
-      agpPath = outputDirectory.resolve(stem + ".agp");
+      final var output = outputDirectory.resolve(stem + ".hict.hdf5");
+      final var agpPath = outputDirectory.resolve(stem + ".agp");
       final var relativeOutput = root.relativize(output).toString();
       final var relativeAgp = root.relativize(agpPath).toString();
       final var relativeFasta = root.relativize(fasta.toRealPath().startsWith(root) ? fasta.toRealPath() : fasta).toString();
@@ -167,17 +180,14 @@ public final class FastaOnlyJobService {
         && (layout == null || Files.exists(agpPath));
       if (!reuse) {
         update(0.6d, "Building the assembly");
-        FastaOnlyAssembly.write(scan, output, flag::get, fraction -> update(0.6d + 0.4d * fraction, "Building the assembly"));
+        staging = JobArtifacts.stage(outputDirectory, jobId);
+        FastaOnlyAssembly.write(scan, staging.resolve(output.getFileName()), flag::get,
+          fraction -> update(0.6d + 0.4d * fraction, "Building the assembly"),
+          options -> ConversionChildProcess.run(ConversionDirection.MCOOL_TO_HICT, options, HictkLoadOptions.EMPTY,
+            line -> log.debug("[fasta-only] {}", line), this::setActiveProcess, flag::get));
         if (layout != null) {
-          final var temporary = agpPath.resolveSibling(agpPath.getFileName() + ".partial");
-          Files.writeString(temporary, layout, StandardCharsets.UTF_8);
-          Files.move(temporary, agpPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        } else {
-          Files.deleteIfExists(agpPath);
+          Files.writeString(staging.resolve(agpPath.getFileName()), layout, StandardCharsets.UTF_8);
         }
-      }
-      if (flag.get()) {
-        throw new CancellationException("Cancelled");
       }
       final var finalAgp = layout != null ? relativeAgp : null;
       final int contigs = scan.records().size();
@@ -186,11 +196,17 @@ public final class FastaOnlyJobService {
         warnings.add("No run of at least " + minRun + " N was found, so nothing was split.");
       }
       synchronized (lock) {
+        if (flag.get()) throw new CancellationException("Cancelled");
+        if (!reuse) {
+          if (layout != null) JobArtifacts.publish(staging.resolve(agpPath.getFileName()), agpPath, true);
+          else Files.deleteIfExists(agpPath);
+          JobArtifacts.publish(staging.resolve(output.getFileName()), output, true);
+        }
         finishedAtMs = System.currentTimeMillis();
         status = new Status(State.READY, 1.0d, "Ready", null, relativeOutput, finalAgp, relativeFasta, contigs,
           scan.totalBases(), List.copyOf(warnings), reuse);
       }
-    } catch (final CancellationException cancelled) {
+    } catch (CancellationException | InterruptedException cancelled) {
       synchronized (lock) {
         finishedAtMs = System.currentTimeMillis();
         status = new Status(State.CANCELLED, status.progress(), "Cancelled", null, null, null, null, 0, 0L, List.of(), false);
@@ -202,6 +218,9 @@ public final class FastaOnlyJobService {
         finishedAtMs = System.currentTimeMillis();
         status = new Status(State.FAILED, status.progress(), "Failed", message, null, null, null, 0, 0L, List.of(), false);
       }
+    } finally {
+      try { JobArtifacts.remove(staging); }
+      catch (IOException failure) { log.warn("Could not remove incomplete FASTA-only outputs", failure); }
     }
   }
 
@@ -226,7 +245,7 @@ public final class FastaOnlyJobService {
   }
 
   public void close() {
-    cancel.set(true);
+    cancel();
     executor.shutdownNow();
   }
 }

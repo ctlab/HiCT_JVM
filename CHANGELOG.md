@@ -68,6 +68,7 @@
 
 ### Follow matrix conversions
 
+- Server conversions run in a separate Java process with their own memory budget, so you can keep browsing the map during an import or export.
 - Time individual conversion stages from CLI progress logs and compare the contents and storage settings of two HDF5 outputs with the converter benchmark tools.
 - See elapsed time, an estimated time left, and a timestamped log for each conversion. Open a converted map automatically or from the finished job.
 - Keep the opening wizard compact, label the current step, and put the primary and optional maps in reading order.

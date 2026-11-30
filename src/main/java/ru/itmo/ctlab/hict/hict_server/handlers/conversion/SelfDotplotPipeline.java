@@ -6,8 +6,8 @@ import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionProgress;
 import ru.itmo.ctlab.hict.hict_library.converters.FastaOnlyAssembly;
-import ru.itmo.ctlab.hict.hict_library.converters.McoolToHictConverter;
 import ru.itmo.ctlab.hict.hict_server.dto.response.sequence.SequenceAnalysisEstimateResponseDTO;
+import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
@@ -113,7 +113,8 @@ public final class SelfDotplotPipeline {
       emitStage(logger, "zoomify", 1.0d, 0.82d, "Created " + mcool.getFileName());
 
       emitStage(logger, "import_hict", 0.0d, 0.82d, "Importing generated .mcool into HiCT");
-      new McoolToHictConverter().convert(
+      ConversionChildProcess.run(
+        ConversionDirection.MCOOL_TO_HICT,
         new ConversionOptions(
           mcool,
           hict,
@@ -125,15 +126,23 @@ public final class SelfDotplotPipeline {
           false,
           options.conversionThreads(),
           true,
+          false,
+          false,
+          false,
           ConversionOptions.ExportMode.AUTO
         ),
+        HictkLoadOptions.EMPTY,
         line -> {
           logger.accept(line);
-          if (line.startsWith("Overall progress:")) {
-            emitStage(logger, "import_hict", 0.5d, 0.92d, "Importing .mcool into HiCT");
-          }
-        }
+          HictkConversionPipeline.tryParseOverallProgress(line).ifPresent(percent -> {
+            final double fraction = percent / 100.0d;
+            emitStage(logger, "import_hict", fraction, 0.82d + 0.18d * fraction, "Importing .mcool into HiCT");
+          });
+        },
+        processSink,
+        cancellationRequested
       );
+      checkCancelled(cancellationRequested);
       emitStage(logger, "import_hict", 1.0d, 1.0d, "Created " + hict.getFileName());
       return hict;
     } finally {
@@ -272,16 +281,17 @@ public final class SelfDotplotPipeline {
                                  final @NotNull Consumer<String> logger,
                                  final @NotNull Consumer<Process> processSink,
                                  final @NotNull BooleanSupplier cancellationRequested) throws IOException, InterruptedException {
+    checkCancelled(cancellationRequested);
     logger.accept("Executing: " + String.join(" ", command) + " > " + outputPaf);
     final var process = new ProcessBuilder(BundledToolThreads.aligner(command, logger))
       .directory(workingDirectory.toFile())
       .redirectOutput(outputPaf.toFile())
       .redirectErrorStream(false)
       .start();
-    processSink.accept(process);
     final long startedAt = System.currentTimeMillis();
     long lastHeartbeatAt = startedAt;
     try (final var reader = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+      processSink.accept(process);
       while (process.isAlive()) {
         checkCancelled(cancellationRequested);
         String line;
@@ -306,12 +316,14 @@ public final class SelfDotplotPipeline {
       while ((line = reader.readLine()) != null) {
         logger.accept(line);
       }
+      final int exit = process.waitFor();
+      checkCancelled(cancellationRequested);
+      if (exit != 0) {
+        throw new IllegalStateException(alignerName + " failed with exit code " + exit);
+      }
     } finally {
+      if (process.isAlive()) ProcessTree.stop(process);
       processSink.accept(null);
-    }
-    final int exit = process.waitFor();
-    if (exit != 0) {
-      throw new IllegalStateException(alignerName + " failed with exit code " + exit);
     }
     if (!Files.isRegularFile(outputPaf) || Files.size(outputPaf) == 0L) {
       throw new IllegalStateException(alignerName + " produced an empty PAF file.");
@@ -323,24 +335,27 @@ public final class SelfDotplotPipeline {
                                  final @NotNull Consumer<String> logger,
                                  final @NotNull Consumer<Process> processSink,
                                  final @NotNull BooleanSupplier cancellationRequested) throws IOException, InterruptedException {
+    checkCancelled(cancellationRequested);
     logger.accept("Executing: " + String.join(" ", command));
     final var process = new ProcessBuilder(BundledToolThreads.hictk(command, logger))
       .directory(workingDirectory.toFile())
       .redirectErrorStream(true)
       .start();
-    processSink.accept(process);
     try (final var reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+      processSink.accept(process);
       String line;
       while ((line = reader.readLine()) != null) {
         checkCancelled(cancellationRequested);
         logger.accept(line);
       }
+      final int exit = process.waitFor();
+      checkCancelled(cancellationRequested);
+      if (exit != 0) {
+        throw new IllegalStateException("Command failed with exit code " + exit + ": " + String.join(" ", command));
+      }
     } finally {
+      if (process.isAlive()) ProcessTree.stop(process);
       processSink.accept(null);
-    }
-    final int exit = process.waitFor();
-    if (exit != 0) {
-      throw new IllegalStateException("Command failed with exit code " + exit + ": " + String.join(" ", command));
     }
   }
 

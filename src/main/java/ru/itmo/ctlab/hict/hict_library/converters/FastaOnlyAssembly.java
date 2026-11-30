@@ -285,6 +285,21 @@ public final class FastaOnlyAssembly {
                            final @NotNull Path output,
                            final @NotNull BooleanSupplier cancelled,
                            final @Nullable DoubleConsumer progress) throws Exception {
+    write(scan, output, cancelled, progress,
+      options -> new McoolToHictConverter().convert(options, ignored -> { }));
+  }
+
+  @FunctionalInterface
+  public interface CoolerImporter {
+    void convert(ConversionOptions options) throws Exception;
+  }
+
+  /** Allows server jobs to run the import in their own cancellable process. */
+  public static void write(final @NotNull Scan scan,
+                           final @NotNull Path output,
+                           final @NotNull BooleanSupplier cancelled,
+                           final @Nullable DoubleConsumer progress,
+                           final @NotNull CoolerImporter importer) throws Exception {
     final var resolutions = resolutions(scan.totalBases());
     Files.createDirectories(output.toAbsolutePath().getParent());
     final var temporary = output.resolveSibling(output.getFileName() + ".input.mcool");
@@ -308,11 +323,11 @@ public final class FastaOnlyAssembly {
       if (cancelled.getAsBoolean()) {
         throw new java.util.concurrent.CancellationException("Building the assembly was cancelled");
       }
-      new McoolToHictConverter().convert(
-        new ConversionOptions(temporary, partial, resolutions, 64, 1, ConversionOptions.CompressionAlgorithm.DEFLATE,
-          ConversionOptions.NO_AGP, false, 1, false, ConversionOptions.ExportMode.INTERNAL),
-        ignored -> { }
-      );
+      importer.convert(new ConversionOptions(temporary, partial, resolutions, 64, 1, ConversionOptions.CompressionAlgorithm.DEFLATE,
+        ConversionOptions.NO_AGP, false, 1, false, false, false, false, ConversionOptions.ExportMode.INTERNAL));
+      if (cancelled.getAsBoolean()) {
+        throw new java.util.concurrent.CancellationException("Building the assembly was cancelled");
+      }
       Files.move(partial, output, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
       if (progress != null) {
         progress.accept(1.0d);

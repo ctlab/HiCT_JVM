@@ -239,15 +239,12 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
   }
 
   private void runJob(final @NotNull DotplotJob job) {
-    if (job.cancelRequested.get()) {
-      job.status = "cancelled";
-      job.finishedAtMs = Instant.now().toEpochMilli();
-      job.log("Dotplot generation cancelled before start.");
-      return;
+    synchronized (job) {
+      if (job.cancelRequested.get()) return;
+      job.status = "running";
+      job.workerThread = Thread.currentThread();
+      job.startedAtMs = Instant.now().toEpochMilli();
     }
-    job.status = "running";
-    job.workerThread = Thread.currentThread();
-    job.startedAtMs = Instant.now().toEpochMilli();
     Path staging = null;
     ScheduledFuture<?> monitoring = null;
     String terminal = "finished";
@@ -284,22 +281,26 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
         job.options.pipeline(job.sourcePath, staging, prefix),
         toolchain,
         job::log,
-        process -> job.activeProcess = process,
-        () -> job.cancelRequested.get()
+        job::setActiveProcess,
+        job.cancelRequested::get
       );
       stopMonitoring(job, monitoring);
       checkFreeDisk(job);
-      if (job.cancelRequested.get()) throw new java.util.concurrent.CancellationException();
-      try (var files = Files.list(staging)) {
-        for (var file : files.filter(path -> !path.equals(output)).toList()) {
-          JobArtifacts.publish(vertx.sharedData().getLocalMap("hict_server"), file, job.outputDirectory.resolve(file.getFileName()), job.options.overwrite());
+      synchronized (job) {
+        if (job.cancelRequested.get()) throw new java.util.concurrent.CancellationException();
+        try (var files = Files.list(staging)) {
+          for (var file : files.filter(path -> !path.equals(output)).toList()) {
+            JobArtifacts.publish(vertx.sharedData().getLocalMap("hict_server"), file, job.outputDirectory.resolve(file.getFileName()), job.options.overwrite());
+          }
         }
+        JobArtifacts.publish(vertx.sharedData().getLocalMap("hict_server"), output, hictPath, job.options.overwrite());
+        job.outputPath = hictPath;
+        job.overallProgress = 1.0d;
+        job.stageProgress = 1.0d;
+        job.currentStageLabel = "Dotplot ready";
+        job.status = "finished";
+        job.finishedAtMs = Instant.now().toEpochMilli();
       }
-      JobArtifacts.publish(vertx.sharedData().getLocalMap("hict_server"), output, hictPath, job.options.overwrite());
-      job.outputPath = hictPath;
-      job.overallProgress = 1.0d;
-      job.stageProgress = 1.0d;
-      job.currentStageLabel = "Dotplot ready";
       job.log("Dotplot generated: " + output.getFileName());
     } catch (Exception | OutOfMemoryError e) {
       if (e instanceof OutOfMemoryError) job.stopReason = SequenceAnalysisHandlersHolder.MEMORY_ERROR;
@@ -309,12 +310,16 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
       log.warn("Dotplot job failed", e);
     } finally {
       stopMonitoring(job, monitoring);
-      job.workerThread = null;
+      synchronized (job) { job.workerThread = null; }
       Thread.interrupted();
       try { JobArtifacts.remove(staging); }
       catch (IOException cleanup) { log.warn("Could not remove incomplete dotplot outputs", cleanup); }
-      job.status = terminal;
-      job.finishedAtMs = Instant.now().toEpochMilli();
+      synchronized (job) {
+        if (job.finishedAtMs == 0) {
+          job.status = terminal;
+          job.finishedAtMs = Instant.now().toEpochMilli();
+        }
+      }
     }
   }
 
@@ -536,7 +541,12 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
       }
     }
 
-    private void requestCancel() {
+    private synchronized void setActiveProcess(Process process) {
+      activeProcess = process;
+      if (process != null && cancelRequested.get()) ProcessTree.stop(process);
+    }
+
+    private synchronized void requestCancel() {
       if (finishedAtMs > 0) return;
       cancelRequested.set(true);
       if ("queued".equals(status)) {

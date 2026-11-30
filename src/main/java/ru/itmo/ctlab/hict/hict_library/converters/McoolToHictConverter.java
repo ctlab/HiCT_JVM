@@ -1541,7 +1541,7 @@ public class McoolToHictConverter {
     return parallelismOption;
   }
 
-  private static long resolveImportMaxMemoryBytes() {
+  public static long resolveImportMaxMemoryBytes() {
     final var configured = firstNonBlank(
       System.getProperty("hict.import.maxMemoryBytes"),
       System.getenv("HICT_IMPORT_MAX_MEMORY_BYTES"),

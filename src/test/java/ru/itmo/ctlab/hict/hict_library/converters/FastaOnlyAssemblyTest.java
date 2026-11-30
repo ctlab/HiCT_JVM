@@ -134,6 +134,22 @@ class FastaOnlyAssemblyTest {
     }
   }
 
+  @Test void cancellationAfterImportKeepsExistingFastaOnlyMap() throws Exception {
+    var scan = FastaOnlyAssembly.scan(fasta("tiny.fa", ">chr1\nACGT\n"), 100, () -> false, null);
+    var output = Files.writeString(directory.resolve("existing.hict.hdf5"), "previous map");
+    var cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+    assertThrows(java.util.concurrent.CancellationException.class, () ->
+      FastaOnlyAssembly.write(scan, output, cancelled::get, null, options -> {
+        assertFalse(options.buildResolutionPyramid());
+        assertFalse(options.balanceInputCoolers());
+        Files.writeString(options.outputPath(), "cancelled import");
+        cancelled.set(true);
+      }));
+    assertEquals("previous map", Files.readString(output));
+    assertFalse(Files.exists(directory.resolve("existing.hict.hdf5.partial")));
+    assertFalse(Files.exists(directory.resolve("existing.hict.hdf5.input.mcool")));
+  }
+
   @Test void splitPiecesKeepTheirSourceCoordinatesAndScaffoldsKeepGapLengths() throws Exception {
     var scan = FastaOnlyAssembly.scan(fasta("sp.fa", SAMPLE), 100, () -> false, null);
     var output = directory.resolve("out/sp.hict.hdf5");

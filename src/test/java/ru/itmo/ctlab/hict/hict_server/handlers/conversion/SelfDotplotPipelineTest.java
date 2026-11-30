@@ -5,11 +5,13 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SelfDotplotPipelineTest {
@@ -87,6 +89,9 @@ class SelfDotplotPipelineTest {
     for (int i = 0; i < 3000; i++) sequence.append("ACGT".charAt(random.nextInt(4)));
     final var fasta = Files.writeString(tempDir.resolve("tiny.fa"), ">chr1\n" + sequence + "\n>chr2\n" + sequence + "\n");
 
+    final var logs = new ArrayList<String>();
+    final var converters = new ArrayList<Process>();
+    final var javaCommand = ProcessHandle.current().info().command().orElseThrow();
     final var output = new SelfDotplotPipeline().generate(
       new SelfDotplotPipeline.Options(
         fasta,
@@ -111,17 +116,24 @@ class SelfDotplotPipelineTest {
         "minimap2"
       ),
       toolchain,
-      ignored -> {
-      },
-      ignored -> {
+      logs::add,
+      process -> {
+        if (process != null && process.info().command().filter(javaCommand::equals).isPresent()) {
+          converters.add(process);
+        }
       },
       () -> false
     );
 
     assertTrue(Files.isRegularFile(output));
     assertTrue(Files.size(output) > 0L);
+    assertEquals(1, converters.size(), "The generated Cooler must be imported by a separate JVM");
+    assertFalse(converters.getFirst().isAlive());
+    assertTrue(logs.stream().anyMatch(line -> line.contains("Overall progress:")));
+    assertTrue(logs.stream().anyMatch(line -> line.startsWith("HICT_STAGE stage=import_hict ")
+      && line.endsWith("detail=Importing .mcool into HiCT")));
     try (var reader = ch.systemsx.cisd.hdf5.HDF5Factory.openForReading(output.toFile())) {
-      assertTrue(reader.object().getGroupMembers("/resolutions").containsAll(List.of("25", "50", "100")));
+      assertEquals(java.util.Set.of("25", "50", "100"), java.util.Set.copyOf(reader.object().getGroupMembers("/resolutions")));
     }
   }
 

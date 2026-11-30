@@ -42,20 +42,25 @@ jobs:
       - name: Check packaged Windows launcher invocation
         if: runner.os == 'Windows'
         run: python scripts/portable/test_packaged_server.py
-      - name: Compile full JVM, build fat JAR, and check edit/render contracts
-        shell: bash
-        run: >-
-          bash ./gradlew verifyJhdf5Pins test
-          testNativeProcessingBaseline shadowJar -PrequireBundledWebUI=true --no-daemon
       - uses: actions/setup-python@v5
+        id: hdf5-python
         if: runner.os == 'Linux'
         with:
           python-version: '3.12'
+      - name: Install the HDF5 comparison tools
+        if: runner.os == 'Linux'
+        run: python -m pip install --only-binary=:all: numpy==1.26.4 h5py==3.12.1
+      - name: Compile full JVM, build fat JAR, and check edit/render contracts
+        shell: bash
+        env:
+          HICT_TEST_HDF5_PYTHON: ${{ steps.hdf5-python.outputs.python-path }}
+        run: >-
+          bash ./gradlew verifyJhdf5Pins test
+          testNativeProcessingBaseline shadowJar -PrequireBundledWebUI=true --no-daemon
       - name: Check converter equivalence and measure fixture round trips
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          python -m pip install --only-binary=:all: numpy==1.26.4 h5py==3.12.1
           python -m unittest discover -s tests/bench -v
           shopt -s nullglob
           jars=(build/libs/*-fat.jar)

@@ -9,6 +9,7 @@ import ru.itmo.ctlab.hict.hict_server.examples.ExampleConversionContext;
 
 import io.vertx.core.Vertx;
 import io.vertx.core.json.Json;
+import io.vertx.core.json.JsonObject;
 import io.vertx.core.shareddata.LocalMap;
 import io.vertx.ext.web.Router;
 import lombok.NonNull;
@@ -16,7 +17,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.NotNull;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyLayoutConverter;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
-import ru.itmo.ctlab.hict.hict_library.converters.McoolToHictConverter;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.dto.response.conversion.ConversionJobDTO;
@@ -46,6 +46,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import static ru.itmo.ctlab.hict.hict_server.tools.ConversionCliLauncher.JOB_TOOLCHAIN_PREFIX;
 
 @Slf4j
 public class ConversionHandlersHolder extends HandlersHolder implements AutoCloseable {
@@ -89,10 +91,10 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
       "Resolution (\\d+) (?:write|[^:]+): (\\d+)% \\((\\d+)/(\\d+)(?: stripes)?\\), elapsed=([0-9:]+), eta=([0-9:]+|warming-up)"
     );
     private static final Pattern STAGE_RESOLUTION = Pattern.compile("(?i)\\bresolution (\\d+)\\b");
-    private static final Pattern HICTK_VERSION = Pattern.compile("\\bv?(\\d+\\.\\d+\\.\\d+(?:[-+][a-zA-Z0-9.-]+)?)\\b");
 
     private final ConcurrentHashMap<String, ConversionJob> jobs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ConversionJobGroup> groups = new ConcurrentHashMap<>();
+    private boolean closed;
 
     public List<BackgroundJob> backgroundJobs() {
         return jobs.values().stream().map(job -> {
@@ -119,16 +121,12 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        closed = true;
         jobs.values().forEach(ConversionJob::requestCancel);
         groups.values().forEach(group -> group.executor.shutdownNow());
-        jobs.values().stream().filter(job -> job.workerThread == null).forEach(job -> {
-            if (job.deleteSourceOnCleanup) deleteTemporaryFile(job.sourcePath);
-        });
     }
     private final ExternalToolchainManager toolchainManager = new ExternalToolchainManager();
-    private final HictkConversionPipeline hictkConversionPipeline = new HictkConversionPipeline(this.toolchainManager);
-    private final HictToMcoolExportPipeline hictToMcoolExportPipeline = new HictToMcoolExportPipeline(this.toolchainManager);
     private final FileFingerprintService fingerprintService = new FileFingerprintService();
 
     @Override
@@ -177,8 +175,6 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                 () -> {
                     cleanupOldJobs();
                     Path sourcePath = null;
-                    Path outputPath = null;
-                    ConversionJob job = null;
                     boolean submitted = false;
                     try {
                         final var upload = ctx.fileUploads().stream()
@@ -229,7 +225,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                           .replaceAll("[^A-Za-z0-9._-]", "_");
                         sourcePath = Files.createTempFile(uploadDirectory, "input-", "-" + suffix);
                         Files.move(uploadPath, sourcePath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                        outputPath = Files.createTempFile(uploadDirectory, "output-", direction.outputExtension());
+                        final var outputPath = uploadDirectory.resolve("output-" + UUID.randomUUID() + direction.outputExtension());
                         final var options = new ConversionOptions(
                             sourcePath,
                             outputPath,
@@ -248,7 +244,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                             approximateRebin
                         );
 
-                        job = createJob(sourcePath, outputPath, null, direction, parallelism, true, true, HictkLoadOptions.EMPTY);
+                        final var job = createJob(sourcePath, outputPath, null, direction, parallelism, true, true, HictkLoadOptions.EMPTY);
                         submitJob(job, options, ensureGroup(job.jobId, 1));
                         submitted = true;
                         return new ConversionSubmitResponseDTO("submitted", job.jobId);
@@ -256,9 +252,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                         throw new java.io.UncheckedIOException(e);
                     } finally {
                         if (!submitted) {
-                            if (job != null) jobs.remove(job.jobId, job);
                             deleteTemporaryFile(sourcePath);
-                            deleteTemporaryFile(outputPath);
                         }
                     }
                 },
@@ -378,42 +372,32 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                     if (overwrite) JobArtifacts.requireClosedMap(vertx.sharedData().getLocalMap("hict_server"), outputPath);
                     prepareOutputPath(outputPath, overwrite);
                     final var requestedAssemblyPath = resolveOptionalAssemblyPath(dataDirectory, assemblyFilename);
-                    final var currentAssemblyPath = useCurrentAssembly && direction == ConversionDirection.HICT_TO_MCOOL
-                      ? writeCurrentAssemblySnapshot()
-                      : null;
-                    final var assemblyPath = currentAssemblyPath != null ? currentAssemblyPath : requestedAssemblyPath;
-                    final var assemblyPathForOptions = assemblyPath == null
-                      ? ConversionOptions.NO_AGP
-                      : assemblyPath.toString();
-                    final var applyAgpBeforeExport = direction == ConversionDirection.HICT_TO_MCOOL && assemblyPath != null;
                     final var loadOptions = parseHictkLoadOptions(dataDirectory, requestJson);
-
-                    final var options = new ConversionOptions(
-                        sourcePath,
-                        outputPath,
-                        resolutions,
-                        chunkSize,
-                        compression,
-                        compressionAlgorithm,
-                        assemblyPathForOptions,
-                        applyAgpBeforeExport,
-                        parallelism,
-                        exportAllResolutions,
-                        buildResolutionPyramid,
-                        balanceInputCoolers,
-                        balanceExportedCoolers,
-                        exportMode,
-                        approximateRebin
-                    );
                     final ConversionJob job;
                     try {
                         job = createJob(sourcePath, outputPath, dataDirectory, direction, parallelism, false, false, loadOptions);
-                        job.overwrite = overwrite;
-                        job.example = example;
                     } catch (IOException e) {
                         throw new RuntimeException("Failed to create conversion job", e);
                     }
-                    submitJob(job, options, ensureGroup(UUID.randomUUID().toString(), 1));
+                    job.overwrite = overwrite;
+                    job.example = example;
+                    if (useCurrentAssembly && direction == ConversionDirection.HICT_TO_MCOOL) {
+                        job.assemblySnapshot = writeCurrentAssemblySnapshot(job.jobId);
+                    }
+                    boolean submitted = false;
+                    try {
+                        final var assemblyPath = job.assemblySnapshot != null ? job.assemblySnapshot : requestedAssemblyPath;
+                        final var options = new ConversionOptions(
+                            sourcePath, outputPath, resolutions, chunkSize, compression, compressionAlgorithm,
+                            assemblyPath == null ? ConversionOptions.NO_AGP : assemblyPath.toString(),
+                            direction == ConversionDirection.HICT_TO_MCOOL && assemblyPath != null,
+                            parallelism, exportAllResolutions, buildResolutionPyramid, balanceInputCoolers,
+                            balanceExportedCoolers, exportMode, approximateRebin);
+                        submitJob(job, options, ensureGroup(job.jobId, 1));
+                        submitted = true;
+                    } finally {
+                        if (!submitted) job.removeTemporaryInputs();
+                    }
                     return new ConversionSubmitResponseDTO("submitted", job.jobId);
                 },
                 response -> ctx.response().end(Json.encode(response)),
@@ -761,7 +745,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         return assemblyPath;
     }
 
-    private @NotNull Path writeCurrentAssemblySnapshot() {
+    private @NotNull Path writeCurrentAssemblySnapshot(String jobId) {
         final @NotNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
         final var chunkedFileWrapper = ((ShareableWrappers.ChunkedFileWrapper) (map.get("chunkedFile")));
         if (chunkedFileWrapper == null) {
@@ -770,11 +754,13 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         final var chunkedFile = chunkedFileWrapper.getChunkedFile();
         final var builder = new StringBuilder();
         chunkedFile.getAgpProcessor().getAGPStream().forEach(builder::append);
+        Path path = null;
         try {
-            final var path = Files.createTempFile("hict-current-assembly-", ".agp");
+            path = Files.createTempFile("hict-current-assembly-" + jobId + "-", ".agp");
             Files.writeString(path, builder.toString(), StandardCharsets.UTF_8);
             return path;
         } catch (final IOException e) {
+            deleteTemporaryFile(path);
             throw new RuntimeException("Failed to create current assembly AGP snapshot", e);
         }
     }
@@ -816,7 +802,6 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         final var jobId = UUID.randomUUID().toString();
         final var job = new ConversionJob(clock, jobId, sourcePath, outputPath, dataDirectory, direction, parallelism, deleteSourceOnCleanup, deleteOutputOnCleanup, loadOptions);
         job.inputSizeBytes = Files.exists(sourcePath) ? Files.size(sourcePath) : 0L;
-        jobs.put(jobId, job);
         return job;
     }
 
@@ -824,19 +809,23 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         return groups.computeIfAbsent(groupId, id -> new ConversionJobGroup(groupId, maxParallelJobs));
     }
 
-    private void submitJob(final @NotNull ConversionJob job, final @NotNull ConversionOptions options, final @NotNull ConversionJobGroup group) {
+    private synchronized void submitJob(final @NotNull ConversionJob job, final @NotNull ConversionOptions options, final @NotNull ConversionJobGroup group) {
+        if (closed) throw new IllegalStateException("The conversion service is closed");
         group.totalJobs.incrementAndGet();
         group.executor.submit(() -> runJob(job, options, group));
+        jobs.put(job.jobId, job);
     }
 
     private void runJob(final @NotNull ConversionJob job, final @NotNull ConversionOptions requestedOptions, final @NotNull ConversionJobGroup group) {
-        if (job.cancelRequested.get()) {
-            if (job.deleteSourceOnCleanup) deleteTemporaryFile(job.sourcePath);
+        if (!job.start()) {
             group.onJobFinished();
             return;
         }
-        job.start();
         final java.util.function.Consumer<String> conversionLogger = message -> {
+            if (message.startsWith(JOB_TOOLCHAIN_PREFIX)) {
+                job.setToolchainDetails(new JsonObject(message.substring(JOB_TOOLCHAIN_PREFIX.length())));
+                return;
+            }
             synchronized (System.out) {
                 System.out.println(message);
             }
@@ -848,7 +837,6 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         Path staging = null;
         String finalStatus = "failed";
         try {
-            job.workerThread = Thread.currentThread();
             staging = JobArtifacts.stage(job.outputPath.getParent(), job.jobId);
             final var options = new ConversionOptions(requestedOptions.inputPath(), staging.resolve(job.outputPath.getFileName()),
               requestedOptions.resolutions(), requestedOptions.chunkSize(), requestedOptions.compressionLevel(),
@@ -856,78 +844,21 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
               requestedOptions.parallelism(), requestedOptions.exportAllResolutions(), requestedOptions.buildResolutionPyramid(),
               requestedOptions.balanceInputCoolers(), requestedOptions.balanceExportedCoolers(), requestedOptions.exportMode(), requestedOptions.approximateRebin());
             job.workingOutputPath = options.outputPath();
-            if (job.direction == ConversionDirection.HICT_TO_MCOOL) {
-                this.hictToMcoolExportPipeline.convert(
-                  options,
-                  conversionLogger,
-                  process -> {
-                    job.activeProcess = process;
-                    if (job.cancelRequested.get()) ProcessTree.stop(process);
-                  },
-                  () -> job.cancelRequested.get()
-                );
-            } else if (job.direction == ConversionDirection.MCOOL_TO_HICT) {
-                if (options.buildResolutionPyramid() || options.balanceInputCoolers()) {
-                    ExternalToolchainManager.ResolvedToolchain toolchain = null;
-                    try {
-                        toolchain = this.hictkConversionPipeline.requireToolchain();
-                    } catch (IllegalStateException toolchainFailure) {
-                        conversionLogger.accept(
-                          "WARNING: hictk Cooler import preparation is enabled but hictk is unavailable; falling back to direct .mcool import. "
-                            + toolchainFailure.getMessage()
-                        );
-                        new McoolToHictConverter().convert(options, conversionLogger);
-                    }
-                    if (toolchain != null) {
-                        job.toolchainSource = toolchain.source();
-                        setHictkSummary(job, toolchain, conversionLogger);
-                        job.toolchainNotices.clear();
-                        job.toolchainNotices.addAll(toolchain.notices());
-                        job.toolchainCitations.clear();
-                        job.toolchainCitations.addAll(toolchain.citations());
-                        this.hictkConversionPipeline.convertCoolerToHictWithPyramid(
-                          options,
-                          toolchain,
-                          conversionLogger,
-                          process -> {
-                    job.activeProcess = process;
-                    if (job.cancelRequested.get()) ProcessTree.stop(process);
-                  },
-                          () -> job.cancelRequested.get()
-                        );
-                    }
-                } else {
-                    new McoolToHictConverter().convert(options, conversionLogger);
-                }
-            } else if (job.direction.requiresExternalHicToolchain()) {
-                final var toolchain = this.hictkConversionPipeline.requireToolchain();
-                job.toolchainSource = toolchain.source();
-                setHictkSummary(job, toolchain, conversionLogger);
-                job.toolchainNotices.clear();
-                job.toolchainNotices.addAll(toolchain.notices());
-                job.toolchainCitations.clear();
-                job.toolchainCitations.addAll(toolchain.citations());
-                this.hictkConversionPipeline.convert(
-                  job.direction,
-                  options,
-                  toolchain,
-                  conversionLogger,
-                  process -> {
-                    job.activeProcess = process;
-                    if (job.cancelRequested.get()) ProcessTree.stop(process);
-                  },
-                  () -> job.cancelRequested.get(),
-                  job.loadOptions
-                );
-            } else {
-                throw new IllegalArgumentException("Unknown conversion direction: " + job.direction.wireName());
+            ConversionChildProcess.run(job.direction, options, job.loadOptions, conversionLogger,
+              job::trackProcess, job.cancelRequested::get);
+            synchronized (job) {
+                if (job.cancelRequested.get()) throw new java.util.concurrent.CancellationException();
+                JobArtifacts.publish(vertx.sharedData().getLocalMap("hict_server"), options.outputPath(), job.outputPath, job.overwrite);
+                job.outputPublished = true;
             }
-            if (job.cancelRequested.get()) throw new java.util.concurrent.CancellationException();
-            JobArtifacts.publish(vertx.sharedData().getLocalMap("hict_server"), options.outputPath(), job.outputPath, job.overwrite);
-            recordSuccessfulConversionIfPossible(job, requestedOptions);
+            finalStatus = "finished";
             job.overallProgress = 1.0d;
             job.stageProgress = 1.0d;
-            finalStatus = job.cancelRequested.get() ? "cancelled" : "finished";
+            try {
+                recordSuccessfulConversionIfPossible(job, requestedOptions);
+            } catch (RuntimeException cacheError) {
+                log.warn("Could not record published conversion {} in the cache", job.jobId, cacheError);
+            }
         } catch (Exception e) {
             if (job.cancelRequested.get()) {
                 finalStatus = "cancelled";
@@ -937,12 +868,9 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                 job.appendLog("ERROR: " + job.error);
             }
         } finally {
-            job.activeProcess = null;
-            job.workerThread = null;
             job.workingOutputPath = null;
             try { JobArtifacts.remove(staging); }
             catch (IOException cleanup) { log.warn("Could not remove incomplete conversion outputs", cleanup); }
-            if (job.deleteSourceOnCleanup) deleteTemporaryFile(job.sourcePath);
             job.updateOutputSize();
             job.finish(finalStatus);
             group.onJobFinished();
@@ -972,30 +900,6 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
           options.buildResolutionPyramid(),
           options.balanceInputCoolers()
         );
-    }
-
-    private static void setHictkSummary(ConversionJob job, ExternalToolchainManager.ResolvedToolchain toolchain,
-                                       java.util.function.Consumer<String> conversionLogger) {
-        final var summary = "Using " + (toolchain.source().equals("bundled") ? "bundled " : "") + "hictk";
-        job.toolchainSummary = summary;
-        Process process = null;
-        try {
-            process = new ProcessBuilder(toolchain.hictkCommand().toString(), "--version")
-              .redirectErrorStream(true).start();
-            if (process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) {
-                try (var stream = process.getInputStream()) {
-                    final var version = HICTK_VERSION.matcher(new String(stream.readNBytes(256), StandardCharsets.UTF_8));
-                    if (version.find()) job.toolchainSummary = summary + " " + version.group(1);
-                }
-            }
-        } catch (IOException ignored) {
-            // A missing version string does not prevent the conversion.
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-        } finally {
-            if (process != null && process.isAlive()) ProcessTree.stop(process);
-        }
-        conversionLogger.accept(job.toolchainSummary + " (" + toolchain.hictkCommand() + ")");
     }
 
     static void parseProgress(final @NotNull ConversionJob job, final @NotNull String message) {
@@ -1136,10 +1040,8 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             final boolean expired = isExpired(job.finishedAtMs, now);
             if (expired) {
                 try {
-                    if (job.deleteSourceOnCleanup) {
-                        Files.deleteIfExists(job.sourcePath);
-                    }
-                    if (job.deleteOutputOnCleanup) {
+                    job.removeTemporaryInputs();
+                    if (job.deleteOutputOnCleanup && job.outputPublished) {
                         Files.deleteIfExists(job.outputPath);
                     }
                 } catch (IOException e) {
@@ -1218,7 +1120,9 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         private volatile Thread workerThread = null;
         private volatile Process activeProcess = null;
         private volatile Path workingOutputPath;
+        private Path assemblySnapshot;
         private boolean overwrite;
+        private boolean outputPublished;
         private volatile String toolchainSource = "";
         private volatile String toolchainSummary = "";
         private final CopyOnWriteArrayList<String> toolchainNotices = new CopyOnWriteArrayList<>();
@@ -1239,14 +1143,25 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             this.loadOptions = loadOptions == null ? HictkLoadOptions.EMPTY : loadOptions;
         }
 
-        synchronized void start() {
+        synchronized boolean start() {
+            if (cancelRequested.get()) return false;
+            workerThread = Thread.currentThread();
             startedAtMs = clock.millis();
             status = "running";
+            return true;
         }
 
         synchronized void finish(String finalStatus) {
+            removeTemporaryInputs();
+            workerThread = null;
+            activeProcess = null;
             finishedAtMs = clock.millis();
-            status = finalStatus;
+            status = cancelRequested.get() ? "cancelled" : finalStatus;
+        }
+
+        private void removeTemporaryInputs() {
+            deleteTemporaryFile(assemblySnapshot);
+            if (deleteSourceOnCleanup) deleteTemporaryFile(sourcePath);
         }
 
         private void enterStage(String stage) {
@@ -1301,8 +1216,22 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             return snapshot;
         }
 
-        private void requestCancel() {
-            if (finishedAtMs > 0) return;
+        private synchronized void setToolchainDetails(JsonObject details) {
+            toolchainSource = details.getString("source");
+            toolchainSummary = details.getString("summary");
+            toolchainNotices.clear();
+            details.getJsonArray("notices").forEach(notice -> toolchainNotices.add((String) notice));
+            toolchainCitations.clear();
+            details.getJsonArray("citations").forEach(citation -> toolchainCitations.add((String) citation));
+        }
+
+        private synchronized void trackProcess(Process process) {
+            activeProcess = process;
+            if (cancelRequested.get()) ProcessTree.stop(process);
+        }
+
+        private synchronized void requestCancel() {
+            if (finishedAtMs > 0 || outputPublished) return;
             cancelRequested.set(true);
             if (workerThread == null) {
                 finish("cancelled");

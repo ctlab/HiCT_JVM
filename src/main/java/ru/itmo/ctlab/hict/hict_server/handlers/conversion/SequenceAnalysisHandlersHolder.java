@@ -1003,7 +1003,10 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       job.log("Reading the FASTA and building its sequence-only assembly.");
       sourceStamp.check(fasta);
       scan.warnings().forEach(job::log);
-      FastaOnlyAssembly.write(scan, template, () -> job.cancelled.get() || job.stopReason != null, null);
+      java.util.function.BooleanSupplier stopped = () -> job.cancelled.get() || job.stopReason != null;
+      FastaOnlyAssembly.write(scan, template, stopped, null,
+        options -> ConversionChildProcess.run(ConversionDirection.MCOOL_TO_HICT, options, HictkLoadOptions.EMPTY,
+          job::log, job::setActiveProcess, stopped));
       sourceStamp.check(fasta);
       stopOverlayMonitoring(job, monitoring);
       job.checkCancelled();
@@ -1395,6 +1398,10 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     }
     void checkCancelled() {
       if (stopReason != null || cancelled.get() || Thread.currentThread().isInterrupted()) throw new CancellationException();
+    }
+    synchronized void setActiveProcess(Process active) {
+      process = active;
+      if (active != null && (stopReason != null || cancelled.get())) ProcessTree.stop(active);
     }
     synchronized void stopForFailure(String reason) {
       if (finished > 0 || stopReason != null) return;

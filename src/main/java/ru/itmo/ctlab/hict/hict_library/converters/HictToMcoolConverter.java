@@ -2809,7 +2809,7 @@ public class HictToMcoolConverter {
     return path;
   }
 
-  static long resolveExportMemoryLimitBytes(final @NotNull Consumer<String> logger) {
+  public static long resolveExportMemoryLimitBytes(final @NotNull Consumer<String> logger) {
     final var configured = firstNonBlank(
       System.getProperty("hict.export.maxMemoryBytes"),
       System.getenv("HICT_EXPORT_MAX_MEMORY_BYTES"),

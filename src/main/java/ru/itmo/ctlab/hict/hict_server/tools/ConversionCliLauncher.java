@@ -1,5 +1,6 @@
 package ru.itmo.ctlab.hict.hict_server.tools;
 
+import io.vertx.core.json.JsonObject;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
 import ru.itmo.ctlab.hict.hict_library.converters.McoolToHictConverter;
@@ -7,7 +8,11 @@ import ru.itmo.ctlab.hict.hict_server.handlers.conversion.ConversionDirection;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.ExternalToolchainManager;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictToMcoolExportPipeline;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkConversionPipeline;
+import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkLoadOptions;
+import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -19,13 +24,11 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 public class ConversionCliLauncher {
+  public static final String JOB_TOOLCHAIN_PREFIX = "HICT_JOB_TOOLCHAIN ";
+  private static final Pattern HICTK_VERSION = Pattern.compile("\\bv?(\\d+\\.\\d+\\.\\d+(?:[-+][a-zA-Z0-9.-]+)?)\\b");
   private static final Pattern OVERALL_PROGRESS_PATTERN = Pattern.compile("Overall progress:\\s*(\\d+)%");
   private static final Pattern LOCAL_PROGRESS_PATTERN = Pattern.compile("^[^\\n]*:\\s*(\\d+)%\\s*\\(");
   private static final long PROGRESS_REPEAT_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(30L);
-
-  static {
-    HDF5LibraryInitializer.initializeHDF5Library();
-  }
 
   public static void main(String[] args) {
     if (args.length == 0 || "help".equals(args[0])) {
@@ -33,13 +36,16 @@ public class ConversionCliLauncher {
       return;
     }
 
+    final boolean serverJob = "server-job".equals(args[0]);
     boolean verbose = false;
     try {
+      HDF5LibraryInitializer.initializeHDF5Library();
       final var command = args[0];
       final var parser = new ArgParser(Arrays.copyOfRange(args, 1, args.length));
       verbose = parser.booleanOption("verbose", false);
       final boolean approximateRebin = parser.booleanOption("approximate-rebin", false);
-      if (approximateRebin && !command.equals("hict-to-mcool"))
+      final var directionName = serverJob ? parser.require("direction") : command;
+      if (approximateRebin && !directionName.equals("hict-to-mcool"))
         throw new IllegalArgumentException("Approximate rebinning is available only for hict-to-mcool export");
       final var options = new ConversionOptions(
         Path.of(parser.require("input")),
@@ -60,6 +66,8 @@ public class ConversionCliLauncher {
       );
 
       switch (command) {
+        case "server-job" -> runServerJob(ConversionDirection.fromRequestOrSource(directionName, options.inputPath()),
+          options, parser);
         case "hict-to-mcool" -> new HictToMcoolExportPipeline(new ExternalToolchainManager()).convert(options, stdoutLogger(verbose));
         case "mcool-to-hict" -> new McoolToHictConverter().convert(options, stdoutLogger(verbose));
         case "hic-to-mcool" -> new HictkConversionPipeline(new ExternalToolchainManager()).convert(
@@ -86,21 +94,98 @@ public class ConversionCliLauncher {
         default -> throw new IllegalArgumentException("Unknown command '" + command + "'.");
       }
     } catch (final IllegalArgumentException ex) {
-      System.err.println("HiCT conversion command line is invalid:");
-      System.err.println("  " + ex.getMessage());
-      System.err.println();
-      printHelp();
+      if (serverJob) {
+        printJobError(ex);
+      } else {
+        System.err.println("HiCT conversion command line is invalid:");
+        System.err.println("  " + ex.getMessage());
+        System.err.println();
+        printHelp();
+      }
       System.exit(2);
     } catch (final Exception ex) {
-      System.err.println("HiCT conversion failed:");
-      System.err.println("  " + (ex.getMessage() == null || ex.getMessage().isBlank() ? ex.getClass().getSimpleName() : ex.getMessage()));
-      if (verbose) {
-        ex.printStackTrace(System.err);
+      if (serverJob) {
+        printJobError(ex);
       } else {
-        System.err.println("Run again with --verbose for a stack trace.");
+        System.err.println("HiCT conversion failed:");
+        System.err.println("  " + (ex.getMessage() == null || ex.getMessage().isBlank() ? ex.getClass().getSimpleName() : ex.getMessage()));
+        if (verbose) {
+          ex.printStackTrace(System.err);
+        } else {
+          System.err.println("Run again with --verbose for a stack trace.");
+        }
       }
       System.exit(1);
+    } catch (LinkageError | OutOfMemoryError fatal) {
+      if (!serverJob) throw fatal;
+      printJobError(fatal);
+      System.exit(1);
     }
+  }
+
+  private static void printJobError(Throwable failure) {
+    final var message = failure.getMessage();
+    System.err.println("ERROR: " + (message == null || message.isBlank()
+      ? failure.getClass().getSimpleName() : message.replace('\n', ' ').replace('\r', ' ')));
+    System.err.flush();
+  }
+
+  private static void runServerJob(ConversionDirection direction, ConversionOptions options, ArgParser parser) throws Exception {
+    final Consumer<String> logger = System.out::println;
+    final var manager = new ExternalToolchainManager();
+    if (direction == ConversionDirection.HICT_TO_MCOOL) {
+      new HictToMcoolExportPipeline(manager).convert(options, logger);
+      return;
+    }
+    final var pipeline = new HictkConversionPipeline(manager);
+    if (direction == ConversionDirection.MCOOL_TO_HICT) {
+      if (options.buildResolutionPyramid() || options.balanceInputCoolers()) {
+        final ExternalToolchainManager.ResolvedToolchain toolchain;
+        try {
+          toolchain = pipeline.requireToolchain();
+        } catch (IllegalStateException unavailable) {
+          logger.accept("WARNING: hictk Cooler import preparation is enabled but hictk is unavailable; falling back to direct .mcool import. "
+            + unavailable.getMessage());
+          new McoolToHictConverter().convert(options, logger);
+          return;
+        }
+        logJobToolchain(toolchain, logger);
+        pipeline.convertCoolerToHictWithPyramid(options, toolchain, logger, process -> {}, () -> false);
+      } else {
+        new McoolToHictConverter().convert(options, logger);
+      }
+      return;
+    }
+    final var toolchain = pipeline.requireToolchain();
+    logJobToolchain(toolchain, logger);
+    final var binSize = parser.value("bin-size", null);
+    final var loadOptions = new HictkLoadOptions(parser.optionalPath("bin-table"), parser.optionalPath("chrom-sizes"),
+      binSize == null ? null : Long.valueOf(binSize), parser.booleanOption("one-based", false),
+      parser.booleanOption("count-as-float", false));
+    pipeline.convert(direction, options, toolchain, logger, process -> {}, () -> false, loadOptions);
+  }
+
+  private static void logJobToolchain(ExternalToolchainManager.ResolvedToolchain toolchain, Consumer<String> logger) {
+    String summary = "Using " + (toolchain.source().equals("bundled") ? "bundled " : "") + "hictk";
+    Process process = null;
+    try {
+      process = new ProcessBuilder(toolchain.hictkCommand().toString(), "--version").redirectErrorStream(true).start();
+      if (process.waitFor(2, TimeUnit.SECONDS) && process.exitValue() == 0) {
+        try (var stream = process.getInputStream()) {
+          final var version = HICTK_VERSION.matcher(new String(stream.readNBytes(256), StandardCharsets.UTF_8));
+          if (version.find()) summary += " " + version.group(1);
+        }
+      }
+    } catch (IOException ignored) {
+      // A missing version string does not prevent conversion.
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    } finally {
+      if (process != null && process.isAlive()) ProcessTree.stop(process);
+    }
+    logger.accept(JOB_TOOLCHAIN_PREFIX + new JsonObject().put("source", toolchain.source()).put("summary", summary)
+      .put("notices", toolchain.notices()).put("citations", toolchain.citations()).encode());
+    logger.accept(summary + " (" + toolchain.hictkCommand() + ")");
   }
 
   private static Consumer<String> stdoutLogger(final boolean verbose) {
@@ -197,6 +282,11 @@ public class ConversionCliLauncher {
   }
 
   private record ArgParser(String[] args) {
+    Path optionalPath(String key) {
+      final var raw = value(key, null);
+      return raw == null || raw.isBlank() ? null : Path.of(raw);
+    }
+
     String require(String key) {
       final var value = value(key, null);
       if (value == null || value.isBlank()) {

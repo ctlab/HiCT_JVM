@@ -1126,7 +1126,7 @@ public final class HictkConversionPipeline {
     };
   }
 
-  private static @NotNull OptionalLong tryParseOverallProgress(final @NotNull String message) {
+  static @NotNull OptionalLong tryParseOverallProgress(final @NotNull String message) {
     final var matcher = INTERNAL_OVERALL_PROGRESS_PATTERN.matcher(message);
     if (!matcher.find()) {
       return OptionalLong.empty();
