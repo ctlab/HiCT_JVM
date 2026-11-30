@@ -4,7 +4,7 @@ import ch.systemsx.cisd.hdf5.*;
 import io.vertx.core.json.JsonObject;
 import ru.itmo.ctlab.hict.hict_library.assembly.AGPProcessor;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
-import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
+import ru.itmo.ctlab.hict.hict_library.converters.engine.StoredContactScan;
 
 import java.io.*;
 import java.nio.file.*;
@@ -49,12 +49,7 @@ public final class ApproximateCoolerExporter {
     if (input.equals(output) || Files.exists(output) && Files.isSameFile(input, output))
       throw new IllegalArgumentException("Approximate Cooler output must differ from the original HiCT file");
     if (Files.isSymbolicLink(output)) throw new IllegalArgumentException("Approximate output must not be a symbolic link");
-    final var available = HictToMcoolConverter.readAvailableResolutions(input);
-    final var selected = HictToMcoolConverter.normalizeSelectedResolutionsForOutput(output,
-      HictToMcoolConverter.requireUsableSelectedResolutions(input,
-        HictToMcoolConverter.resolveSelectedResolutions(available,
-          options.resolutions(), options.exportAllResolutions()), available,
-        options.resolutions(), options.exportAllResolutions()), logger);
+    final var selected = HictToMcoolConverter.resolveDirectResolutions(options, logger);
     final boolean multi = output.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".mcool");
     if (!multi && !output.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".cool"))
       throw new IllegalArgumentException("Approximate output must be a .cool or .mcool file");
@@ -83,7 +78,7 @@ public final class ApproximateCoolerExporter {
           logger.accept("Approximate rebinning at " + resolution + " bp (" + ApproximateContactProjection.METHOD + ")");
           final var projection = ApproximateContactProjection.prepare(file, records, resolution);
           final int levelChunk = (int) Math.max(1, Math.min(chunk, projection.targetBinCount()));
-          final long budget = Math.min(HictToMcoolConverter.resolveExportMemoryLimitBytes(logger), Runtime.getRuntime().maxMemory() / 2);
+          final long budget = HictToMcoolConverter.fractionalExportBudget(options, logger);
           final long indexBytes = Math.multiplyExact(Math.addExact(projection.targetBinCount(), 1), Long.BYTES);
           if (indexBytes > budget / 2 || projection.targetBinCount() >= Integer.MAX_VALUE || budget < 16384)
             throw new IllegalArgumentException("Approximate export index exceeds the memory budget; use a coarser resolution or increase the export memory/Java heap limit");
@@ -95,7 +90,7 @@ public final class ApproximateCoolerExporter {
           try (var sorter = new FractionalContactSorter(output.getParent(), capacity, 32, cancelled)) {
             // Bounded cache amortizes repeated endpoint projections without keeping an axis-sized map.
             // Contact scanning reads each unordered physical source pair exactly once.
-            file.matrixQueries().scanStoredContacts(ResolutionDescriptor.fromBpResolution(resolution, file), (row, col, value) -> {
+            StoredContactScan.run(file, options, resolution, budget - indexBytes - capacity * 128L, (row, col, value) -> {
               check(cancelled); sourceTotal.add(value); absoluteTotal.add(Math.abs(value));
               retainedTotal.add(projection.projectContact(row, col, value, (r, c, v) -> {
                 try { sorter.add(r, c, v); } catch (IOException error) { throw new UncheckedIOException(error); }
@@ -108,7 +103,7 @@ public final class ApproximateCoolerExporter {
                 logger.accept("HICT_STAGE stage=approximate_scan progress=" + progress + " overall="
                   + ((currentLevel + .65 * progress) / selected.size()) + ConversionProgress.timestamp() + " detail=Resolution " + resolution + " bp");
               }
-            });
+            }, logger);
             final var pixels = new PixelWriter(writer, root, projection, levelChunk, integerStorage, floatStorage);
             logger.accept("HICT_STAGE stage=approximate_merge progress=0 overall=" + ((level + .65) / selected.size()) + ConversionProgress.timestamp() + " detail=Sorting fractional contacts at " + resolution + " bp");
             sorter.finish(pixels::accept); pixels.finish();

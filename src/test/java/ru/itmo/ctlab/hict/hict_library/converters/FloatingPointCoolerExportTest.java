@@ -1,6 +1,7 @@
 package ru.itmo.ctlab.hict.hict_library.converters;
 
 import ch.systemsx.cisd.hdf5.*;
+import ch.systemsx.cisd.base.mdarray.MDDoubleArray;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -76,6 +77,43 @@ class FloatingPointCoolerExportTest {
     try(var reader=HDF5Factory.openForReading(output.toFile())) {
       assertArrayEquals(FLOATS,reader.float64().readArray("/resolutions/4/pixels/count"),0);
       assertFalse(reader.object().exists("/resolutions/4/bins/weight"));
+    }
+  }
+
+  @Test void parallelDenseFloatDecodeKeepsTheExactValuesOfTheLegacyExport() throws Exception {
+    final var input = mixedSource(false);
+    final int side = 256;
+    try (var writer = HDF5Factory.open(input.toFile())) {
+      final var path = getDenseBlockDatasetPath(4);
+      writer.object().delete(path);
+      final int[] shape = {1, 1, side, side};
+      final var compression = HDF5FloatStorageFeatures.build().noScaling().deflateLevel((byte) 3)
+        .shuffleBeforeDeflate(true).storageLayout(HDF5StorageLayout.CHUNKED).features();
+      writer.float64().createMDArray(path, new long[]{1, 1, side, side}, shape, compression);
+      final var values = new double[side * side];
+      values[0] = Math.nextUp(.125);
+      values[3] = -0.375;
+      values[side + 4] = 0.25;
+      values[4 * side + 4] = 0.125;
+      writer.float64().writeMDArrayBlockWithOffset(path, new MDDoubleArray(values, shape), new long[4]);
+      writer.int64().writeArrayBlockWithOffset(getBlockOffsetDatasetPath(4), new long[]{-1}, 1, 0L);
+      writer.int64().writeArrayBlockWithOffset(getBlockLengthDatasetPath(4), new long[]{4}, 1, 0L);
+    }
+    final var legacy = directory.resolve("legacy-dense.cool");
+    final var direct = directory.resolve("direct-dense.cool");
+    final var directOptions = options(input, direct, null);
+    final var legacyOptions = new ConversionOptions(input, legacy, List.of(4L), 2, 1,
+      ConversionOptions.CompressionAlgorithm.DEFLATE, "", false, 2, false, false, false, false,
+      ConversionOptions.ExportMode.INTERNAL, false, ConversionOptions.Engine.LEGACY);
+    final var converter = new HictToMcoolConverter();
+    converter.convert(legacyOptions, ignored -> {});
+    converter.convert(directOptions, ignored -> {});
+    try (var expected = HDF5Factory.openForReading(legacy.toFile()); var actual = HDF5Factory.openForReading(direct.toFile())) {
+      assertArrayEquals(new double[]{Math.nextUp(.125), -0.375, .25, .125}, actual.float64().readArray("/pixels/count"), 0);
+      assertArrayEquals(expected.float64().readArray("/pixels/count"), actual.float64().readArray("/pixels/count"), 0);
+      for (var column : List.of("/pixels/bin1_id", "/pixels/bin2_id", "/indexes/bin1_offset")) {
+        assertArrayEquals(expected.int64().readArray(column), actual.int64().readArray(column));
+      }
     }
   }
 

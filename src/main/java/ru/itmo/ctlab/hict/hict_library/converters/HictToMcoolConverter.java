@@ -11,6 +11,8 @@ import ru.itmo.ctlab.hict.hict_library.assembly.AGPProcessor;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.Initializers;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
+import ru.itmo.ctlab.hict.hict_library.converters.engine.ConversionResources;
+import ru.itmo.ctlab.hict.hict_library.converters.engine.StoredContactScan;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDirection;
 import ru.itmo.ctlab.hict.hict_library.domain.ContigDescriptor;
@@ -37,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -102,18 +105,7 @@ public class HictToMcoolConverter {
   private void convertUnstaged(ConversionOptions options, Consumer<String> logConsumer, java.util.function.BooleanSupplier cancelled) throws IOException, NoSuchFieldException {
     HDF5LibraryInitializer.initializeHDF5Library();
     final var synchronizedLogConsumer = synchronizedLogger(logConsumer);
-    final var availableResolutions = readAvailableResolutions(options.inputPath());
-    final var selectedResolutions = normalizeSelectedResolutionsForOutput(
-      options.outputPath(),
-      requireUsableSelectedResolutions(
-        options.inputPath(),
-        resolveSelectedResolutions(availableResolutions, options.resolutions(), options.exportAllResolutions()),
-        availableResolutions,
-        options.resolutions(),
-        options.exportAllResolutions()
-      ),
-      synchronizedLogConsumer
-    );
+    final var selectedResolutions = resolveDirectResolutions(options, synchronizedLogConsumer);
     final var chunkedFile = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(options.inputPath(), 2, 8, selectedResolutions));
     try {
       List<AGPProcessor.AGPFileRecord> appliedAgpRecords = List.of();
@@ -177,8 +169,14 @@ public class HictToMcoolConverter {
         dst.string().write("/source_format", "hict");
         dst.string().write("/selected_resolutions", new JsonArray(selectedResolutions).encode());
 
+        final var parallelLevels = writeParallelIntegerLevels(options, selectedResolutions, assemblyLayout,
+          resolution -> buildMapper(chunkedFile, options.inputPath(), chunkedFile.getResolutionToIndex().get(resolution)),
+          singleCoolerOutput, dst, compression, floatCompression, progressTracker, synchronizedLogConsumer, cancelled);
         for (final var resolution : selectedResolutions.stream().sorted().toList()) {
           checkCancelled(cancelled);
+          if (parallelLevels.contains(resolution)) {
+            continue;
+          }
           final Integer resolutionOrder = chunkedFile.getResolutionToIndex().get(resolution);
           if (resolutionOrder == null) {
             throw new IllegalStateException("Resolution " + resolution + " is not present in " + options.inputPath().getFileName());
@@ -309,25 +307,18 @@ public class HictToMcoolConverter {
       dst.string().write("/source_format", "hict");
       dst.string().write("/selected_resolutions", new JsonArray(selectedResolutions).encode());
 
+      final var parallelLevels = writeParallelIntegerLevels(options, selectedResolutions, normalizedAssemblyLayout,
+        resolution -> explicitMapper(mappingSegmentsByResolution.get(resolution), resolution),
+        singleCoolerOutput, dst, compression, floatCompression, progressTracker, synchronizedLogConsumer, cancelled);
       for (final var resolution : selectedResolutions) {
         checkCancelled(cancelled);
-        final var segments = mappingSegmentsByResolution.get(resolution);
-        if (segments == null || segments.isEmpty()) {
-          throw new IllegalStateException("No explicit export mapper was provided for resolution " + resolution);
+        if (parallelLevels.contains(resolution)) {
+          continue;
         }
+        final var mapper = explicitMapper(mappingSegmentsByResolution.get(resolution), resolution);
         final var resolutionTmpDir = createResolutionTempDirectory(resolution, synchronizedLogConsumer);
         try {
           final var cooPath = resolutionTmpDir.resolve("pixels.coo.bin");
-          final var mapper = new SourceToAssemblyMapper(segments.stream()
-            .map(segment -> new SourceSegment(
-              segment.sourceStart(),
-              segment.sourceEnd(),
-              segment.targetStart(),
-              segment.targetEnd(),
-              segment.direction()
-            ))
-            .sorted(Comparator.comparingLong(SourceSegment::sourceStart))
-            .toList());
           if (floatingResolution(options.inputPath(), resolution)) {
             try (var sourceFile = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(options.inputPath(), 1, 2, List.of(resolution)))) {
               writeFloatingResolution(sourceFile, options, dst, normalizedAssemblyLayout.resolutionLayout(resolution), mapper,
@@ -386,6 +377,50 @@ public class HictToMcoolConverter {
     progressTracker.finish();
   }
 
+  private static SourceToAssemblyMapper explicitMapper(List<MappingSegment> segments, long resolution) {
+    if (segments == null || segments.isEmpty()) {
+      throw new IllegalStateException("No explicit export mapper was provided for resolution " + resolution);
+    }
+    return new SourceToAssemblyMapper(segments.stream()
+      .map(segment -> new SourceSegment(segment.sourceStart(), segment.sourceEnd(),
+        segment.targetStart(), segment.targetEnd(), segment.direction()))
+      .sorted(Comparator.comparingLong(SourceSegment::sourceStart))
+      .toList());
+  }
+
+  private static Set<Long> writeParallelIntegerLevels(ConversionOptions options, List<Long> resolutions,
+      CoolerAssemblyLayout assembly, ExportMapper mapper,
+      boolean single, ch.systemsx.cisd.hdf5.IHDF5Writer output, HDF5IntStorageFeatures compression,
+      HDF5FloatStorageFeatures floatCompression, ExportProgressTracker progress, Consumer<String> logger,
+      java.util.function.BooleanSupplier cancelled) throws IOException {
+    if (options.engine() == ConversionOptions.Engine.LEGACY || !ConversionResources.parallelHeapAvailable()) {
+      return Set.of();
+    }
+    final var sources = new LinkedHashMap<Long, ParallelHictExport.Source>();
+    for (final long resolution : resolutions) {
+      checkCancelled(cancelled);
+      final var layout = assembly.resolutionLayout(resolution);
+      if (layout.binsCount() < Integer.MAX_VALUE && !floatingResolution(options.inputPath(), resolution)) {
+        sources.put(resolution, new ParallelHictExport.Source(layout, mapper.create(resolution)));
+      }
+    }
+    if (sources.isEmpty()) {
+      return Set.of();
+    }
+    final var work = createResolutionTempDirectory(sources.firstEntry().getKey(), logger);
+    try {
+      ParallelHictExport.write(options, work, sources, single, output, compression, floatCompression, progress, logger, cancelled);
+      return Set.copyOf(sources.keySet());
+    } finally {
+      deleteRecursively(work, logger);
+    }
+  }
+
+  @FunctionalInterface
+  private interface ExportMapper {
+    SourceToAssemblyMapper create(long resolution) throws IOException;
+  }
+
   public static @NotNull List<Long> normalizeSelectedResolutionsForOutput(
     final @NotNull Path outputPath,
     final @NotNull List<Long> selectedResolutions,
@@ -402,6 +437,22 @@ public class HictToMcoolConverter {
         finestResolution + ". Use an .mcool output path to export multiple resolutions."
     );
     return List.of(finestResolution);
+  }
+
+  static List<Long> resolveDirectResolutions(ConversionOptions options, Consumer<String> log) {
+    final var available = readAvailableResolutions(options.inputPath());
+    final boolean single = isSingleCoolerOutput(options.outputPath());
+    final boolean direct = options.engine() != ConversionOptions.Engine.LEGACY;
+    final boolean all = direct ? !single : options.exportAllResolutions();
+    List<Long> requested = options.resolutions();
+    if (direct && single && options.exportSettings().baseResolution() != null) {
+      requested = List.of(options.exportSettings().baseResolution());
+    }
+    if (direct && !single && options.exportAllResolutions()) {
+      log.accept("Direct .mcool export does not need exportAllResolutions. Every stored resolution is included unless --resolutions selects a subset.");
+    }
+    return normalizeSelectedResolutionsForOutput(options.outputPath(), requireUsableSelectedResolutions(
+      options.inputPath(), resolveSelectedResolutions(available, requested, all), available, requested, all), log);
   }
 
   public static long @NotNull [] readAvailableResolutions(final @NotNull Path inputPath) {
@@ -659,12 +710,16 @@ public class HictToMcoolConverter {
     final var selected = normalizeSelectedResolutionsForOutput(options.outputPath(),
       requireUsableSelectedResolutions(options.inputPath(), resolveSelectedResolutions(available, options.resolutions(), options.exportAllResolutions()),
         available, options.resolutions(), options.exportAllResolutions()), ignored -> {});
-    try (var reader = HDF5Factory.openForReading(options.inputPath().toFile())) {
-      return selected.stream().anyMatch(r -> isFloatingPointDataset(reader, getBlockValuesDatasetPath(r)));
+    return hasFloatingPointValues(options.inputPath(), selected);
+  }
+
+  public static boolean hasFloatingPointValues(Path input, List<Long> resolutions) {
+    try (var reader = HDF5Factory.openForReading(input.toFile())) {
+      return resolutions.stream().anyMatch(r -> isFloatingPointDataset(reader, getBlockValuesDatasetPath(r)));
     }
   }
 
-  private static boolean floatingResolution(Path input, long resolution) {
+  public static boolean floatingResolution(Path input, long resolution) {
     try (var reader = HDF5Factory.openForReading(input.toFile())) {
       return isFloatingPointDataset(reader, getBlockValuesDatasetPath(resolution));
     }
@@ -676,7 +731,7 @@ public class HictToMcoolConverter {
       String root, ExportProgressTracker tracker, Consumer<String> logger, java.util.function.BooleanSupplier cancelled) throws IOException {
     checkCancelled(cancelled);
     final long bins = layout.binsCount();
-    final long budget = Math.min(resolveExportMemoryLimitBytes(logger), Runtime.getRuntime().maxMemory() / 2);
+    final long budget = fractionalExportBudget(options, logger);
     final long indexBytes = Math.multiplyExact(Math.addExact(bins, 1), Long.BYTES);
     if (bins >= Integer.MAX_VALUE || indexBytes > budget / 2 || budget < 16384)
       throw new IllegalArgumentException("Floating-point export index exceeds the memory budget; select a coarser level or increase the export memory/Java heap limit");
@@ -697,8 +752,7 @@ public class HictToMcoolConverter {
       + (tracker.copiedItems.get() / (double) tracker.totalItems) + ConversionProgress.timestamp() + " detail=" + detail);
     try (var sorter = new FractionalContactSorter(options.outputPath().toAbsolutePath().getParent(),capacity,32,
         () -> cancelled.getAsBoolean() || Thread.currentThread().isInterrupted())) {
-      file.matrixQueries().scanStoredContacts(
-        ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor.fromBpResolution(layout.resolution(),file),
+      StoredContactScan.run(file, options, layout.resolution(), budget - indexBytes - capacity * 128L,
         (row,col,value)->{
           if ((++seen[0]&8191)==0) tracker.add(8192,detail);
           final long a=mapper.mapOrAbsent(row),b=mapper.mapOrAbsent(col);
@@ -706,7 +760,7 @@ public class HictToMcoolConverter {
           if(!Double.isFinite(value))throw new IllegalArgumentException("Export cannot write a non-finite matrix value at source bins "+row+", "+col);
           try {sorter.add(Math.min(a,b),Math.max(a,b),value);}
           catch(IOException error){throw new java.io.UncheckedIOException(error);}
-        },()->cancelled.getAsBoolean() || Thread.currentThread().isInterrupted(),null);
+        },()->cancelled.getAsBoolean() || Thread.currentThread().isInterrupted(),null,logger);
       tracker.add(seen[0]&8191,detail);
       final var pixels = new FloatingPointCoolerPixels(dst,root,bins,layout.chromOffsets(),chunk,ints,floats);
       sorter.finish((row,col,value)->{
@@ -726,7 +780,7 @@ public class HictToMcoolConverter {
     }
   }
 
-  private static void checkCancelled(java.util.function.BooleanSupplier cancelled) {
+  static void checkCancelled(java.util.function.BooleanSupplier cancelled) {
     if(cancelled.getAsBoolean() || Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException("Matrix export was cancelled");
   }
 
@@ -1625,7 +1679,16 @@ public class HictToMcoolConverter {
     final @NotNull ExportProgressTracker progressTracker,
     final @NotNull Consumer<String> logger
   ) throws IOException {
+    writeIntegerResolutionGroups(dst, root, layout, compression, floatCompression, progressTracker, logger);
     final long resolution = layout.resolution();
+    final long cis = writePixelsFromSortedCoo(cooPath, dst, root, summary.nonzeroPixelCount(), chunkSize, compression, progressTracker, logger, resolution, layout.chromOffsets());
+    writeIntegerResolutionSummary(dst, root, layout, summary.bin1Offset(), summary.nonzeroPixelCount(),
+      summary.totalCounts(), cis, compression);
+  }
+
+  static void writeIntegerResolutionGroups(ch.systemsx.cisd.hdf5.IHDF5Writer dst, String root, ResolutionLayout layout,
+                                            HDF5IntStorageFeatures compression, HDF5FloatStorageFeatures floatCompression,
+                                            ExportProgressTracker progressTracker, Consumer<String> logger) {
     if (!"/".equals(root)) {
       dst.object().createGroup(root);
     }
@@ -1635,15 +1698,20 @@ public class HictToMcoolConverter {
     dst.object().createGroup(coolerChildPath(root, "indexes"));
 
     writeChromsGroup(dst, coolerChildPath(root, "chroms"), layout.chroms(), compression);
-    writeBinsGroup(dst, coolerChildPath(root, "bins"), layout, compression, floatCompression, progressTracker, logger, "Merge resolution " + resolution + " bins");
-    final long cis = writePixelsFromSortedCoo(cooPath, dst, root, summary.nonzeroPixelCount(), chunkSize, compression, progressTracker, logger, resolution, layout.chromOffsets());
-    dst.int64().writeArray(coolerChildPath(root, "indexes/bin1_offset"), summary.bin1Offset(), compression);
+    writeBinsGroup(dst, coolerChildPath(root, "bins"), layout, compression, floatCompression, progressTracker, logger,
+      "Merge resolution " + layout.resolution() + " bins");
+  }
+
+  static void writeIntegerResolutionSummary(ch.systemsx.cisd.hdf5.IHDF5Writer dst, String root, ResolutionLayout layout,
+                                             long[] bin1Offset, long size, long sum, long cis,
+                                             HDF5IntStorageFeatures compression) {
+    dst.int64().writeArray(coolerChildPath(root, "indexes/bin1_offset"), bin1Offset, compression);
     dst.int64().writeArray(coolerChildPath(root, "indexes/chrom_offset"), layout.chromOffsets(), compression);
-    writeResolutionMetadata(dst, root, resolution, layout.binsCount(), layout.chroms().size(), summary.nonzeroPixelCount(), summary.totalCounts());
+    writeResolutionMetadata(dst, root, layout.resolution(), layout.binsCount(), layout.chroms().size(), size, sum);
     dst.int64().setAttr(root, "cis", cis);
   }
 
-  private static @NotNull String coolerChildPath(final @NotNull String root, final @NotNull String relativePath) {
+  static @NotNull String coolerChildPath(final @NotNull String root, final @NotNull String relativePath) {
     return "/".equals(root) ? "/" + relativePath : root + "/" + relativePath;
   }
 
@@ -1805,7 +1873,7 @@ public class HictToMcoolConverter {
     return cis;
   }
 
-  private static int chromosomeAt(long[] offsets, long bin) {
+  static int chromosomeAt(long[] offsets, long bin) {
     int lo=0,hi=offsets.length-1;
     while(lo<hi){int mid=(lo+hi)>>>1;if(offsets[mid]<=bin)lo=mid+1;else hi=mid;}
     return lo-1;
@@ -2463,7 +2531,7 @@ public class HictToMcoolConverter {
     return dims.length == 0 ? 0L : dims[0];
   }
 
-  private static int safeChunkLen(final long length, final int preferred) {
+  static int safeChunkLen(final long length, final int preferred) {
     final long base = Math.max(1L, Math.min(Math.max(1L, (long) preferred), Math.max(1L, length)));
     return (int) Math.min(base, Integer.MAX_VALUE);
   }
@@ -2560,7 +2628,7 @@ public class HictToMcoolConverter {
     }
   }
 
-  private static final class ExportProgressTracker {
+  static final class ExportProgressTracker {
     private final long totalItems;
     private final long startedNanos;
     private final Consumer<String> logConsumer;
@@ -2579,7 +2647,7 @@ public class HictToMcoolConverter {
       this.lastLoggedNanos = new AtomicLong(startedNanos);
     }
 
-    private void add(final long copied, final @NotNull String detail) {
+    void add(final long copied, final @NotNull String detail) {
       if (copied <= 0 || totalItems <= 0) {
         return;
       }
@@ -2695,7 +2763,7 @@ public class HictToMcoolConverter {
     return String.format(Locale.ROOT, "%.0f/s", rate);
   }
 
-  private static @NotNull String formatDuration(final long millis) {
+  static @NotNull String formatDuration(final long millis) {
     if (millis <= 0) {
       return "00:00";
     }
@@ -2831,6 +2899,12 @@ public class HictToMcoolConverter {
       logger.accept("Ignoring invalid HiCT export memory limit '" + configured + "': " + err.getMessage());
       return DEFAULT_EXPORT_MEMORY_LIMIT_BYTES;
     }
+  }
+
+  static long fractionalExportBudget(ConversionOptions options, Consumer<String> logger) {
+    final var configured = options.exportSettings().memoryLimitBytes();
+    return Math.min(configured == null ? resolveExportMemoryLimitBytes(logger) : configured,
+      Runtime.getRuntime().maxMemory() / 2);
   }
 
   private static int resolveCooMergeFanIn(final @NotNull Consumer<String> logger) {
@@ -3094,7 +3168,7 @@ public class HictToMcoolConverter {
   private record SparseBlockRef(long blockOffset, long length, long rowStripeOffset, long colStripeOffset) {
   }
 
-  private static final class SourceToAssemblyMapper {
+  static final class SourceToAssemblyMapper {
     private final long[] sourceStarts;
     private final long[] sourceEnds;
     private final long[] targetStarts;
@@ -3131,7 +3205,7 @@ public class HictToMcoolConverter {
       this.hasSourceGaps = sourceGaps;
     }
 
-    private @NotNull Cursor cursor() {
+    @NotNull Cursor cursor() {
       return new Cursor();
     }
 
@@ -3172,10 +3246,10 @@ public class HictToMcoolConverter {
       return targetStarts[index] + local;
     }
 
-    private final class Cursor {
+    final class Cursor {
       private int segmentIndex = -1;
 
-      private long mapOrMissing(final long sourceBin) {
+      long mapOrMissing(final long sourceBin) {
         final int current = segmentIndex;
         if (current >= 0 && current < sourceStarts.length && sourceBin >= sourceStarts[current] && sourceBin < sourceEnds[current]) {
           return mapAt(current, sourceBin);

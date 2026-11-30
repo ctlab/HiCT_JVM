@@ -22,9 +22,19 @@ public record ConversionOptions(
   boolean balanceExportedCoolers,
   @NotNull ExportMode exportMode,
   boolean approximateRebin,
-  @NotNull Engine engine
+  @NotNull Engine engine,
+  @NotNull ExportSettings exportSettings
 ) {
   public static final String NO_AGP = "";
+
+  public ConversionOptions(Path inputPath, Path outputPath, List<Long> resolutions, int chunkSize,
+      int compressionLevel, CompressionAlgorithm compressionAlgorithm, String agpPath, boolean applyAgpBeforeExport,
+      int parallelism, boolean exportAllResolutions, boolean buildResolutionPyramid, boolean balanceInputCoolers,
+      boolean balanceExportedCoolers, ExportMode exportMode, boolean approximateRebin, Engine engine) {
+    this(inputPath, outputPath, resolutions, chunkSize, compressionLevel, compressionAlgorithm, agpPath,
+      applyAgpBeforeExport, parallelism, exportAllResolutions, buildResolutionPyramid, balanceInputCoolers,
+      balanceExportedCoolers, exportMode, approximateRebin, engine, null);
+  }
 
   public ConversionOptions(Path inputPath, Path outputPath, List<Long> resolutions, int chunkSize,
       int compressionLevel, CompressionAlgorithm compressionAlgorithm, String agpPath, boolean applyAgpBeforeExport,
@@ -131,10 +141,19 @@ public record ConversionOptions(
       final var configured = System.getenv("HICT_CONVERTER_ENGINE");
       engine = configured == null || configured.isBlank() ? Engine.AUTO : Engine.parse(configured);
     }
+    if (exportSettings == null) {
+      exportSettings = new ExportSettings(null, List.of(), null, false);
+    }
     if (approximateRebin && (!applyAgpBeforeExport || agpPath.isBlank()))
       throw new IllegalArgumentException("Approximate rebinning requires an AGP assembly");
-    if (approximateRebin && balanceExportedCoolers)
+    if (approximateRebin && (balanceExportedCoolers || exportSettings.rebalanceDirect()))
       throw new IllegalArgumentException("Approximate rebinning exports unbalanced float64 values; disable export balancing");
+  }
+
+  public ConversionOptions withOutputPath(Path output) {
+    return new ConversionOptions(inputPath, output, resolutions, chunkSize, compressionLevel, compressionAlgorithm,
+      agpPath, applyAgpBeforeExport, parallelism, exportAllResolutions, buildResolutionPyramid, balanceInputCoolers,
+      balanceExportedCoolers, exportMode, approximateRebin, engine, exportSettings);
   }
 
   public static boolean defaultBuildResolutionPyramid() {
@@ -214,16 +233,53 @@ public record ConversionOptions(
   public enum ExportMode {
     AUTO,
     INTERNAL,
+    DIRECT,
     HICTK;
 
     public static @NotNull ExportMode parse(final @NotNull String value) {
       final var normalized = value.trim().toUpperCase();
       return switch (normalized) {
         case "AUTO" -> AUTO;
-        case "INTERNAL", "DIRECT" -> INTERNAL;
+        case "INTERNAL" -> INTERNAL;
+        case "DIRECT" -> DIRECT;
         case "HICTK", "TOOLCHAIN" -> HICTK;
-        default -> throw new IllegalArgumentException("Unknown export mode: " + value + " (expected: auto|internal|hictk)");
+        default -> throw new IllegalArgumentException("Unknown export mode: " + value + " (expected direct or hictk)");
       };
+    }
+  }
+
+  public enum Balancing {
+    ICE, SCALE, VC, NONE;
+
+    public static Balancing parse(String value) {
+      return switch (value.strip().toLowerCase(Locale.ROOT)) {
+        case "ice" -> ICE;
+        case "scale" -> SCALE;
+        case "vc" -> VC;
+        case "none" -> NONE;
+        default -> throw new IllegalArgumentException("Unknown balancing method: " + value + " (expected ice, scale, vc or none)");
+      };
+    }
+  }
+
+  public record ExportSettings(Long baseResolution, List<Long> targetResolutions, Balancing balancing,
+                               boolean rebalanceDirect, Long memoryLimitBytes) {
+    public ExportSettings(Long baseResolution, List<Long> targetResolutions, Balancing balancing,
+                          boolean rebalanceDirect) {
+      this(baseResolution, targetResolutions, balancing, rebalanceDirect, null);
+    }
+
+    public ExportSettings {
+      targetResolutions = targetResolutions == null ? List.of() : List.copyOf(targetResolutions);
+      if (baseResolution != null && baseResolution <= 0) {
+        throw new IllegalArgumentException("Base resolution must be positive");
+      }
+      if (targetResolutions.stream().anyMatch(resolution -> resolution <= 0)) {
+        throw new IllegalArgumentException("Target resolutions must be positive");
+      }
+      if (memoryLimitBytes != null && (memoryLimitBytes < (256L << 20) || memoryLimitBytes > Long.MAX_VALUE - (768L << 20))) {
+        throw new IllegalArgumentException("Export memory limit must be at least 256 MiB and leave room for the worker");
+      }
     }
   }
 }

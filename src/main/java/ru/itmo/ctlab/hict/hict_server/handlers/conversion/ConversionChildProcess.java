@@ -38,9 +38,13 @@ public final class ConversionChildProcess {
                          Consumer<String> logger, Consumer<Process> processSink,
                          BooleanSupplier cancelled) throws Exception {
     checkCancelled(cancelled);
-    long budget = direction == ConversionDirection.HICT_TO_MCOOL
-      ? HictToMcoolConverter.resolveExportMemoryLimitBytes(logger)
-      : McoolToHictConverter.resolveImportMaxMemoryBytes();
+    long budget;
+    if (direction == ConversionDirection.HICT_TO_MCOOL) {
+      final var requested = options.exportSettings().memoryLimitBytes();
+      budget = requested == null ? HictToMcoolConverter.resolveExportMemoryLimitBytes(logger) : requested;
+    } else {
+      budget = McoolToHictConverter.resolveImportMaxMemoryBytes();
+    }
     // The CLI accepts "unlimited". Use the current JVM's heap limit as its finite job budget.
     if (budget == Long.MAX_VALUE) budget = Runtime.getRuntime().maxMemory();
     long heapBytes = Math.addExact(budget, HEAP_OVERHEAD);
@@ -100,7 +104,16 @@ public final class ConversionChildProcess {
       "--all-resolutions=" + options.exportAllResolutions(), "--build-resolution-pyramid=" + options.buildResolutionPyramid(),
       "--balance-input-coolers=" + options.balanceInputCoolers(), "--balance-exported-coolers=" + options.balanceExportedCoolers(),
       "--export-mode=" + options.exportMode(), "--approximate-rebin=" + options.approximateRebin(),
+      "--converter-engine=" + options.engine(),
       "--one-based=" + load.oneBased(), "--count-as-float=" + load.countAsFloat()));
+    final var export = options.exportSettings();
+    if (export.baseResolution() != null) args.add("--base-resolution=" + export.baseResolution());
+    if (!export.targetResolutions().isEmpty()) {
+      args.add("--target-resolutions=" + export.targetResolutions().stream().map(Object::toString).collect(Collectors.joining(",")));
+    }
+    if (export.balancing() != null) args.add("--balance=" + export.balancing());
+    if (export.rebalanceDirect()) args.add("--rebalance=true");
+    if (export.memoryLimitBytes() != null) args.add("--memory-limit-bytes=" + export.memoryLimitBytes());
     if (load.binTablePath() != null) args.add("--bin-table=" + load.binTablePath().toAbsolutePath());
     if (load.chromSizesPath() != null) args.add("--chrom-sizes=" + load.chromSizesPath().toAbsolutePath());
     if (load.binSize() != null) args.add("--bin-size=" + load.binSize());

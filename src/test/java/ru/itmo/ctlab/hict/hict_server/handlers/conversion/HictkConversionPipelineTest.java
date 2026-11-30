@@ -1,5 +1,6 @@
 package ru.itmo.ctlab.hict.hict_server.handlers.conversion;
 
+import ch.systemsx.cisd.hdf5.HDF5Factory;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
 import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
@@ -10,6 +11,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -64,6 +67,64 @@ class HictkConversionPipelineTest {
 
   @TempDir
   Path tempDir;
+
+  @Test
+  void iceWeightsFollowTheSameBinsAfterPermutation() throws Exception {
+    final var manager = new ExternalToolchainManager();
+    org.junit.jupiter.api.Assumptions.assumeTrue(manager.inspect().hictkAvailable(), "hictk unavailable");
+    final var hictk = manager.requireHictkToolchain().hictkCommand().toString();
+    final int bins = 24;
+    final var sizes = Files.writeString(tempDir.resolve("ice.chrom.sizes"), "test\t24000\n");
+    final var original = new ArrayList<IcePixel>();
+    final var reordered = new ArrayList<IcePixel>();
+    for (int first = 0; first < bins; first++) {
+      for (int second = first; second < bins; second++) {
+        final int weight = (first + 2) * (second + 5) % 57 + 1;
+        original.add(new IcePixel(first, second, weight));
+        final int a = permuteIceBin(first, bins);
+        final int b = permuteIceBin(second, bins);
+        reordered.add(new IcePixel(Math.min(a, b), Math.max(a, b), weight));
+      }
+    }
+    final double[] weights = runIceFixture(original, hictk, sizes, "original");
+    final double[] reorderedWeights = runIceFixture(reordered, hictk, sizes, "reordered");
+    assertEquals(bins, weights.length);
+    for (int index = 0; index < bins; index++) {
+      assertTrue(Double.isFinite(weights[index]));
+      assertEquals(weights[index], reorderedWeights[permuteIceBin(index, bins)], 1e-9);
+    }
+  }
+
+  private static int permuteIceBin(int index, int bins) {
+    return (index * 7 + 5) % bins;
+  }
+
+  private double[] runIceFixture(List<IcePixel> rows, String hictk, Path sizes, String name) throws Exception {
+    final var input = tempDir.resolve(name + ".coo");
+    final var output = tempDir.resolve(name + ".cool");
+    rows.sort(Comparator.comparingInt(IcePixel::row).thenComparingInt(IcePixel::column));
+    Files.write(input, rows.stream().map(pixel -> pixel.row() + "\t" + pixel.column() + "\t" + pixel.count()).toList());
+    // A diagonal-distance mask depends on the bin order, so disable it for this permutation test.
+    for (final var command : List.of(
+      List.of(hictk, "load", input.toString(), output.toString(), "--chrom-sizes", sizes.toString(), "--bin-size", "1000", "--format", "coo"),
+      List.of(hictk, "balance", "ice", output.toString(), "--ignore-diags", "0", "--mad-max", "0",
+        "--tolerance", "1e-15", "--create-weight-link", "--in-memory")
+    )) {
+      final var log = tempDir.resolve(name + ".log");
+      final Process process = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+      try {
+        assertTrue(process.waitFor(30, TimeUnit.SECONDS), "hictk exceeded the fixture timeout");
+        assertEquals(0, process.exitValue(), Files.readString(log));
+      } finally {
+        ProcessTree.stop(process);
+      }
+    }
+    try (var reader = HDF5Factory.openForReading(output.toFile())) {
+      return reader.float64().readArray("/bins/weight");
+    }
+  }
+
+  private record IcePixel(int row, int column, int count) {}
 
   @Test
   void importsCompressed4dnPairsUsingDefaultAndExplicitBinSizes() throws Exception {

@@ -597,7 +597,8 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
         List.copyOf(logs),
         error,
         null,
-        null
+        null,
+        "", "", List.of(), null
       );
     }
 

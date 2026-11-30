@@ -201,7 +201,7 @@ public class HictCli implements Runnable {
     } else {
       System.err.println("Run again with --verbose for a stack trace.");
     }
-    return 1;
+    return ex instanceof HictToMcoolExportPipeline.InvalidRebuildResolution ? 5 : 1;
   }
 
   private static void printLikelyIntent(final String[] args) {
@@ -856,7 +856,7 @@ public class HictCli implements Runnable {
       fallbackValue = "true",
       converter = BooleanOptionConverter.class,
       defaultValue = "false",
-      description = "Export all available resolutions (default: only finest resolution)."
+      description = "Legacy export option. Direct .mcool export already includes every resolution."
     )
     boolean exportAllResolutions;
 
@@ -889,7 +889,7 @@ public class HictCli implements Runnable {
       converter = BooleanOptionConverter.class,
       defaultValue = "true",
       negatable = true,
-      description = "Balance hictk-assisted Cooler exports (default: ${DEFAULT-VALUE})."
+      description = "Legacy balancing switch for hictk exports. Use --balance or --rebalance for new exports."
     )
     boolean balanceExportedCoolers;
 
@@ -900,9 +900,21 @@ public class HictCli implements Runnable {
     @Option(
       names = "--export-mode",
       defaultValue = "AUTO",
-      description = "Export mode for .hict.hdf5 -> .mcool: ${COMPLETION-CANDIDATES} (default: ${DEFAULT-VALUE})."
+      description = "Export mode for .hict.hdf5: direct (default) or hictk. Auto and internal are direct aliases."
     )
     ConversionOptions.ExportMode exportMode;
+
+    @Option(names = "--base-resolution", description = "Stored resolution used for hictk rebuild or a single-resolution direct export.")
+    Long baseResolution;
+
+    @Option(names = "--balance", description = "Balancing for hictk rebuild: ice (default), scale, vc or none.")
+    ConversionOptions.Balancing balancing;
+
+    @Option(names = "--rebalance", description = "Run ICE on every resolution after direct export.")
+    boolean rebalanceDirect;
+
+    @Option(names = "--memory-limit-bytes", description = "Override the contact map export memory budget.")
+    Long exportMemoryBytes;
 
     ConversionOptions toOptions(String agpPath, boolean applyAgp) {
       return toOptions(input, output, agpPath, applyAgp);
@@ -930,7 +942,9 @@ public class HictCli implements Runnable {
         balanceExportedCoolers,
         exportMode,
         approximateRebin,
-        converterEngine == null ? null : ConversionOptions.Engine.parse(converterEngine)
+        converterEngine == null ? null : ConversionOptions.Engine.parse(converterEngine),
+        new ConversionOptions.ExportSettings(baseResolution,
+          exportMode == ConversionOptions.ExportMode.HICTK ? resolutions : List.of(), balancing, rebalanceDirect, exportMemoryBytes)
       );
     }
 

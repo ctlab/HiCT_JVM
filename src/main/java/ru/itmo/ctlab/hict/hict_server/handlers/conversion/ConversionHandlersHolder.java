@@ -1,5 +1,7 @@
 package ru.itmo.ctlab.hict.hict_server.handlers.conversion;
 
+import ch.systemsx.cisd.hdf5.HDF5DataClass;
+import ch.systemsx.cisd.hdf5.HDF5Factory;
 import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
 
 import ru.itmo.ctlab.hict.hict_server.jobs.JobArtifacts;
@@ -9,6 +11,7 @@ import ru.itmo.ctlab.hict.hict_server.examples.ExampleConversionContext;
 
 import io.vertx.core.Vertx;
 import io.vertx.core.json.Json;
+import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.core.shareddata.LocalMap;
 import io.vertx.ext.web.Router;
@@ -17,10 +20,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.NotNull;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyLayoutConverter;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
+import ru.itmo.ctlab.hict.hict_library.converters.HictToMcoolConverter;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.dto.response.conversion.ConversionJobDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.conversion.ConversionSubmitResponseDTO;
+import ru.itmo.ctlab.hict.hict_server.dto.response.conversion.MatrixExportInfoDTO;
 import ru.itmo.ctlab.hict.hict_server.util.cache.FileFingerprintService;
 import ru.itmo.ctlab.hict.hict_server.util.cache.MatrixConversionCacheManager;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
@@ -48,6 +53,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static ru.itmo.ctlab.hict.hict_server.tools.ConversionCliLauncher.JOB_TOOLCHAIN_PREFIX;
+import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getBlockValuesDatasetPath;
+import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getContigLengthBpDatasetPath;
+import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getDenseBlockDatasetPath;
 
 @Slf4j
 public class ConversionHandlersHolder extends HandlersHolder implements AutoCloseable {
@@ -62,14 +70,27 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
 
     private final Vertx vertx;
     private final Clock clock;
+    private final FreeSpaceProbe freeSpaceProbe;
+    private volatile double directPixelsPerSecond;
+    private volatile double rebuildPixelsPerSecond;
 
     public ConversionHandlersHolder(Vertx vertx) {
         this(vertx, Clock.systemDefaultZone());
     }
 
     ConversionHandlersHolder(Vertx vertx, Clock clock) {
+        this(vertx, clock, path -> Files.getFileStore(path).getUsableSpace());
+    }
+
+    ConversionHandlersHolder(Vertx vertx, Clock clock, FreeSpaceProbe freeSpaceProbe) {
         this.vertx = vertx;
         this.clock = clock;
+        this.freeSpaceProbe = freeSpaceProbe;
+    }
+
+    @FunctionalInterface
+    interface FreeSpaceProbe {
+        long usableBytes(Path path) throws IOException;
     }
 
     public static final String UPLOAD_DIRECTORY_NAME = ".hict-uploads";
@@ -91,6 +112,9 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
       "Resolution (\\d+) (?:write|[^:]+): (\\d+)% \\((\\d+)/(\\d+)(?: stripes)?\\), elapsed=([0-9:]+), eta=([0-9:]+|warming-up)"
     );
     private static final Pattern STAGE_RESOLUTION = Pattern.compile("(?i)\\bresolution (\\d+)\\b");
+    private static final Pattern EXPORT_RESOLUTION = Pattern.compile(
+      "^HICT_EXPORT_RESOLUTION resolution=(\\d+) phase=(\\w+) done=(\\d+) total=(\\d+) temporaryBytes=(\\d+)"
+    );
 
     private final ConcurrentHashMap<String, ConversionJob> jobs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ConversionJobGroup> groups = new ConcurrentHashMap<>();
@@ -131,6 +155,26 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
 
     @Override
     public void addHandlersToRouter(final @NotNull Router router) {
+        router.post("/convert/export-info").handler(ctx -> {
+            final var scheduler = getScheduler(ctx);
+            if (scheduler == null) {
+                return;
+            }
+            scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.UI_UX, null, () -> {
+                final var request = ctx.body().asJsonObject();
+                final var data = (ShareableWrappers.PathWrapper) vertx.sharedData().getLocalMap("hict_server").get("dataDirectory");
+                if (data == null) {
+                    throw new IllegalStateException("Data directory is not present in local map");
+                }
+                try {
+                    return matrixExportInfo(data.getPath(), request.getString("filename", ""),
+                      request.getString("outputFilename", ""));
+                } catch (IOException failure) {
+                    throw new java.io.UncheckedIOException(failure);
+                }
+            }, response -> ctx.response().putHeader("content-type", "application/json").end(Json.encode(response)));
+        });
+
         router.post("/convert/toolchain").handler(ctx -> {
             final var scheduler = getScheduler(ctx);
             if (scheduler == null) {
@@ -208,6 +252,15 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                         final var exportMode = ConversionOptions.ExportMode.parse(
                           req.getParam("exportMode") == null ? "auto" : req.getParam("exportMode")
                         );
+                        final var baseResolution = req.getParam("baseResolution");
+                        final var balancing = req.getParam("balancing");
+                        final var exportMemory = req.getParam("memoryLimitBytes");
+                        final var export = new ConversionOptions.ExportSettings(
+                          baseResolution == null ? null : Long.parseLong(baseResolution),
+                          parseResolutions(req.getParam("targetResolutions")),
+                          balancing == null ? null : ConversionOptions.Balancing.parse(balancing),
+                          Boolean.parseBoolean(req.getParam("rebalanceDirect")),
+                          exportMemory == null ? null : Long.parseLong(exportMemory));
 
                         final var dataDirectoryWrapper = (ShareableWrappers.PathWrapper) vertx.sharedData().getLocalMap("hict_server").get("dataDirectory");
                         if (dataDirectoryWrapper == null) {
@@ -241,9 +294,10 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                             balanceInputCoolers,
                             balanceExportedCoolers,
                             exportMode,
-                            approximateRebin
+                            approximateRebin, null, export
                         );
 
+                        validateExportRequest(direction, options);
                         final var job = createJob(sourcePath, outputPath, null, direction, parallelism, true, true, HictkLoadOptions.EMPTY);
                         submitJob(job, options, ensureGroup(job.jobId, 1));
                         submitted = true;
@@ -348,6 +402,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                     final var balanceExportedCoolers = requestJson.getBoolean("balanceExportedCoolers", !approximateRebin && ConversionOptions.defaultBalanceExportedCoolers());
                     if (approximateRebin && balanceExportedCoolers) throw new IllegalArgumentException("Approximate rebinning exports unbalanced fractional counts; disable export balancing");
                     final var exportMode = ConversionOptions.ExportMode.parse(requestJson.getString("exportMode", "auto"));
+                    final var export = readExportSettings(requestJson);
 
                     final var dataDirectoryWrapper = (ShareableWrappers.PathWrapper) vertx.sharedData().getLocalMap("hict_server").get("dataDirectory");
                     if (dataDirectoryWrapper == null) {
@@ -392,7 +447,8 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                             assemblyPath == null ? ConversionOptions.NO_AGP : assemblyPath.toString(),
                             direction == ConversionDirection.HICT_TO_MCOOL && assemblyPath != null,
                             parallelism, exportAllResolutions, buildResolutionPyramid, balanceInputCoolers,
-                            balanceExportedCoolers, exportMode, approximateRebin);
+                            balanceExportedCoolers, exportMode, approximateRebin, null, export);
+                        validateExportRequest(direction, options);
                         submitJob(job, options, ensureGroup(job.jobId, 1));
                         submitted = true;
                     } finally {
@@ -437,6 +493,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                     final var balanceExportedCoolers = requestJson.getBoolean("balanceExportedCoolers", !approximateRebin && ConversionOptions.defaultBalanceExportedCoolers());
                     if (approximateRebin && balanceExportedCoolers) throw new IllegalArgumentException("Approximate rebinning exports unbalanced fractional counts; disable export balancing");
                     final var exportMode = ConversionOptions.ExportMode.parse(requestJson.getString("exportMode", "auto"));
+                    final var export = readExportSettings(requestJson);
 
                     final var dataDirectoryWrapper = (ShareableWrappers.PathWrapper) vertx.sharedData().getLocalMap("hict_server").get("dataDirectory");
                     if (dataDirectoryWrapper == null) {
@@ -485,8 +542,9 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                             balanceInputCoolers,
                             balanceExportedCoolers,
                             exportMode,
-                            approximateRebin
+                            approximateRebin, null, export
                         );
+                        validateExportRequest(direction, options);
                         final ConversionJob job;
                         try {
                             job = createJob(sourcePath, outputPath, dataDirectory, direction, parallelism, false, false, loadOptions);
@@ -650,6 +708,64 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
 
     private static int defaultConversionParallelism() {
         return ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads.resolve(-1, "HICT_CONVERSION_THREADS");
+    }
+
+    MatrixExportInfoDTO matrixExportInfo(Path dataDirectory, String filename, String outputName) throws IOException {
+        final var input = dataDirectory.resolve(filename).normalize();
+        if (!input.startsWith(dataDirectory) || !Files.isRegularFile(input)
+          || !input.toRealPath().startsWith(dataDirectory.toRealPath())
+          || !filename.toLowerCase(Locale.ROOT).endsWith(".hict.hdf5")) {
+            throw new IllegalArgumentException("Select a .hict.hdf5 source matrix");
+        }
+        final var output = resolveOutputPath(dataDirectory, input, ConversionDirection.HICT_TO_MCOOL, outputName);
+        Path parent = output.toAbsolutePath().getParent();
+        while (!Files.isDirectory(parent)) {
+            parent = parent.getParent();
+        }
+        final long free = freeSpaceProbe.usableBytes(parent);
+        final var resolutions = HictToMcoolConverter.readAvailableResolutions(input);
+        final var levels = new ArrayList<MatrixExportInfoDTO.Level>();
+        final long[] contigLengths;
+        try (var reader = HDF5Factory.openForReading(input.toFile())) {
+            contigLengths = reader.int64().readArray(getContigLengthBpDatasetPath());
+            for (int index = 1; index < resolutions.length; index++) {
+                final long resolution = resolutions[index];
+                final var sparse = reader.object().getDataSetInformation(getBlockValuesDatasetPath(resolution));
+                final var densePath = getDenseBlockDatasetPath(resolution);
+                final long denseBlocks = reader.object().isDataSet(densePath)
+                  ? reader.object().getDataSetInformation(densePath).getDimensions()[0] : 0;
+                final long estimatedPixels = Math.addExact(sparse.getDimensions()[0], Math.multiplyExact(denseBlocks, 65_536));
+                levels.add(new MatrixExportInfoDTO.Level(resolution, estimatedPixels,
+                  sparse.getTypeInformation().getDataClass() == HDF5DataClass.FLOAT));
+            }
+        }
+        final long memory = HictToMcoolConverter.resolveExportMemoryLimitBytes(ignored -> {});
+        return new MatrixExportInfoDTO(levels, Files.size(input), free, defaultConversionParallelism(),
+          memory == Long.MAX_VALUE ? Runtime.getRuntime().maxMemory() : memory, toolchainManager.inspect().hictkAvailable(),
+          directPixelsPerSecond, rebuildPixelsPerSecond, contigLengths.length, java.util.Arrays.stream(contigLengths).sum());
+    }
+
+    private static ConversionOptions.ExportSettings readExportSettings(JsonObject requested) {
+        final var targets = requested.getJsonArray("targetResolutions", new JsonArray());
+        final var resolutions = new ArrayList<Long>(targets.size());
+        for (final var target : targets) {
+            if (!(target instanceof Long || target instanceof Integer)) {
+                throw new IllegalArgumentException("Target resolutions must be whole numbers");
+            }
+            resolutions.add(((Number) target).longValue());
+        }
+        final var balancing = requested.getString("balancing");
+        return new ConversionOptions.ExportSettings(
+          requested.getLong("baseResolution"), resolutions,
+          balancing == null ? null : ConversionOptions.Balancing.parse(balancing),
+          requested.getBoolean("rebalanceDirect", false), requested.getLong("memoryLimitBytes"));
+    }
+
+    private static void validateExportRequest(ConversionDirection direction, ConversionOptions options) {
+        if (direction == ConversionDirection.HICT_TO_MCOOL && options.exportMode() == ConversionOptions.ExportMode.HICTK
+          && options.engine() != ConversionOptions.Engine.LEGACY) {
+            HictToMcoolExportPipeline.resolveRebuildPlan(options);
+        }
     }
 
     private static String firstNonBlank(final String... values) {
@@ -838,11 +954,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         String finalStatus = "failed";
         try {
             staging = JobArtifacts.stage(job.outputPath.getParent(), job.jobId);
-            final var options = new ConversionOptions(requestedOptions.inputPath(), staging.resolve(job.outputPath.getFileName()),
-              requestedOptions.resolutions(), requestedOptions.chunkSize(), requestedOptions.compressionLevel(),
-              requestedOptions.compressionAlgorithm(), requestedOptions.agpPath(), requestedOptions.applyAgpBeforeExport(),
-              requestedOptions.parallelism(), requestedOptions.exportAllResolutions(), requestedOptions.buildResolutionPyramid(),
-              requestedOptions.balanceInputCoolers(), requestedOptions.balanceExportedCoolers(), requestedOptions.exportMode(), requestedOptions.approximateRebin());
+            final var options = requestedOptions.withOutputPath(staging.resolve(job.outputPath.getFileName()));
             job.workingOutputPath = options.outputPath();
             ConversionChildProcess.run(job.direction, options, job.loadOptions, conversionLogger,
               job::trackProcess, job.cancelRequested::get);
@@ -873,6 +985,15 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             catch (IOException cleanup) { log.warn("Could not remove incomplete conversion outputs", cleanup); }
             job.updateOutputSize();
             job.finish(finalStatus);
+            if ("finished".equals(job.status) && !job.exportMethod.isBlank()) {
+                final long pixels = job.exportResolutions.values().stream().mapToLong(ConversionJobDTO.ExportResolution::total).sum();
+                final long elapsed = job.finishedAtMs - job.startedAtMs;
+                if (pixels > 0 && elapsed > 0) {
+                    final double rate = pixels * 1000.0 / elapsed;
+                    if ("direct".equals(job.exportMethod)) directPixelsPerSecond = rate;
+                    if ("hictk".equals(job.exportMethod)) rebuildPixelsPerSecond = rate;
+                }
+            }
             group.onJobFinished();
         }
     }
@@ -909,6 +1030,22 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
     }
 
     private static void updateProgress(final @NotNull ConversionJob job, final @NotNull String message) {
+        if (message.startsWith("HICT_EXPORT_METHOD ")) {
+            job.exportMethod = message.substring("HICT_EXPORT_METHOD ".length()).strip();
+            return;
+        }
+        if (message.startsWith("HICT_EXPORT_VALIDATION ")) {
+            job.exportValidation = message.substring("HICT_EXPORT_VALIDATION ".length()).strip();
+            return;
+        }
+        final var export = EXPORT_RESOLUTION.matcher(message);
+        if (export.find()) {
+            final long resolution = Long.parseLong(export.group(1));
+            job.exportResolutions.put(resolution, new ConversionJobDTO.ExportResolution(resolution, export.group(2),
+              Long.parseLong(export.group(3)), Long.parseLong(export.group(4))));
+            job.temporaryBytes = Long.parseLong(export.group(5));
+            return;
+        }
         Matcher stageMatcher = STAGE_PROGRESS_PATTERN.matcher(message);
         if (stageMatcher.find()) {
             job.enterStage(stageMatcher.group(1));
@@ -918,7 +1055,16 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             job.overallProgress = clampUnit(stageMatcher.group(3));
             job.stageDetail = stageMatcher.group(6).trim();
             var resolution = STAGE_RESOLUTION.matcher(job.stageDetail);
-            if (resolution.find()) job.currentResolution = Long.parseLong(resolution.group(1));
+            if (resolution.find()) {
+                job.currentResolution = Long.parseLong(resolution.group(1));
+                if (job.exportMethod.equals("hictk") || (job.exportMethod.equals("direct") && job.currentStage.equals("balance"))) {
+                    final boolean done = job.stageDetail.startsWith("Generated ") || job.stageDetail.startsWith("Processed ") ||
+                      job.stageDetail.startsWith("Balanced ");
+                    final String phase = job.currentStage.equals("balance") ? "balance" : "build";
+                    job.exportResolutions.put(job.currentResolution,
+                      new ConversionJobDTO.ExportResolution(job.currentResolution, phase, done ? 1 : 0, 1));
+                }
+            }
             return;
         }
         Matcher toolchainMatcher = TOOLCHAIN_PATTERN.matcher(message);
@@ -1108,6 +1254,10 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         private volatile double overallProgress = 0.0d;
         private volatile double resolutionProgress = 0.0d;
         private volatile long currentResolution = 0L;
+        private volatile String exportMethod = "";
+        private volatile String exportValidation = "";
+        private volatile Long temporaryBytes;
+        private final Map<Long, ConversionJobDTO.ExportResolution> exportResolutions = new java.util.TreeMap<>();
         private volatile Integer stageIndex;
         private volatile Integer stageCount;
         private volatile long reportedEtaMillis = -1L;
@@ -1275,7 +1425,11 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                     snapshotLogs(),
                     error == null ? "" : error,
                     stageIndex,
-                    stageCount
+                    stageCount,
+                    exportMethod,
+                    exportValidation,
+                    List.copyOf(exportResolutions.values()),
+                    temporaryBytes
             );
         }
     }

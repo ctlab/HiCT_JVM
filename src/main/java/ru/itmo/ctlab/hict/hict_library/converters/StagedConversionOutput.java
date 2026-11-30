@@ -18,10 +18,7 @@ public final class StagedConversionOutput implements AutoCloseable {
     Files.createDirectories(destination.getParent());
     temporary=Files.createTempFile(destination.getParent(),".hict-matrix-export-",
       destination.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".cool")?".cool":".mcool");
-    options=new ConversionOptions(requested.inputPath(),temporary,requested.resolutions(),requested.chunkSize(),
-      requested.compressionLevel(),requested.compressionAlgorithm(),requested.agpPath(),requested.applyAgpBeforeExport(),
-      requested.parallelism(),requested.exportAllResolutions(),requested.buildResolutionPyramid(),requested.balanceInputCoolers(),
-      requested.balanceExportedCoolers(),requested.exportMode(),requested.approximateRebin());
+    options=requested.withOutputPath(temporary);
   }
   public ConversionOptions options(){return options;}
   public void publish() throws IOException {

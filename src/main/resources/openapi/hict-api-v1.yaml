@@ -2080,6 +2080,29 @@ paths:
               schema: { type: string, format: binary }
         '404':
           description: Result unavailable
+  /convert/export-info:
+    post:
+      tags: [Conversion]
+      summary: Read stored resolutions and plan a Cooler export destination
+      operationId: matrixExportInfo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename]
+              properties:
+                filename: { type: string, description: A source .hict.hdf5 filename relative to DATA_DIR. }
+                outputFilename: { type: string, description: A destination .cool or .mcool filename relative to DATA_DIR. }
+      responses:
+        '200':
+          description: Available resolutions, resource defaults and destination free space
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatrixExportInfo' }
+        '400':
+          description: Invalid source or destination
   /convert/jobs:
     post:
       tags: [Conversion]
@@ -2096,6 +2119,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ConversionSubmitResponse' }
+        '400':
+          description: Invalid conversion options, including a target incompatible with the base resolution
     get:
       tags: [Conversion]
       summary: List conversion jobs
@@ -3711,6 +3736,28 @@ components:
             name: { type: string }
             regionCount: { type: integer, minimum: 1 }
             bytes: { type: integer, format: int64 }
+    MatrixExportInfo:
+      type: object
+      required: [resolutions, sourceBytes, freeBytes, threads, memoryLimitBytes, hictkAvailable, directPixelsPerSecond, rebuildPixelsPerSecond]
+      properties:
+        resolutions:
+          type: array
+          items:
+            type: object
+            required: [resolution, estimatedPixels, floatingPoint]
+            properties:
+              resolution: { type: integer, format: int64, minimum: 1 }
+              estimatedPixels: { type: integer, format: int64, minimum: 0 }
+              floatingPoint: { type: boolean }
+        sourceBytes: { type: integer, format: int64, minimum: 0 }
+        freeBytes: { type: integer, format: int64, minimum: 0 }
+        threads: { type: integer, minimum: 1 }
+        memoryLimitBytes: { type: integer, format: int64, minimum: 0 }
+        hictkAvailable: { type: boolean }
+        directPixelsPerSecond: { type: number, minimum: 0, description: Zero until a direct export completes. }
+        rebuildPixelsPerSecond: { type: number, minimum: 0, description: Zero until a rebuild completes. }
+        originalContigCount: { type: integer, minimum: 0 }
+        originalLengthBp: { type: integer, format: int64, minimum: 0 }
     ConversionJob:
       type: object
       properties:
@@ -3740,6 +3787,19 @@ components:
         toolchainCitations: { type: array, items: { type: string } }
         logs: { type: array, items: { type: string }, description: Recent conversion log lines with server timestamps. }
         error: { type: string }
+        exportMethod: { type: string, enum: [direct, hictk] }
+        exportValidation: { type: string, enum: [passed, failed, unavailable] }
+        exportResolutions:
+          type: array
+          items:
+            type: object
+            required: [resolution, phase, done, total]
+            properties:
+              resolution: { type: integer, format: int64 }
+              phase: { type: string, enum: [partition, write, build, balance, done] }
+              done: { type: integer, format: int64, minimum: 0 }
+              total: { type: integer, format: int64, minimum: 0 }
+        temporaryBytes: { type: integer, format: int64, minimum: 0 }
       required: [jobId, status, sourceFilename, outputFilename, elapsedMillis, etaMillis, resolutionElapsedMillis, resolutionEtaMillis]
     StartConversionJobRequest:
       type: object
@@ -3784,15 +3844,25 @@ components:
             contacts remain unchanged. Output metadata labels the estimate and
             bins/hict_sequence_fraction records sequence coverage (including gaps).
             Balancing is disabled by default for this mode; explicitly requesting
-            balanceExportedCoolers=true is rejected. exportMode is overridden by
-            the internal approximate writer.
+            balanceExportedCoolers=true is rejected. Use direct export for
+            fractional values.
         exportMode:
           type: string
-          enum: [auto, internal, hictk]
-          default: auto
+          enum: [direct, hictk, auto, internal]
+          default: direct
+          description: Auto and internal remain accepted as aliases of direct.
+        baseResolution: { type: integer, format: int64, minimum: 1 }
+        targetResolutions:
+          type: array
+          description: Requested hictk resolutions in bp. Omit or supply an empty list for hictk defaults.
+          items: { type: integer, format: int64, minimum: 1 }
+        balancing: { type: string, enum: [ice, scale, vc, none] }
+        rebalanceDirect: { type: boolean, default: false }
+        memoryLimitBytes: { type: integer, format: int64, minimum: 268435456 }
         exportAllResolutions:
           type: boolean
           default: false
+          description: Legacy option. Direct .mcool export includes all stored resolutions by default.
         buildResolutionPyramid:
           type: boolean
           default: true
@@ -3833,8 +3903,13 @@ components:
           description: Optional per-input assembly layout override keyed by source filename.
         exportMode:
           type: string
-          enum: [auto, internal, hictk]
-          default: auto
+          enum: [direct, hictk, auto, internal]
+          default: direct
+        baseResolution: { type: integer, format: int64, minimum: 1 }
+        targetResolutions: { type: array, items: { type: integer, format: int64, minimum: 1 } }
+        balancing: { type: string, enum: [ice, scale, vc, none] }
+        rebalanceDirect: { type: boolean, default: false }
+        memoryLimitBytes: { type: integer, format: int64, minimum: 268435456 }
         exportAllResolutions:
           type: boolean
           default: false

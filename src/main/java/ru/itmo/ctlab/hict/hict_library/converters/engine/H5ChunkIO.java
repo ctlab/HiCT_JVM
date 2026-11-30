@@ -131,6 +131,14 @@ public final class H5ChunkIO {
       return codec;
     }
 
+    public void extendVector(long length) {
+      assertOwner();
+      if (rank != 1 || length < 0) {
+        throw new IllegalArgumentException("Expected a one-dimensional dataset and a nonnegative extent");
+      }
+      H5.H5Dset_extent(id, new long[]{length});
+    }
+
     public Optional<NumericFormat> numericFormat() {
       assertOwner();
       final long type = H5.H5Dget_type(id);

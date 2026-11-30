@@ -283,6 +283,7 @@
 
 ### Exports and portable applications
 
+- Direct .mcool export now writes all resolutions by default.
 - Verify reload pixel fidelity, zoom boundaries and all exported caption positions in release checks.
 - Expand release validation for session recovery, offline use, native exports and analysis settings.
 - Export viewport or fitted whole-map PNG, SVG and PDF with consistent crop geometry, rulers and visible letter-scale alignment detail. Preserve source images during PDF conversion and avoid duplicated SVG scenes.

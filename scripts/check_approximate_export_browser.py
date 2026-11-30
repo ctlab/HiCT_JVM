@@ -64,7 +64,7 @@ def main():
             oracle = output/'oracle.json'
             oracle.write_text(json.dumps({'contacts':original,'agp':snapshot['agp']}))
             check.menu('File','Export matrix…')
-            dialog = page.get_by_role('dialog').filter(has=page.get_by_text('Export matrix to Cooler',exact=True))
+            dialog = page.get_by_role('dialog').filter(has=page.get_by_text('Export contact map…',exact=True))
             dialog.wait_for()
             check.advanced()
             checkbox = dialog.locator('#export-approximate-rebin')
@@ -74,15 +74,11 @@ def main():
             assert not json.loads(app.http('/convert/jobs/list', {}))
             checkbox.check()
             dialog.locator('.alert-danger').wait_for(state='hidden')
-            assert dialog.locator('select').first.input_value() == 'internal'
-            assert dialog.locator('select').first.is_disabled()
-            assert not dialog.locator('#export-balance-coolers').is_checked()
-            assert dialog.locator('#export-balance-coolers').is_disabled()
+            assert dialog.locator('input[name="matrix-export-method"][value="direct"]').is_checked()
+            assert dialog.locator('input[name="matrix-export-method"][value="hictk"]').is_disabled()
             checkbox.uncheck()
-            assert dialog.locator('select').first.input_value() == 'auto'
-            assert dialog.locator('#export-balance-coolers').is_checked()
+            assert dialog.locator('input[name="matrix-export-method"][value="direct"]').is_checked()
             checkbox.check()
-            dialog.locator('#export-all-resolutions').check()
             name = 'approximate-'+output.name+'.mcool'
             assert not (data/name).exists()
             dialog.locator('input[placeholder="matrix.mcool"]').fill(name)
@@ -194,10 +190,9 @@ def main():
             page.screenshot(path=str(output/'reopened-estimated-session.png'))
             # Ordinary export preserves these stored estimates without applying another model.
             check.menu('File','Export matrix…')
-            dialog = page.get_by_role('dialog').filter(has=page.get_by_text('Export matrix to Cooler',exact=True))
+            dialog = page.get_by_role('dialog').filter(has=page.get_by_text('Export contact map…',exact=True))
             assert not dialog.locator('#export-approximate-rebin').is_checked()
-            dialog.locator('#export-balance-coolers').uncheck()
-            dialog.locator('#export-all-resolutions').check()
+            assert dialog.locator('input[name="matrix-export-method"][value="direct"]').is_checked()
             ordinary_name = 'stored-'+output.name+'.mcool'
             dialog.locator('input[placeholder="matrix.mcool"]').fill(ordinary_name)
             with page.expect_response('**/convert/jobs') as submitted:

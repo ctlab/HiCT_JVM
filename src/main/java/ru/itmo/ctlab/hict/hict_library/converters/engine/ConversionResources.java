@@ -2,6 +2,7 @@ package ru.itmo.ctlab.hict.hict_library.converters.engine;
 
 import java.util.function.Consumer;
 
+import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
 import ru.itmo.ctlab.hict.hict_library.converters.HictToMcoolConverter;
 import ru.itmo.ctlab.hict.hict_library.converters.McoolToHictConverter;
 import ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads;
@@ -34,6 +35,11 @@ public record ConversionResources(int threads, long budgetBytes, long heapBudget
 
   public static ConversionResources forExport(int parallelism, Consumer<String> log) {
     return resolve(parallelism, HictToMcoolConverter.resolveExportMemoryLimitBytes(log), log);
+  }
+
+  public static ConversionResources forExport(ConversionOptions options, Consumer<String> log) {
+    final var limit = options.exportSettings().memoryLimitBytes();
+    return limit == null ? forExport(options.parallelism(), log) : resolve(options.parallelism(), limit, log);
   }
 
   private static ConversionResources resolve(int parallelism, long requestedBytes, Consumer<String> log) {

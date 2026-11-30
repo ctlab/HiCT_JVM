@@ -13,6 +13,7 @@ import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionProgress;
 import ru.itmo.ctlab.hict.hict_library.converters.HictToMcoolConverter;
+import ru.itmo.ctlab.hict.hict_library.converters.engine.ConversionResources;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDirection;
 import ru.itmo.ctlab.hict.hict_library.domain.ContigDirection;
@@ -101,12 +102,27 @@ public final class HictToMcoolExportPipeline {
     checkCancelled(cancellationRequested);
     try(var staged=new ru.itmo.ctlab.hict.hict_library.converters.StagedConversionOutput(options)) {
       convertUnstaged(staged.options(),logger,processSink,cancellationRequested);
+      if (options.engine() != ConversionOptions.Engine.LEGACY) {
+        final var output = staged.options().outputPath();
+        final var levels = outputResolutions(output);
+        try (var reader = HDF5Factory.openForReading(output.toFile())) {
+          for (final long level : levels) {
+            final var root = isSingleCoolerOutput(output) ? "" : "/resolutions/" + level;
+            final long size = reader.object().getDataSetInformation(root + "/pixels/count").getDimensions()[0];
+            logger.accept("HICT_EXPORT_RESOLUTION resolution=" + level + " phase=done done=" + size + " total=" + size + " temporaryBytes=0");
+          }
+        }
+      }
       checkCancelled(cancellationRequested);staged.publish();
     }
   }
 
   private void convertUnstaged(ConversionOptions options, Consumer<String> logger, Consumer<Process> processSink,
       BooleanSupplier cancellationRequested) throws Exception {
+    if (options.engine() != ConversionOptions.Engine.LEGACY) {
+      convertOnEngine(options, logger, processSink, cancellationRequested);
+      return;
+    }
     if (options.approximateRebin()) {
       logger.accept("Using the internal approximate float64 exporter; native source contacts remain unchanged.");
       new ru.itmo.ctlab.hict.hict_library.converters.ApproximateCoolerExporter().export(options, logger, cancellationRequested);
@@ -159,6 +175,134 @@ public final class HictToMcoolExportPipeline {
     convertViaHictk(options, toolchain, logger, processSink, cancellationRequested);
   }
 
+  private void convertOnEngine(ConversionOptions options, Consumer<String> logger, Consumer<Process> processSink,
+                               BooleanSupplier cancelled) throws Exception {
+    if (options.exportMode() == ConversionOptions.ExportMode.HICTK) {
+      final var plan = resolveRebuildPlan(options);
+      final var toolchain = toolchainManager.requireHictkToolchain();
+      final var work = createExportTempDirectory();
+      try {
+        rebuild(options, plan, toolchain, work, logger, processSink, cancelled);
+        HictkConversionPipeline.validateCoolerForExport(options.outputPath(), toolchain, logger, processSink, cancelled);
+        logger.accept("HICT_EXPORT_VALIDATION passed");
+      } finally {
+        deleteRecursively(work);
+      }
+      return;
+    }
+    logger.accept("HICT_EXPORT_METHOD direct");
+    new HictToMcoolConverter().convert(options, logger, cancelled);
+    if (options.exportSettings().rebalanceDirect()) {
+      final var toolchain = toolchainManager.requireHictkToolchain();
+      final var work = createExportTempDirectory();
+      try {
+        HictkConversionPipeline.balanceExportedCooler(options.outputPath(), outputResolutions(options.outputPath()),
+          ConversionOptions.Balancing.ICE, toolchain, work, logger, processSink, cancelled,
+          ConversionResources.forExport(options, logger));
+      } finally {
+        deleteRecursively(work);
+      }
+    }
+    final ExternalToolchainManager.ResolvedToolchain toolchain;
+    try {
+      toolchain = toolchainManager.requireHictkToolchain();
+    } catch (IllegalStateException unavailable) {
+      logger.accept("HICT_EXPORT_VALIDATION unavailable");
+      return;
+    }
+    try {
+      HictkConversionPipeline.validateCoolerForExport(options.outputPath(), toolchain, logger, processSink, cancelled);
+      logger.accept("HICT_EXPORT_VALIDATION passed");
+    } catch (IllegalStateException failure) {
+      checkCancelled(cancelled);
+      logger.accept("HICT_EXPORT_VALIDATION failed");
+    }
+  }
+
+  static RebuildPlan resolveRebuildPlan(ConversionOptions options) {
+    final var available = HictToMcoolConverter.readAvailableResolutions(options.inputPath());
+    final var settings = options.exportSettings();
+    final long base = settings.baseResolution() == null ? available[1] : settings.baseResolution();
+    if (Arrays.binarySearch(available, base) < 1) {
+      throw new IllegalArgumentException("Base resolution " + base + " is not stored in the map");
+    }
+    if (options.approximateRebin() || HictToMcoolConverter.hasFloatingPointValues(options.inputPath(),
+      Arrays.stream(available).skip(1).boxed().toList())) {
+      throw new IllegalArgumentException("hictk rebuild needs integer counts; use All resolutions from this map");
+    }
+    final var supplied = settings.targetResolutions().isEmpty() ? options.resolutions() : settings.targetResolutions();
+    List<Long> targets = supplied.stream().distinct().sorted().toList();
+    for (final long target : targets) {
+      if (target < base || target % base != 0) {
+        throw new InvalidRebuildResolution(target, base);
+      }
+    }
+    if (isSingleCoolerOutput(options.outputPath())) {
+      if (targets.size() > 1) {
+        throw new IllegalArgumentException("A .cool file requires one target resolution");
+      }
+      if (targets.isEmpty()) {
+        targets = List.of(base);
+      }
+    }
+    final var method = settings.balancing() != null ? settings.balancing()
+      : options.balanceExportedCoolers() ? ConversionOptions.Balancing.ICE : ConversionOptions.Balancing.NONE;
+    return new RebuildPlan(base, targets, method);
+  }
+
+  private static void rebuild(ConversionOptions options, RebuildPlan plan,
+                              ExternalToolchainManager.ResolvedToolchain toolchain, Path work,
+                              Consumer<String> logger, Consumer<Process> processSink, BooleanSupplier cancelled) throws Exception {
+    logger.accept("HICT_EXPORT_METHOD hictk");
+    logger.accept("HICT_TOOLCHAIN source=" + toolchain.source() + " platform=" + toolchain.platform());
+    final var baseCooler = work.resolve("base.cool");
+    final var baseOptions = new ConversionOptions(options.inputPath(), baseCooler, List.of(plan.base()),
+      options.chunkSize(), options.compressionLevel(), options.compressionAlgorithm(), options.agpPath(),
+      options.applyAgpBeforeExport(), options.parallelism(), false, false, false, false,
+      ConversionOptions.ExportMode.DIRECT, false, options.engine(),
+      new ConversionOptions.ExportSettings(null, List.of(), null, false, options.exportSettings().memoryLimitBytes()));
+    new HictToMcoolConverter().convert(baseOptions, logger, cancelled);
+    final var output = options.outputPath();
+    if (isSingleCoolerOutput(output) && plan.targets().getFirst() == plan.base()) {
+      Files.copy(baseCooler, output, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    } else {
+      HictkConversionPipeline.zoomifyForExport(baseCooler, plan.base(), output, plan.targets(), options,
+        toolchain, work, logger, processSink, cancelled);
+      try (var source = HDF5Factory.openForReading(baseCooler.toFile()); var result = HDF5Factory.open(output.toFile())) {
+        if (!isSingleCoolerOutput(output) && !plan.targets().isEmpty() && !plan.targets().contains(plan.base())) {
+          result.object().delete("/resolutions/" + plan.base());
+        }
+        if (source.object().isGroup(HictToMcoolConverter.HICT_METADATA_GROUP)) {
+          source.object().copy(HictToMcoolConverter.HICT_METADATA_GROUP, result, HictToMcoolConverter.HICT_METADATA_GROUP);
+        }
+      }
+    }
+    final var generated = outputResolutions(output);
+    if (!plan.targets().isEmpty() && !generated.equals(plan.targets())) {
+      throw new IllegalStateException("hictk generated resolutions " + generated + ", expected " + plan.targets());
+    }
+    HictkConversionPipeline.balanceExportedCooler(output, generated, plan.balancing(), toolchain, work,
+      logger, processSink, cancelled, ConversionResources.forExport(options, logger));
+  }
+
+  private static List<Long> outputResolutions(Path output) {
+    try (var reader = HDF5Factory.openForReading(output.toFile())) {
+      if (isSingleCoolerOutput(output)) {
+        return List.of(reader.int64().getAttr("/", "bin-size"));
+      }
+      return reader.object().getAllGroupMembers("/resolutions").stream().map(Long::parseLong).sorted().toList();
+    }
+  }
+
+  record RebuildPlan(long base, List<Long> targets, ConversionOptions.Balancing balancing) {
+  }
+
+  public static final class InvalidRebuildResolution extends IllegalArgumentException {
+    private InvalidRebuildResolution(long target, long base) {
+      super(target + " is not a multiple of the base resolution " + base);
+    }
+  }
+
   private @NotNull ConversionOptions.ExportMode resolveEffectiveMode(final @NotNull ConversionOptions options) {
     if (options.exportMode() == ConversionOptions.ExportMode.AUTO) {
       try {
@@ -174,7 +318,7 @@ public final class HictToMcoolExportPipeline {
     if (options.exportMode() == ConversionOptions.ExportMode.HICTK) {
       return ConversionOptions.ExportMode.HICTK;
     }
-    if (options.exportMode() == ConversionOptions.ExportMode.INTERNAL) {
+    if (options.exportMode() == ConversionOptions.ExportMode.INTERNAL || options.exportMode() == ConversionOptions.ExportMode.DIRECT) {
       return ConversionOptions.ExportMode.INTERNAL;
     }
     return options.exportMode();

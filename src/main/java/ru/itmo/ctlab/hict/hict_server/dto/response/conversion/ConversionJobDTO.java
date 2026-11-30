@@ -31,6 +31,12 @@ public record ConversionJobDTO(
   @NotNull List<@NotNull String> logs,
   @NotNull String error,
   @JsonInclude(JsonInclude.Include.NON_NULL) Integer stageIndex,
-  @JsonInclude(JsonInclude.Include.NON_NULL) Integer stageCount
+  @JsonInclude(JsonInclude.Include.NON_NULL) Integer stageCount,
+  @JsonInclude(JsonInclude.Include.NON_EMPTY) String exportMethod,
+  @JsonInclude(JsonInclude.Include.NON_EMPTY) String exportValidation,
+  @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ExportResolution> exportResolutions,
+  @JsonInclude(JsonInclude.Include.NON_NULL) Long temporaryBytes
 ) {
+  public record ExportResolution(long resolution, String phase, long done, long total) {
+  }
 }

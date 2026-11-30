@@ -453,7 +453,7 @@ public final class HictkConversionPipeline {
                                                   Path work, List<StageDefinition> stages, Consumer<String> logger,
                                                   Consumer<Process> processSink, BooleanSupplier cancelled)
     throws Exception {
-    final int workers = Math.min(Math.min(options.parallelism(), 4), resolutions.size());
+    final int workers = Math.min(Math.min(normalizeParallelism(options.parallelism()), 4), resolutions.size());
     final var parts = new ArrayList<Future<Path>>(resolutions.size());
     final Consumer<String> processLog = line -> {
       synchronized (logger) {
@@ -502,6 +502,56 @@ public final class HictkConversionPipeline {
         H5.H5Fclose(output);
       }
     }
+  }
+
+  static void zoomifyForExport(Path baseCooler, long base, Path output, List<Long> requested,
+                               ConversionOptions options, ExternalToolchainManager.ResolvedToolchain toolchain,
+                               Path work, Consumer<String> logger, Consumer<Process> processSink,
+                               BooleanSupplier cancelled) throws Exception {
+    final var stages = List.of(new StageDefinition("zoomify", "Build requested Cooler resolutions", 1.0d));
+    final boolean single = isSingleResolutionCooler(output);
+    final var coarser = requested.stream().filter(resolution -> resolution > base).toList();
+    emitStage(logger, stages, "zoomify", 0.0d, "Building requested resolutions");
+    if (!single && coarser.size() > 1 && normalizeParallelism(options.parallelism()) > 1) {
+      try {
+        zoomifyExplicitResolutions(baseCooler.toString(), base, output, coarser, options, toolchain, work,
+          stages, logger, processSink, cancelled);
+        emitStage(logger, stages, "zoomify", 1.0d, "Built requested resolutions");
+        return;
+      } catch (RuntimeException | IOException failure) {
+        checkCancelled(cancelled);
+        logger.accept("WARNING: Independent Cooler coarsening failed. Retrying with one hictk zoomify command. "
+          + failure.getMessage());
+        Files.deleteIfExists(output);
+      }
+    }
+    final var command = new ArrayList<>(List.of(Objects.requireNonNull(toolchain.hictkCommand()).toString(),
+      "zoomify", baseCooler.toString(), output.toString(), "--force",
+      "--threads", Integer.toString(normalizeParallelism(options.parallelism())),
+      "--compression-lvl", Integer.toString(normalizeHictkCompressionLevel(options.compressionLevel()))));
+    command.add(single ? "--no-copy-base-resolution" : "--copy-base-resolution");
+    if (requested.isEmpty()) {
+      command.add("--nice-steps");
+    } else {
+      command.add("--resolutions");
+      if (!single) {
+        command.add(Long.toString(base));
+      }
+      coarser.stream().map(String::valueOf).forEach(command::add);
+    }
+    final var progress = new ZoomifyProgressState(requested.size());
+    runStreamingCommand(command, work, logger, line -> {
+      logger.accept(line);
+      progress.onLogLine(line).ifPresent(detail -> emitStage(logger, stages, "zoomify", progress.progress(), detail));
+    }, processSink, cancelled);
+    emitStage(logger, stages, "zoomify", 1.0d, "Built requested resolutions");
+  }
+
+  static void validateCoolerForExport(Path output, ExternalToolchainManager.ResolvedToolchain toolchain,
+                                      Consumer<String> logger, Consumer<Process> processSink,
+                                      BooleanSupplier cancelled) throws Exception {
+    runStreamingCommand(List.of(Objects.requireNonNull(toolchain.hictkCommand()).toString(), "validate", output.toString()),
+      output.toAbsolutePath().getParent(), logger, logger, processSink, cancelled);
   }
 
   public void convertCoolerToHictWithPyramid(final @NotNull ConversionOptions options,
@@ -712,6 +762,16 @@ public final class HictkConversionPipeline {
                                                 List<StageDefinition> stages, Consumer<String> logConsumer,
                                                 Consumer<Process> processSink, BooleanSupplier cancelled,
                                                 ConversionResources resources) throws Exception {
+    balanceCoolersInParallel(coolerPath, resolutions, toolchain, work, stages, logConsumer, processSink, cancelled,
+      resources, ConversionOptions.Balancing.ICE, false);
+  }
+
+  private static void balanceCoolersInParallel(Path coolerPath, List<Long> resolutions,
+                                                ExternalToolchainManager.ResolvedToolchain toolchain, Path work,
+                                                List<StageDefinition> stages, Consumer<String> logConsumer,
+                                                Consumer<Process> processSink, BooleanSupplier cancelled,
+                                                ConversionResources resources, ConversionOptions.Balancing balancing,
+                                                boolean export) throws Exception {
     final Consumer<String> logger = line -> {
       synchronized (logConsumer) {
         logConsumer.accept(line);
@@ -751,21 +811,15 @@ public final class HictkConversionPipeline {
           final long pixelsPerChunk = Math.max(1, Math.min(10_000_000L, (available / workers) / BALANCE_BYTES_PER_PIXEL));
           final long admitted = BALANCE_PROCESS_RESERVE + (inMemory ? requested : pixelsPerChunk * BALANCE_BYTES_PER_PIXEL);
           try (var lease = memory.acquire(Math.max(1, admitted), runners::stopped)) {
-            final var command = new ArrayList<String>(List.of(
-              Objects.requireNonNull(toolchain.hictkCommand()).toString(), "balance", "ice", "--force",
-              "--threads", Integer.toString(threadsPerProcess), "--tmpdir", job.file().getParent().toString(),
-              "--ignore-diags", "2"));
-            if (inMemory) {
-              command.add("--in-memory");
-            } else {
-              command.add("--chunk-size");
-              command.add(Long.toString(pixelsPerChunk));
-            }
-            command.add(job.file() + "::" + job.group());
+            final var command = balanceCommand(toolchain, balancing, job.file() + "::" + job.group(),
+              job.file().getParent(), threadsPerProcess, inMemory, pixelsPerChunk, export);
             try {
               runners.run(command, job.file().getParent(), logger, threadsPerProcess);
               return true;
             } catch (IllegalStateException failure) {
+              if (export) {
+                throw failure;
+              }
               logger.accept("WARNING: hictk balance failed for resolution " + job.resolution()
                 + "; keeping unbalanced pixels. " + failure.getMessage());
               return false;
@@ -782,6 +836,9 @@ public final class HictkConversionPipeline {
               output.object().delete(bins);
               balanced.object().copy(bins, output, bins);
             }
+            if (export) {
+              output.string().setAttr(job.group(), ru.itmo.ctlab.hict.hict_library.chunkedfile.SourceMetadata.WEIGHTS, "PRESENT");
+            }
           }
           deleteRecursively(job.file().getParent());
           emitStage(logger, stages, "balance", (index + 1.0d) / jobs.size(),
@@ -789,6 +846,61 @@ public final class HictkConversionPipeline {
         }
       }
     }
+  }
+
+  private static List<String> balanceCommand(ExternalToolchainManager.ResolvedToolchain toolchain,
+                                              ConversionOptions.Balancing method, String uri, Path work,
+                                              int threads, boolean inMemory, long pixelsPerChunk,
+                                              boolean createWeightLink) {
+    final var command = new ArrayList<>(List.of(
+      Objects.requireNonNull(toolchain.hictkCommand()).toString(), "balance", method.name().toLowerCase(Locale.ROOT),
+      "--force"));
+    if (method == ConversionOptions.Balancing.ICE) {
+      command.addAll(List.of("--ignore-diags", "2"));
+    }
+    if (method != ConversionOptions.Balancing.VC) {
+      command.addAll(List.of("--threads", Integer.toString(threads), "--tmpdir", work.toString()));
+      if (inMemory) {
+        command.add("--in-memory");
+      } else {
+        command.addAll(List.of("--chunk-size", Long.toString(pixelsPerChunk)));
+      }
+    }
+    if (createWeightLink) {
+      command.add("--create-weight-link");
+    }
+    command.add(uri);
+    return command;
+  }
+
+  static void balanceExportedCooler(Path cooler, List<Long> resolutions, ConversionOptions.Balancing method,
+                                     ExternalToolchainManager.ResolvedToolchain toolchain,
+                                     Path work, Consumer<String> logger, Consumer<Process> processSink,
+                                     BooleanSupplier cancelled, ConversionResources resources) throws Exception {
+    if (method == ConversionOptions.Balancing.NONE || resolutions.isEmpty()) {
+      return;
+    }
+    final var stages = List.of(new StageDefinition("balance", "Balance output Cooler resolutions", 1.0d));
+    if (!isSingleResolutionCooler(cooler)) {
+      balanceCoolersInParallel(cooler, resolutions, toolchain, work, stages, logger, processSink, cancelled,
+        resources, method, true);
+      return;
+    }
+    final long pixels;
+    try (var input = HDF5Factory.openForReading(cooler.toFile())) {
+      pixels = input.object().getDataSetInformation("/pixels/count").getDimensions()[0];
+    }
+    final int threads = Math.min(24, resources.threads());
+    final long contentBudget = Math.max(1, resources.budgetBytes() - BALANCE_PROCESS_RESERVE);
+    final long batch = Math.max(1, Math.min(10_000_000L, contentBudget / BALANCE_BYTES_PER_PIXEL));
+    emitStage(logger, stages, "balance", 0.0d, "Balancing resolution " + resolutions.getFirst());
+    runStreamingCommand(balanceCommand(toolchain, method, cooler.toString(), work, threads,
+        pixels <= contentBudget / BALANCE_BYTES_PER_PIXEL, batch, true),
+      work, logger, logger, processSink, cancelled, threads);
+    try (var output = HDF5Factory.open(cooler.toFile())) {
+      output.string().setAttr("/", ru.itmo.ctlab.hict.hict_library.chunkedfile.SourceMetadata.WEIGHTS, "PRESENT");
+    }
+    emitStage(logger, stages, "balance", 1.0d, "Balanced resolution " + resolutions.getFirst());
   }
 
   private static final class ParallelHictk implements AutoCloseable {
