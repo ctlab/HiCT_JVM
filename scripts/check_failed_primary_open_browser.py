@@ -48,9 +48,12 @@ def main():
             else:
                 raise AssertionError('Initial workspace autosave did not complete')
 
+            # Leave the initial viewer before the external edit. Its background
+            # alignment requests carry the pre-edit assembly revision.
+            page.goto('about:blank')
             edited = context.request.post(args.api + '/reverse_selection_range', data={'startBP': 0, 'endBP': 17})
             assert edited.ok, edited.text()
-            page.reload()
+            page.goto(args.url)
             page.get_by_role('link', name='File', exact=True).click()
             page.get_by_role('link', name='Join running session', exact=True).click()
             page.get_by_role("dialog", name="Join running session", exact=True).get_by_role(

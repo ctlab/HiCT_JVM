@@ -7,7 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from sequence_browser_harness import BrowserCheck, configure_test_api
 
 
@@ -628,20 +628,24 @@ def main():
             for field in fields:
                 dialog.locator("#" + field).check()
             dialog.get_by_role("button", name="Done", exact=True).click()
-            viewport = page.evaluate(
-                "() => window.__hictBenchmark.manager().getMap().getViewport().getBoundingClientRect().toJSON()"
-            )
+            page.evaluate("window.__hictBenchmark.manager().getLayersManager().fitViewToActiveExtent()")
+            check.settle()
+            overlay = page.locator(".ol-mouse-position")
 
             def hover():
-                page.mouse.move(
-                    viewport["x"] + viewport["width"] * 0.45,
-                    viewport["y"] + viewport["height"] * 0.45,
-                )
-                page.wait_for_timeout(150)
+                target = page.evaluate("""() => {
+                    const manager = window.__hictBenchmark.manager();
+                    const map = manager.getMap();
+                    const [left, bottom, right, top] = manager.getLayersManager().getActiveMapExtent();
+                    const [x, y] = map.getPixelFromCoordinate([(left + right) / 2, (bottom + top) / 2]);
+                    const viewport = map.getViewport().getBoundingClientRect();
+                    return {x: viewport.x + x, y: viewport.y + y};
+                }""")
+                page.mouse.move(target["x"], target["y"])
 
             hover()
-            overlay = page.locator(".ol-mouse-position")
             overlay.get_by_role("button", name="More…", exact=True).click()
+            expect(overlay.get_by_role("button", name="Less", exact=True)).to_be_visible()
 
             def read_fields():
                 return overlay.evaluate("""overlay => Array.from(overlay.firstElementChild.childNodes)
@@ -680,6 +684,9 @@ def main():
                 *baseline[2:],
             ]
             rect = overlay.locator("div").first.bounding_box()
+            viewport = page.evaluate(
+                "() => window.__hictBenchmark.manager().getMap().getViewport().getBoundingClientRect().toJSON()"
+            )
             assert abs(rect["x"] - viewport["x"] - 12) < 2
             assert (
                 abs(

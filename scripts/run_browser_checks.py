@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare disposable fixtures and run browser regressions against one built JAR and WebUI."""
 import argparse
+from collections import deque
 import functools
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -129,14 +130,20 @@ def main():
 
 
 def run_check(command, out):
-    with (out / "run.log").open("w") as log:
+    log_path = out / "run.log"
+    with log_path.open("w") as log:
         try:
             result = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=900)
         except subprocess.TimeoutExpired:
-            print(f"TIMEOUT {out.name}", flush=True)
-            return False
-    print(f"{'PASS' if result.returncode == 0 else 'FAIL'} {out.name}", flush=True)
-    return result.returncode == 0
+            status = "TIMEOUT"
+        else:
+            status = "PASS" if result.returncode == 0 else "FAIL"
+    print(f"{status} {out.name}", flush=True)
+    if status != "PASS":
+        with log_path.open(encoding="utf-8", errors="replace") as log:
+            for line in deque(log, maxlen=32):
+                print("    " + line.rstrip(), flush=True)
+    return status == "PASS"
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show the map Info overlay over visible layers in the layer stack.
+
 - Fit the colour range of an additional contact map at sequence zoom.
 
 - Explain failed assembly requests when the server connection closes and keep their diagnostics available.
