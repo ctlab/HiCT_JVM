@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify mixed resolution projection through real viewport rendering."""
 
-from sequence_browser_harness import configure_test_api
+from sequence_browser_harness import configure_test_api, standalone_update_status_console_error
 import argparse
 import io
 import json
@@ -49,7 +49,8 @@ with sync_playwright() as pw:
         page.on("requestfinished", response_completed)
         page.on("requestfailed", response_completed)
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+        page.on("console", lambda msg: errors.append(msg.text)
+                if msg.type == "error" and not standalone_update_status_console_error(msg) else None)
         page.goto(args.url)
         page.wait_for_function("window.__hictBenchmark")
         attached = page.evaluate("""async ({api,label}) => {

@@ -6,7 +6,7 @@ contact signal along the visible diagonal, excluding borders and entity labels.
 Fixtures must be disposable copies in the server data directory.
 """
 
-from sequence_browser_harness import configure_test_api
+from sequence_browser_harness import configure_test_api, standalone_update_status_console_error
 import argparse
 import io
 import json
@@ -59,7 +59,8 @@ def main(default_normalizations=("file", "sqrt")):
         page.on(
             "console",
             lambda m: (
-                report["consoleErrors"].append(m.text) if m.type == "error" else None
+                report["consoleErrors"].append(m.text)
+                if m.type == "error" and not standalone_update_status_console_error(m) else None
             ),
         )
         tile_responses = {}

@@ -332,6 +332,22 @@ def assert_dialog_fits(dialog):
     }"""), dialog.get_attribute("aria-label") or dialog.locator(".modal-title").all_text_contents()
 
 
+def report_layout_fixture_tool(route):
+    # This test opens the form without running a dotplot. The packaged tool has its own acceptance check.
+    options = route.request.post_data_json
+    if not isinstance(options, dict) or not options.get("checkTools"):
+        route.fallback()
+        return
+    response = route.fetch()
+    if not response.ok:
+        route.fulfill(response=response)
+        return
+    settings = response.json()
+    tools = settings.setdefault("tools", {})
+    tools["hict-moddotplot"] = {"available": True}
+    route.fulfill(response=response, json=settings)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("api", "url", "file", "fasta", "output"):
@@ -345,6 +361,7 @@ def main():
             page = browser.new_page(viewport={"width": width, "height": height})
             page.add_init_script("window.__HICT_BENCHMARK_ENABLED__ = true")
             configure_test_api(page, args.api)
+            page.route("**/sequence/settings", report_layout_fixture_tool)
             check = BrowserCheck(page, output)
             try:
                 assert page.request.post(args.api + "/close", data={}).ok

@@ -143,6 +143,10 @@ def standalone_update_status_unavailable(response):
             and urlsplit(response.url).path == "/update/status")
 
 
+def standalone_update_status_console_error(message):
+    return urlsplit(message.location.get("url", "")).path == "/update/status" and "404" in message.text
+
+
 class BrowserCheck:
     def __init__(self, page, output, *, writable_picker=True):
         # Normal map/sequence checks use a writable picker backed by browser downloads.
@@ -172,7 +176,7 @@ class BrowserCheck:
         if message.type != "error":
             return
         # Standalone test servers report that the Launcher update bridge is unavailable.
-        if urlsplit(message.location.get("url", "")).path == "/update/status" and "404" in message.text:
+        if standalone_update_status_console_error(message):
             return
         self.errors.append(message.text)
 

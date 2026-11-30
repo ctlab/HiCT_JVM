@@ -6,6 +6,10 @@
 
 - Explain failed assembly requests when the server connection closes and keep their diagnostics available.
 
+- Apply the selected visualization preset's background to the contact map.
+
+- Run standalone browser checks with the SVG renderer and the declared sequence-tool fixture.
+
 - Qualify browser responsiveness on standalone HiCT servers, where the Launcher update status is unavailable.
 
 - Check the four-layer tile request budget after the viewport has settled.

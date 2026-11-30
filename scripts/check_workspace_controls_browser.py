@@ -122,7 +122,7 @@ def main():
             )
             check.settle()
             original = view()
-            toggle = page.locator('button[aria-controls="layers-block"]')
+            toggle = page.get_by_role("button", name="Borders & labels", exact=True)
             toggle.click()
             collapsed = toggle.get_attribute("aria-expanded") == "false"
             if not collapsed:
