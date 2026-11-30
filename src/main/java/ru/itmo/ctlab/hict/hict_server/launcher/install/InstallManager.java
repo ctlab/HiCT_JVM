@@ -522,6 +522,9 @@ public final class InstallManager {
       && !"1".equals(System.getenv("HICT_LAUNCHER_DEFAULT_DATA_DIR"))) {
       requested = Path.of(configured);
     }
+    if (requested == null && Files.isRegularFile(paths.root().resolve("current"), LinkOption.NOFOLLOW_LINKS)) {
+      requested = status().dataDirectory();
+    }
     return absoluteThroughExistingParents(requested == null ? paths.home().resolve("HiCT") : requested);
   }
 

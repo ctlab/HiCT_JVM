@@ -492,6 +492,9 @@ Run:
 Open HiCT.app from the separate app ZIP, or use the .run file with
 --install, --portable, or --uninstall. Uninstall keeps your data folder.
 
+Signed releases also offer install-hict.sh for a verified terminal install.
+See docs/install.md in the HiCT repository for the command and the release-key fingerprint check.
+
 The package includes:
   - HiCT_JVM fat JAR, including the built HiCT_WebUI resources
   - optional split JHDF5 native archive under lib/ when the release uses the

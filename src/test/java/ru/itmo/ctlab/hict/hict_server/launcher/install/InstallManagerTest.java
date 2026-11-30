@@ -42,7 +42,7 @@ class InstallManagerTest {
     var events = new ArrayList<InstallManager.StepResult>();
     manager.install(first, options, events::add);
     assertEquals(InstallManager.State.SKIPPED, events.getFirst().state());
-    var newer = manager.install(second, options, ignored -> {});
+    var newer = manager.install(second, new InstallManager.Options(null, false, false, false, false), ignored -> {});
     assertEquals("3.0.2", newer.current());
     assertEquals("3.0.1", newer.previous());
     assertEquals(data, newer.dataDirectory());

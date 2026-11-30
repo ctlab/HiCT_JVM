@@ -13,6 +13,23 @@ sequence search and dotplots. Data remain in the directory you choose.
 
 == Install a portable package
 
+Signed releases include one-line installers with per-user shortcuts and a
+release-key fingerprint. The commands use the same data folder as a graphical
+installation. See link:docs/install.md[Install HiCT from the terminal] for
+Development, a specific version, and uninstall options.
+
+.macOS and Linux
+[source,sh]
+----
+curl -fsSLO https://github.com/ctlab/HiCT_JVM/releases/latest/download/install-hict.sh && sh install-hict.sh
+----
+
+.Windows PowerShell
+[source,powershell]
+----
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/ctlab/HiCT_JVM/releases/latest/download/install-hict.ps1 | iex"
+----
+
 Download the asset for your architecture from the
 https://github.com/ctlab/HiCT_JVM/releases[release page]. Verify its SHA-256
 against the accompanying checksum file. The release validation report records

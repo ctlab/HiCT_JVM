@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Sourced by the installer. The release build inlines a table from the signed keyring.
 hict_embedded_key_table() {
     # HICT_EMBEDDED_KEY_TABLE
@@ -33,7 +34,7 @@ hict_verify_p256() (
     hict_is_canonical_p256_der "$hict_signature" || exit 1
     if ! command -v openssl >/dev/null 2>&1; then
         [ -n "${HICT_INSTALL_UNPACKER:-}" ] || exit 1
-        "$HICT_INSTALL_UNPACKER" --verify "$hict_data" "$hict_signature" "$hict_spki"
+        "$HICT_INSTALL_UNPACKER" --verify --pubkey-spki-b64 "$hict_spki" --sig "$hict_signature" --file "$hict_data"
         exit $?
     fi
 

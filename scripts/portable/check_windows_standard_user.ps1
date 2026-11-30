@@ -40,8 +40,12 @@ try {
 
   $run = Join-Path $Workspace "standard-user.ps1"
   $configuration = Join-Path $Workspace "standard-user.json"
+  $openssl = Get-Command openssl.exe -ErrorAction SilentlyContinue
+  $opensslPath = if ($openssl) { $openssl.Source } else { Join-Path $env:ProgramFiles "Git/usr/bin/openssl.exe" }
+  $installerTest = (Resolve-Path (Join-Path $PSScriptRoot "../../tests/install/test_installers.py")).Path
   @{ Sid = $account.SID.Value; Work = $work; Data = (Join-Path $Workspace "data")
-    Exe = $localExe; Zip = $ZipLauncher; Version = $Version } |
+    Exe = $localExe; Zip = $ZipLauncher; Version = $Version; InstallerTest = $installerTest
+    Python = (Get-Command python.exe).Source; OpenSsl = $opensslPath } |
     ConvertTo-Json | Set-Content -LiteralPath $configuration -Encoding utf8
 
   @'
@@ -129,6 +133,9 @@ try {
     throw "Installation or uninstall changed the data directory."
   }
   Write-Host "Standard-user installation, starter, shortcuts, HKCU and data preservation passed."
+  $powershell51 = Join-Path $env:SystemRoot "System32/WindowsPowerShell/v1.0/powershell.exe"
+  & $config.Python $config.InstallerTest --powershell $powershell51 --openssl $config.OpenSsl --scratch $config.Work
+  if ($LASTEXITCODE -ne 0) { throw "One-line installer verification failed under Windows PowerShell 5.1." }
 }
 finally {
   Stop-Transcript
@@ -148,7 +155,7 @@ finally {
   }
   $process = [System.Diagnostics.Process]::Start($start)
   try {
-    if (-not $process.WaitForExit(480000)) {
+    if (-not $process.WaitForExit(720000)) {
       $process.Kill($true)
       $process.WaitForExit()
       throw "The standard-user qualification did not finish before its deadline."

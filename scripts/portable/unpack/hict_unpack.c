@@ -19,6 +19,8 @@
 #include "sha256.h"
 #include "xz.h"
 
+int hict_verify_release(int argc, char **argv);
+
 enum { OK, DAMAGED = 2, NO_SPACE, NOT_WRITABLE, USAGE };
 enum { TAR_BLOCK = 512, TRAILER_SIZE = 4096, BUFFER_SIZE = 65536, MAX_DICTIONARY = 64 * 1024 * 1024 };
 
@@ -851,6 +853,8 @@ static bool parse_options(int argc, char **argv, struct options *options)
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--verify"))
+        return hict_verify_release(argc, argv);
     if (argc == 2 && !strcmp(argv[1], "--self-test"))
         return self_test();
     if (argc == 3 && !strcmp(argv[1], "--source-dir"))

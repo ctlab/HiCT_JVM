@@ -681,6 +681,9 @@ Run:
 The portable EXE also accepts --install. A per-user install can add Start
 menu and Desktop shortcuts. Uninstall keeps your data folder.
 
+Signed releases also offer install-hict.ps1 for a verified PowerShell install.
+See docs/install.md in the HiCT repository for the command and the release-key fingerprint check.
+
 The package includes:
   - HiCT_JVM fat JAR, including the built HiCT_WebUI resources
   - optional split JHDF5 native archive under lib\ when the release uses the

@@ -120,6 +120,7 @@ cp "${PROJECT_DIR}/LICENSE" "${APP_DIR}/licenses/HiCT_JVM_LICENSE"
 cp "${PROJECT_DIR}/THIRD_PARTY_LICENSES.md" "${APP_DIR}/licenses/THIRD_PARTY_LICENSES.md"
 cp "${SCRIPT_DIR}/unpack/xz-embedded/LICENSE" "${APP_DIR}/licenses/XZ_EMBEDDED_LICENSE"
 cp "${SCRIPT_DIR}/unpack/sha256/README.md" "${APP_DIR}/licenses/BRAD_CONTE_SHA256_LICENSE"
+cp "${SCRIPT_DIR}/unpack/micro-ecc/LICENSE.txt" "${APP_DIR}/licenses/MICRO_ECC_LICENSE"
 if [[ -f "${PROJECT_DIR}/../HiCT_WebUI/LICENSE" ]]; then
   cp "${PROJECT_DIR}/../HiCT_WebUI/LICENSE" "${APP_DIR}/licenses/HiCT_WebUI_LICENSE"
 fi
@@ -205,7 +206,9 @@ This package is assembled from:
   - HiCT_JVM and HiCT_WebUI, redistributed under their bundled MIT licenses.
   - The .run bootstrap uses XZ Embedded by Lasse Collin and Igor Pavlov
     and SHA-256 by Brad Conte. Both vendored revisions are in the public
-    domain. See XZ_EMBEDDED_LICENSE and BRAD_CONTE_SHA256_LICENSE.
+    domain. See XZ_EMBEDDED_LICENSE and BRAD_CONTE_SHA256_LICENSE. The static
+    helper also uses micro-ecc by Kenneth MacKay under BSD-2-Clause for
+    P-256 release signature verification. See MICRO_ECC_LICENSE.
   - The HiCT_JVM fat JAR, which contains Java dependencies and preserves the
     upstream META-INF license/notice files included in those dependency JARs.
   - A jlink runtime image created from the release JDK. The runtime/legal
@@ -401,6 +404,9 @@ Run:
 The .run file also accepts --install, --portable, and --uninstall.
 Installation keeps your maps and processed data separate from the application.
 Uninstall keeps your data folder.
+
+Signed releases also offer install-hict.sh for a verified terminal install.
+See docs/install.md in the HiCT repository for the command and the release-key fingerprint check.
 
 The package includes:
   - HiCT_JVM fat JAR, including the built HiCT_WebUI resources

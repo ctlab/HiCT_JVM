@@ -79,6 +79,7 @@ def main():
     parser.add_argument("--shell", default=None if os.name == "nt" else "sh")
     parser.add_argument("--powershell", default=shutil.which("powershell.exe") or shutil.which("pwsh"))
     parser.add_argument("--require-powershell", action="store_true")
+    parser.add_argument("--unpacker", type=Path)
     parser.add_argument("--scratch", type=Path)
     args = parser.parse_args()
     if args.require_powershell and not args.powershell:
@@ -113,6 +114,14 @@ def main():
             print(f"POSIX sh: {len(vectors)} vector cases passed")
         else:
             print("POSIX sh: NOT RUN")
+
+        if args.unpacker:
+            helper = args.unpacker.resolve(strict=True)
+            cryptographic = [case for case in vectors if case[3:] == ("stable", 3, KEY_ID)]
+            for data, signature, code, *_ in cryptographic:
+                run([helper, "--verify", "--pubkey-spki-b64", release["spki"], "--sig", signature, "--file", data],
+                    expected=code)
+            print(f"Static hict-unpack: {len(cryptographic)} cryptographic vector cases passed")
 
         if args.powershell:
             cases = root / "cases.json"

@@ -581,6 +581,14 @@ jobs:
       - name: Build and verify the static Linux runfile extractor
         run: bash scripts/portable/build_linux_unpacker.sh "$RUNNER_TEMP/hict-unpack" --container
 
+      - name: Qualify Linux one-line installers on a private HTTPS mirror
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          python3 tests/release/test_signature_vectors.py --jar "build/libs/hict_server-${version}-fat.jar" \
+            --unpacker "$RUNNER_TEMP/hict-unpack"
+          python3 tests/install/test_installers.py --unpacker "$RUNNER_TEMP/hict-unpack" --docker
+
       - name: Build Linux portable package on Ubuntu
         env:
           HICT_SKIP_GRADLE: "1"
@@ -1630,6 +1638,7 @@ jobs:
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           release="build/distributions/HiCT-${version}-darwin-arm64"
           bash scripts/portable/check_macos_install.sh "$release.run" "$release-app.zip" "$version" darwin-arm64
+          python3 tests/install/test_installers.py --openssl /usr/bin/openssl --mac-package "$release.run"
 
       - name: Preserve macOS Apple Silicon compatibility audit
         if: always()
@@ -1909,6 +1918,7 @@ jobs:
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           release="build/distributions/HiCT-${version}-darwin-x86_64"
           bash scripts/portable/check_macos_install.sh "$release.run" "$release-app.zip" "$version" darwin-x86_64
+          python3 tests/install/test_installers.py --openssl /usr/bin/openssl --mac-package "$release.run"
 
       - name: Preserve macOS Intel compatibility audit
         if: always()
@@ -2176,6 +2186,10 @@ jobs:
             \) -print0
           )
           install -m 0755 downloaded-artifacts/hict-linux-unpack/hict-unpack-linux-x86_64 release-dist/
+          if [[ -s src/main/resources/update/hict-keyring.json ]]; then
+            python3 scripts/release/render_installers.py --tag "$release_tag" \
+              --unpacker release-dist/hict-unpack-linux-x86_64 --output release-dist
+          fi
           required_assets=(
             "hict_server-${version}-fat.jar"
             "hict-unpack-linux-x86_64"
