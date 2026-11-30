@@ -169,7 +169,7 @@ def check_results(browser, web, app, data, output):
 
     self_comparison = compare("borrelia.hict.hdf5", "borrelia.hict.hdf5")
     identical = page.request.get(app.url + "/get_tile", params={
-        "source": self_comparison["id"], "bpResolution": 1000, "tile_size": 4, "row": 0, "col": 0,
+        "source": self_comparison["id"], "bpResolution": 1000, "rows": 4, "cols": 4, "row": 0, "col": 0,
         "format": "PNG_BY_PIXELS", "half": "full",
     })
     assert identical.ok, identical.text()
