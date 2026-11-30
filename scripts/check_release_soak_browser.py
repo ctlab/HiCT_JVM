@@ -8,11 +8,139 @@ import subprocess
 import statistics
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 from playwright.sync_api import expect, sync_playwright
 from check_reinforcement_baseline_browser import percentile
 from sequence_browser_harness import install_download_picker, configure_test_api
+
+
+def check_layer_view(page, args, errors, output):
+    """Measure a fixed number of visible data layers in one map viewport."""
+    duration = min(args.duration_seconds, 60)
+    result = {"status": "running", "file": args.files[0], "requestedLayers": args.layers,
+              "observedSeconds": duration}
+    requests = []
+
+    def record(request):
+        url = urlsplit(request.url)
+        if url.path.endswith("/get_tile"):
+            params = parse_qs(url.query)
+            source = params.get("source", [""])[0]
+            if source not in {"", "PRIMARY", "SECONDARY"}:
+                requests.append(params)
+
+    page.on("request", record)
+    try:
+        sources = page.evaluate("""async ({filename, api, count}) => {
+            await window.__hictBenchmark.open(filename, api);
+            const manager = window.__hictBenchmark.manager();
+            const requests = manager.networkManager.requestManager;
+            for (let i = 1; i < count; i++) {
+                await requests.manageSources({ path: "/sources/attach", options: { path: filename } });
+            }
+            await manager.viewAndLayersManager.refreshRegisteredLayers();
+            manager.viewAndLayersManager.fitViewToActiveExtent();
+            const list = await requests.manageSources({ path: "/sources/list" });
+            return list.sources.map(source => source.id);
+        }""", {"filename": args.files[0], "api": args.api, "count": args.layers})
+        assert len(sources) == args.layers, sources
+        page.wait_for_function("""ids => {
+            const map = window.__hictBenchmark.manager().getMap();
+            return ids.every(id => map.getLayers().getArray().some(layer =>
+                layer.get("layerId") === id && layer.getVisible()));
+        }""", arg=sources)
+        frames = page.evaluate("""milliseconds => new Promise(resolve => {
+            const manager = window.__hictBenchmark.manager();
+            const view = manager.getView();
+            const center = view.getCenter().slice();
+            const resolution = view.getResolution();
+            const frames = [];
+            let beginning, previous, step = 0;
+            function tick(now) {
+                beginning ??= now;
+                if (previous !== undefined) frames.push(now - previous);
+                previous = now;
+                const elapsed = now - beginning;
+                if (elapsed >= milliseconds) {
+                    view.setResolution(resolution);
+                    view.setCenter(center);
+                    resolve(frames);
+                    return;
+                }
+                if (++step % 3 === 0) {
+                    const phase = elapsed / 1000;
+                    view.setResolution(resolution * (0.78 + 0.2 * Math.cos(phase)));
+                    view.setCenter([center[0] + 40 * resolution * Math.sin(phase),
+                        center[1] + 40 * resolution * Math.cos(phase)]);
+                }
+                requestAnimationFrame(tick);
+            }
+            requestAnimationFrame(tick);
+        })""", duration * 1000)
+        assert frames, "The browser did not produce animation frames"
+        page.wait_for_timeout(500)
+        requests.clear()
+        visible = page.evaluate("""() => new Promise((resolve, reject) => {
+            const manager = window.__hictBenchmark.manager();
+            const map = manager.getMap();
+            const extent = map.getView().calculateExtent(map.getSize());
+            const visible = {};
+            for (const layer of map.getLayers().getArray()) {
+                const id = layer.get("layerId");
+                if (!id || !layer.getVisible()) continue;
+                const grid = layer.getSource().getTileGrid();
+                const range = grid.getTileRangeForExtentAndZ(extent, 0);
+                const full = grid.getFullTileRange(0);
+                const width = Math.max(0, Math.min(range.maxX, full.maxX) - Math.max(range.minX, full.minX) + 1);
+                const height = Math.max(0, Math.min(range.maxY, full.maxY) - Math.max(range.minY, full.minY) + 1);
+                visible[id] = width * height;
+            }
+            const timeout = setTimeout(() => reject(new Error("Layer tiles did not settle")), 30000);
+            map.once("rendercomplete", () => { clearTimeout(timeout); resolve(visible); });
+            manager.viewAndLayersManager.reloadTiles();
+            map.render();
+        })""")
+        counts = {source: sum(params["source"] == [source] for params in requests) for source in sources}
+        result.update(frames=len(frames), frameP95Ms=percentile(frames, 0.95),
+                      visibleTiles=visible, requestsPerSource=counts,
+                      tileRequests=sum(counts.values()), tileRequestBudget=sum(visible.values()))
+        assert set(visible) == set(sources), result
+        assert 0 < result["tileRequests"] <= result["tileRequestBudget"], result
+        assert all(counts[source] <= visible[source] for source in sources), result
+        assert result["frameP95Ms"] <= 33, result
+        requests.clear()
+        page.evaluate("""async ([hidden, styled]) => {
+            const manager = window.__hictBenchmark.manager();
+            const layers = manager.viewAndLayersManager;
+            layers.updateLayerDisplay(hidden, {visible: false});
+            layers.updateLayerDisplay(styled, {half: "UPPER", opacity: 0.42, blend: "multiply"});
+            await Promise.resolve();
+            const rendered = manager.getMap().getLayers().getArray();
+            const visible = rendered.find(layer => layer.get("layerId") === styled);
+            if (rendered.find(layer => layer.get("layerId") === hidden)?.getVisible() ||
+                !visible?.getVisible() || visible.getOpacity() !== 0.42 || visible.get("blend") !== "multiply")
+                throw new Error("Layer display state did not reach the renderer");
+            await new Promise((resolve, reject) => {
+                const timeout = setTimeout(() => reject(new Error("Style update did not settle")), 30000);
+                manager.getMap().once("rendercomplete", () => { clearTimeout(timeout); resolve(); });
+                layers.reloadTiles();
+            });
+        }""", sources[-2:])
+        assert not any(params.get("source") == [sources[-2]] for params in requests), requests
+        assert any(params.get("source") == [sources[-1]] and params.get("half") == ["upper"]
+                   for params in requests), requests
+        result.update(hiddenLayerRequests=0, halfOpacityAndBlendApplied=True)
+        assert not errors, errors
+        result["status"] = "passed"
+    except BaseException as failure:
+        result.update(status="failed", failure=str(failure))
+        raise
+    finally:
+        result.update(errors=errors, qualifiesSixtySeconds=duration == 60 and result["status"] == "passed")
+        (output / "layer-results.json").write_text(json.dumps(result, indent=2))
+    print(json.dumps(result))
 
 
 def main():
@@ -21,6 +149,8 @@ def main():
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--files", nargs="+", required=True)
     parser.add_argument("--duration-seconds", type=int, default=1800)
+    parser.add_argument("--layers", type=int, choices=range(3, 9),
+                        help="Run the 60-second frame and tile-budget check with this many visible layers")
     parser.add_argument(
         "--server-pid",
         type=int,
@@ -36,7 +166,7 @@ def main():
         parser.error("--native-memory requires --server-pid")
     if args.duration_seconds <= 0:
         parser.error("--duration-seconds must be positive")
-    if args.duration_seconds >= 1800 and not args.server_pid:
+    if args.duration_seconds >= 1800 and not args.server_pid and not args.layers:
         parser.error("The full release soak requires --server-pid")
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
@@ -61,16 +191,24 @@ def main():
         install_download_picker(page)
         page.set_default_timeout(60000)
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.on(
-            "console",
-            lambda message: (
-                errors.append(message.text) if message.type == "error" else None
-            ),
-        )
+        def console_error(message):
+            if message.type != "error":
+                return
+            location = message.location.get("url", "")
+            # Standalone servers intentionally answer 404 to the Launcher-only status request.
+            if urlsplit(location).path.endswith("/update/status") and "404" in message.text:
+                return
+            errors.append(f"{location}: {message.text}" if location else message.text)
+
+        page.on("console", console_error)
         cdp = context.new_cdp_session(page)
         cdp.send("Performance.enable")
         page.goto(args.url)
         page.wait_for_function("window.__hictBenchmark")
+        if args.layers:
+            check_layer_view(page, args, errors, output)
+            browser.close()
+            return
         cycle = 0
         overlay_file = None
         warm_opens = []

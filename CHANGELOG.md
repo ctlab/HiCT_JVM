@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Draw each visible map layer independently with its own placement, opacity and blend mode.
+
 - Attach up to eight map, dotplot and comparison layers and preserve their settings in saved sessions.
 
 - Show a one-time WebUI notice and About message when the Launcher finds a signed HiCT update.
