@@ -36,6 +36,12 @@ import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherIcon;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.PathField;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.ScrollableWidthPanel;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.Theme;
+import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsCatalog;
+import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsPanel;
+import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsPanel.Choice;
+import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingDescriptor;
+import ru.itmo.ctlab.hict.hict_server.launcher.settings.ToolVersionProbe;
+import ru.itmo.ctlab.hict.hict_server.launcher.settings.PerformancePresets;
 import ru.itmo.ctlab.hict.hict_server.info.AttributionInfo;
 import ru.itmo.ctlab.hict.hict_server.tools.HictCli;
 import ru.itmo.ctlab.hict.hict_library.nativeprocessing.NativeCpuFeatures;
@@ -48,8 +54,8 @@ import javax.swing.JComponent;
 import javax.swing.JList;
 import javax.swing.KeyStroke;
 import javax.swing.BoxLayout;
-import javax.swing.ButtonGroup;
 import javax.swing.JButton;
+import javax.swing.JDialog;
 import javax.swing.JCheckBox;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
@@ -57,8 +63,6 @@ import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
-import javax.swing.JRadioButton;
-import javax.swing.JSlider;
 import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
@@ -71,7 +75,6 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.imageio.ImageIO;
 import java.awt.BorderLayout;
-import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Container;
@@ -112,8 +115,6 @@ import java.time.Duration;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.Hashtable;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -135,18 +136,6 @@ public final class HictLauncherGui {
     final var closed = new CountDownLatch(1);
     SwingUtilities.invokeLater(() -> new LauncherWindow(closed).showWindow());
     closed.await();
-  }
-
-  private enum PathKind {
-    NONE,
-    DIRECTORY,
-    FILE
-  }
-
-  private record ConfigSpec(String key, String label, String defaultValue, PathKind pathKind, String group) {
-  }
-
-  private record ConfigRow(ConfigSpec spec, Component fieldGroup) {
   }
 
   private record BrowserBundle(String name, String engine, int priority, Path root, Path executable, List<String> arguments) {
@@ -236,59 +225,8 @@ public final class HictLauncherGui {
       "HICT_PYTHON_BIN"
     );
 
-    private static final List<ConfigSpec> CONFIG_SPECS = List.of(
-      new ConfigSpec("DATA_DIR", "Data directory", "", PathKind.DIRECTORY, "Folders and network"),
-      new ConfigSpec("HICT_TEMP_DIR", "Working folder", "", PathKind.DIRECTORY, "Folders and network"),
-      new ConfigSpec("PROCESSED_DIR", "Processed/cache directory", "", PathKind.DIRECTORY, "Folders and network"),
-      new ConfigSpec("HICT_BIND_HOST", "Bind host", "127.0.0.1", PathKind.NONE, "Folders and network"),
-      new ConfigSpec("HICT_PORT", "Port", "8080", PathKind.NONE, "Folders and network"),
-      new ConfigSpec("MIN_DS_POOL", "Min dataset pool", "4", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("MAX_DS_POOL", "Max dataset pool", "16", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_TOTAL_MAX", "Total worker limit", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_QUEUE_CAPACITY", "Worker queue capacity", "32", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_KEEPALIVE_SECONDS", "Worker keepalive, seconds", "30", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_UI_MIN", "UI workers min", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_UI_MAX", "UI workers max", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_ASSEMBLY_MIN", "Assembly workers min", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_ASSEMBLY_MAX", "Assembly workers max", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_TILE_MIN", "Tile workers min", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_TILE_MAX", "Tile workers max", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_TRACK_MIN", "Track workers min", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_TRACK_MAX", "Track workers max", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_EXPORT_MIN", "Export workers min", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_WORKERS_EXPORT_MAX", "Export workers max", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_CONVERSION_THREADS", "Conversion threads (-1 = auto)", "-1", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_HICTK_THREADS", "hictk threads (-1 = auto)", "-1", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_ALIGNMENT_THREADS", "minimap2 / mm2-plus threads (-1 = auto)", "-1", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_SEQUENCE_THREADS", "SeqKit search threads (-1 = all, 0 = auto)", "-1", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_MODDOTPLOT_THREADS", "ModDotPlot threads (-1 = all, 0 = auto)", "-1", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_CONVERSION_MAX_MEMORY_BYTES", "Shared conversion memory budget", "16g", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_IMPORT_MAX_MEMORY_BYTES", "Import memory budget", "16g", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_EXPORT_MAX_MEMORY_BYTES", "Export memory budget", "16g", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_TRACK_PRECOMPUTE_JOB_THREADS", "Track precompute job threads", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("HICT_TRACK_PRECOMPUTE_WORKER_THREADS", "Track precompute worker threads", "", PathKind.NONE, "Memory and threads"),
-      new ConfigSpec("TILE_SIZE", "Tile size", "256", PathKind.NONE, "Server tuning"),
-      new ConfigSpec("HICT_BUILD_RESOLUTION_PYRAMID", "Build resolution pyramid by default", "true", PathKind.NONE, "Server tuning"),
-      new ConfigSpec("HICT_MATRIX_QUERY_MAX_ELEMENTS", "Max matrix query elements", "", PathKind.NONE, "Server tuning"),
-      new ConfigSpec("HICT_BLOCK_DATA_CACHE_BYTES", "Block data cache bytes", "", PathKind.NONE, "Server tuning"),
-      new ConfigSpec("HICT_BLOCK_META_ROW_CACHE_ROWS", "Block-meta row cache rows", "", PathKind.NONE, "Server tuning"),
-      new ConfigSpec("HICT_EXPORT_GAP_LENGTH_BP", "AGP / FASTA output gap length, bp", "1000", PathKind.NONE, "Output"),
-      new ConfigSpec("WEBUI_ROOT", "WebUI root override", "", PathKind.DIRECTORY, "External tools and JVM"),
-      new ConfigSpec("HICT_TOOLCHAIN_DIR", "Toolchain directory", "", PathKind.DIRECTORY, "External tools and JVM"),
-      new ConfigSpec("HICT_HICTK_BIN", "External hictk executable", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_MINIMAP2_BIN", "External minimap2 executable", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_MM2PLUS_AVX2_BIN", "External mm2-plus AVX2 executable", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_MM2PLUS_AVX512_BIN", "External mm2-plus AVX-512 executable", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_DOTPLOT_ALIGNER", "Dotplot aligner preference (auto, mm2plus, mm2plus-avx2, mm2plus-avx512, minimap2)", "auto", PathKind.NONE, "External tools and JVM"),
-      new ConfigSpec("HICT_COOLER_BIN", "External cooler executable", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_PYTHON_BIN", "External Python executable", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_SEQKIT_BIN", "External SeqKit executable", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_MODDOTPLOT_CLI_BIN", "External upstream ModDotPlot executable", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_MODDOTPLOT_BIN", "External HiCT ModDotPlot adapter", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_NATIVE_LIBRARY_DIR", "Native library directory override", "", PathKind.DIRECTORY, "External tools and JVM"),
-      new ConfigSpec("HICT_NATIVE_LIBRARY_PATH", "Native library file override", "", PathKind.FILE, "External tools and JVM"),
-      new ConfigSpec("HICT_JAVA_OPTS", "Extra JVM options", "", PathKind.NONE, "External tools and JVM")
-    );
+    private static final List<SettingDescriptor> ENVIRONMENT_SETTINGS = SettingsCatalog.descriptors().stream()
+      .filter(SettingDescriptor::isEnvironmentSetting).toList();
 
     private final CountDownLatch closed;
     private final Path appHome;
@@ -303,7 +241,13 @@ public final class HictLauncherGui {
     private final Properties settings = new Properties();
 
     private JFrame frame;
-    private JPanel configurationPanel;
+    private JDialog settingsWindow;
+    private final ToolVersionProbe toolVersionProbe = new ToolVersionProbe();
+    private NativeProcessingMode nativeProcessingMode;
+    private boolean openAfterStart;
+    private String logLevel;
+    private JComboBox<String> logVerbosity;
+    private boolean reflectingLogLevel;
     private JPanel homePanel;
     private JPanel logDrawer;
     private JPanel mapsRow;
@@ -326,14 +270,6 @@ public final class HictLauncherGui {
     private JButton stopButton;
     private JButton configureButton;
     private JComboBox<BrowserMode> browserPicker;
-    private JRadioButton javaNativeRadio;
-    private JRadioButton sse2NativeRadio;
-    private JRadioButton avx2NativeRadio;
-    private JRadioButton avx512NativeRadio;
-    private JLabel nativeProcessingStatusLabel;
-    private JCheckBox openAfterStartCheckbox;
-    private JSlider logLevelSlider;
-    private JLabel logLevelValueLabel;
     private Timer statusTimer;
     private volatile Process serverProcess;
     private String serverShutdownToken;
@@ -343,8 +279,6 @@ public final class HictLauncherGui {
     private volatile Process readyProcess;
     private volatile boolean exitedBeforeReady;
     private volatile boolean stopRequested;
-    private final List<ConfigRow> configRows = new ArrayList<>();
-    private final Map<String, JLabel> configHeadings = new LinkedHashMap<>();
     private String settingsMigrationNotice = "";
 
     LauncherWindow(final CountDownLatch closed) {
@@ -364,6 +298,12 @@ public final class HictLauncherGui {
         return thread;
       });
       loadSettings();
+      for (SettingDescriptor descriptor : ENVIRONMENT_SETTINGS) {
+        this.fields.put(descriptor.key(), new JTextField(resolveInitialValue(descriptor)));
+      }
+      this.openAfterStart = getBooleanSetting("openAfterStart", true);
+      this.logLevel = LOG_LEVELS[resolveInitialLogLevelIndex()];
+      this.nativeProcessingMode = resolveInitialNativeProcessingMode();
     }
 
     void showWindow() {
@@ -469,9 +409,8 @@ public final class HictLauncherGui {
     }
 
     private JPanel createCenter() {
-      var body = new JPanel(new CardLayout());
+      var body = new JPanel(new BorderLayout());
       body.setBorder(BorderFactory.createEmptyBorder(0, 16, 12, 16));
-      this.configurationPanel = createConfigurationPanel();
       this.homePanel = new JPanel(new BorderLayout(0, 10));
       this.homePanel.add(createStatusPanel(), BorderLayout.NORTH);
 
@@ -492,8 +431,9 @@ public final class HictLauncherGui {
 
       var viewport = new ScrollableWidthPanel(new BorderLayout());
       viewport.add(this.homePanel, BorderLayout.CENTER);
-      body.add(ScrollableWidthPanel.scroll(viewport), "activity");
-      body.add(this.configurationPanel, "configuration");
+      var scroll = ScrollableWidthPanel.scroll(viewport);
+      scroll.setBorder(null);
+      body.add(scroll, BorderLayout.CENTER);
       return body;
     }
 
@@ -635,6 +575,7 @@ public final class HictLauncherGui {
         }
       });
       this.browserPicker.setSelectedItem(resolveInitialBrowserMode());
+      this.browserPicker.setEnabled(environmentValue("browserMode") == null);
       this.browserPicker.addActionListener(ignored -> {
         if (this.rebuildingBrowserSelection) return;
         if (hasBrowserMode(selectedBrowserMode())) onBrowserModeChanged();
@@ -652,174 +593,27 @@ public final class HictLauncherGui {
         BrowserBundles.select(this.browserBundles, mode.wireName));
     }
 
-    private JPanel createConfigurationPanel() {
-      final var outer = new JPanel(new BorderLayout(6, 6));
-      outer.setBorder(BorderFactory.createTitledBorder("Configuration"));
-
-      var formBuilder = new FormBuilder();
-      var form = formBuilder.panel();
-      this.configRows.clear();
-      this.configHeadings.clear();
-      String currentGroup = null;
-      for (final var spec : CONFIG_SPECS) {
-        if (!spec.group().equals(currentGroup)) {
-          currentGroup = spec.group();
-          var heading = new JLabel(currentGroup);
-          heading.setFont(heading.getFont().deriveFont(Font.BOLD));
-          heading.setBorder(BorderFactory.createEmptyBorder(8, 0, 4, 0));
-          formBuilder.add(heading);
-          this.configHeadings.put(currentGroup, heading);
-        }
-
-        var field = new JTextField(resolveInitialValue(spec), 16);
-        this.fields.put(spec.key(), field);
-        String label = "HICT_DOTPLOT_ALIGNER".equals(spec.key()) ? "Dotplot aligner preference" : spec.label();
-        field.setToolTipText("HICT_DOTPLOT_ALIGNER".equals(spec.key()) ? spec.label() : spec.key());
-        var row = new JPanel(new BorderLayout(6, 0));
-        row.add(field, BorderLayout.CENTER);
-        if (spec.pathKind() != PathKind.NONE) {
-          row.add(iconButton(LauncherIcon.OPEN_FOLDER, "Browse for " + label, () -> browsePath(spec, field)),
-            BorderLayout.EAST);
-        }
-        String hint = "HICT_PORT".equals(spec.key()) ? "HiCT serves the map viewer and its API on this one port." : null;
-        this.configRows.add(new ConfigRow(spec, formBuilder.add(label, row, hint)));
-      }
-
-      final var filterField = new JTextField(20);
-      filterField.setToolTipText("Show only settings whose label or variable name contains this text");
-      filterField.getDocument().addDocumentListener(new DocumentListener() {
-        @Override public void insertUpdate(final DocumentEvent e) { applyConfigFilter(filterField.getText(), form); }
-        @Override public void removeUpdate(final DocumentEvent e) { applyConfigFilter(filterField.getText(), form); }
-        @Override public void changedUpdate(final DocumentEvent e) { applyConfigFilter(filterField.getText(), form); }
-      });
-      final var filterRow = new JPanel(new BorderLayout(8, 0));
-      filterRow.setBorder(BorderFactory.createEmptyBorder(4, 4, 0, 4));
-      filterRow.add(new JLabel("Filter settings:"), BorderLayout.WEST);
-      filterRow.add(filterField, BorderLayout.CENTER);
-
-      final var optionPanel = new JPanel();
-      optionPanel.setLayout(new BoxLayout(optionPanel, BoxLayout.Y_AXIS));
-      final var nativeRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-      nativeRow.add(new JLabel("Native processing:"));
-      nativeRow.add(createNativeProcessingModePanel());
-      optionPanel.add(nativeRow);
-      this.nativeProcessingStatusLabel = new JLabel(nativeProcessingStatusText());
-      this.nativeProcessingStatusLabel.setForeground(new Color(90, 96, 104));
-      final var statusRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-      statusRow.add(this.nativeProcessingStatusLabel);
-      optionPanel.add(statusRow);
-      final var loggingRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-      this.openAfterStartCheckbox = new JCheckBox("Open WebUI after start");
-      this.openAfterStartCheckbox.setSelected(getBooleanSetting("openAfterStart", true));
-      loggingRow.add(this.openAfterStartCheckbox);
-      loggingRow.add(new JLabel("Verbosity:"));
-      this.logLevelSlider = new JSlider(0, LOG_LEVELS.length - 1, resolveInitialLogLevelIndex());
-      this.logLevelSlider.setMajorTickSpacing(1);
-      this.logLevelSlider.setSnapToTicks(true);
-      this.logLevelSlider.setPaintTicks(true);
-      this.logLevelSlider.setPaintLabels(true);
-      this.logLevelSlider.setLabelTable(logLevelSliderLabels());
-      this.logLevelSlider.setToolTipText("Controls HiCT JVM log verbosity for the next server start");
-      this.logLevelSlider.setPreferredSize(new Dimension(280, 54));
-      this.logLevelValueLabel = new JLabel(selectedLogLevel());
-      this.logLevelValueLabel.setFont(this.logLevelValueLabel.getFont().deriveFont(Font.BOLD));
-      this.logLevelSlider.addChangeListener(ignored -> updateLogLevelLabel());
-      loggingRow.add(this.logLevelSlider);
-      loggingRow.add(this.logLevelValueLabel);
-      optionPanel.add(loggingRow);
-
-      final var buttonPanel = new JPanel(new java.awt.GridLayout(0, 1, 0, 4));
-      final var saveButton = new JButton("Save settings");
-      saveButton.addActionListener(ignored -> {
-        saveSettings();
-        appendLauncherLog("Settings saved.");
-      });
-      buttonPanel.add(saveButton);
-      final var resetJvmButton = new JButton("Reset JVM settings");
-      resetJvmButton.addActionListener(ignored -> {
-        if (JOptionPane.showConfirmDialog(this.frame,
-          "Reset JVM configuration for the next start? Data and processed directory locations are retained. Environment defaults still apply.",
-          "Reset JVM settings", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
-        for (var spec : CONFIG_SPECS) {
-          if (spec.key().equals("DATA_DIR") || spec.key().equals("PROCESSED_DIR")) continue;
-          this.settings.remove(spec.key());
-          this.fields.get(spec.key()).setText(resolveInitialValue(spec));
-        }
-        this.settings.remove("nativeProcessingMode");
-        selectNativeProcessingMode(resolveInitialNativeProcessingMode());
-        this.settings.remove("logLevel");
-        this.logLevelSlider.setValue(resolveInitialLogLevelIndex());
-        saveSettings();
-        appendLauncherLog("JVM settings reset. Restart HiCT to apply them.");
-      });
-      buttonPanel.add(resetJvmButton);
-      final var resetBrowserButton = new JButton("Reset WebUI settings and cache");
-      resetBrowserButton.addActionListener(ignored -> {
-        if (JOptionPane.showConfirmDialog(this.frame,
-          "Close bundled browsers and clear their settings, cookies and cache on their next launch? Exported files and the running assembly are not changed.",
-          "Reset WebUI", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
-        this.backgroundExecutor.submit(() -> {
-          stopBundledBrowsers("before resetting WebUI data");
-          SwingUtilities.invokeLater(() -> {
-            this.settings.setProperty("resetBrowser.electron", "true");
-            this.settings.setProperty("resetBrowser.tauri", "true");
-            saveSettings();
-            appendLauncherLog("WebUI reset scheduled for the next launch of each bundled browser.");
-          });
-        });
-      });
-      buttonPanel.add(resetBrowserButton);
-
-      final var content = new ScrollableWidthPanel(new BorderLayout());
-      final var north = new JPanel(new BorderLayout());
-      north.add(optionPanel, BorderLayout.NORTH);
-      north.add(filterRow, BorderLayout.SOUTH);
-      content.add(north, BorderLayout.NORTH);
-      content.add(form, BorderLayout.CENTER);
-      final var formScroll = ScrollableWidthPanel.scroll(content);
-      outer.add(formScroll, BorderLayout.CENTER);
-      outer.add(buttonPanel, BorderLayout.SOUTH);
-      return outer;
-    }
-
-    private void applyConfigFilter(final String rawQuery, final JPanel form) {
-      final var query = rawQuery == null ? "" : rawQuery.trim().toLowerCase(Locale.ROOT);
-      final var visibleGroups = new HashSet<String>();
-      for (final var row : this.configRows) {
-        final boolean match = query.isEmpty()
-          || row.spec().label().toLowerCase(Locale.ROOT).contains(query)
-          || row.spec().key().toLowerCase(Locale.ROOT).contains(query);
-        row.fieldGroup().setVisible(match);
-        if (match) {
-          visibleGroups.add(row.spec().group());
-        }
-      }
-      for (final var entry : this.configHeadings.entrySet()) {
-        entry.getValue().setVisible(visibleGroups.contains(entry.getKey()));
-      }
-      form.revalidate();
-      form.repaint();
-    }
-
     private JPanel createLogToolsRow() {
       final var row = new JPanel(new BorderLayout(4, 0));
       var label = new JLabel("Log");
       label.setFont(label.getFont().deriveFont(Font.BOLD));
       row.add(label, BorderLayout.WEST);
       var controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 4));
-      var verbosity = new JComboBox<>(new String[]{"Quiet", "Normal", "Verbose"});
-      int currentLevel = this.logLevelSlider.getValue();
-      verbosity.setSelectedIndex(currentLevel < 2 ? 0 : currentLevel > 2 ? 2 : 1);
-      verbosity.setToolTipText("Log level for the next server start");
-      verbosity.addActionListener(ignored -> {
-        this.logLevelSlider.setValue(switch (verbosity.getSelectedIndex()) {
-          case 0 -> 1;
-          case 2 -> 3;
-          default -> 2;
-        });
+      this.logVerbosity = new JComboBox<>(new String[]{"Errors only", "Normal", "Detailed", "Debug"});
+      this.logVerbosity.setToolTipText("Log level for the next server start");
+      this.logVerbosity.setEnabled(environmentValue("logLevel") == null);
+      reflectLogLevel();
+      this.logVerbosity.addActionListener(ignored -> {
+        if (this.reflectingLogLevel) return;
+        this.logLevel = switch (this.logVerbosity.getSelectedIndex()) {
+          case 0 -> "WARN";
+          case 2 -> "DEBUG";
+          case 3 -> "TRACE";
+          default -> "INFO";
+        };
         saveSettings();
       });
-      controls.add(verbosity);
+      controls.add(this.logVerbosity);
       this.followLogCheckbox = new JCheckBox("Follow", true);
       this.followLogCheckbox.setToolTipText("Scroll to the newest log line as it arrives");
       final var copy = new JButton("Copy");
@@ -878,8 +672,9 @@ public final class HictLauncherGui {
         @Override public void changedUpdate(final DocumentEvent e) { refreshDataFolderLabel(); }
       });
       var change = new JButton("Change…");
+      change.setEnabled(environmentValue("DATA_DIR") == null);
       change.addActionListener(ignored -> {
-        final var spec = CONFIG_SPECS.stream().filter(candidate -> "DATA_DIR".equals(candidate.key())).findFirst().orElseThrow();
+        final var spec = ENVIRONMENT_SETTINGS.stream().filter(candidate -> "DATA_DIR".equals(candidate.key())).findFirst().orElseThrow();
         browsePath(spec, dataField);
       });
       var buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
@@ -915,57 +710,10 @@ public final class HictLauncherGui {
       });
     }
 
-    private JPanel createNativeProcessingModePanel() {
-      final var panel = new JPanel(new java.awt.GridLayout(0, 2, 4, 0));
-      final var group = new ButtonGroup();
-      this.javaNativeRadio = new JRadioButton(NativeProcessingMode.JAVA.label);
-      this.sse2NativeRadio = new JRadioButton(nativeProcessingModeLabel(NativeProcessingMode.SSE2));
-      this.avx2NativeRadio = new JRadioButton(nativeProcessingModeLabel(NativeProcessingMode.AVX2));
-      this.avx512NativeRadio = new JRadioButton(nativeProcessingModeLabel(NativeProcessingMode.AVX512));
-
-      this.sse2NativeRadio.setEnabled(hasNativeProcessingMode(NativeProcessingMode.SSE2));
-      this.avx2NativeRadio.setEnabled(hasNativeProcessingMode(NativeProcessingMode.AVX2));
-      this.avx512NativeRadio.setEnabled(hasNativeProcessingMode(NativeProcessingMode.AVX512));
-      this.javaNativeRadio.setToolTipText("Use the pure Java implementation. This is the safest compatibility fallback.");
-      this.sse2NativeRadio.setToolTipText(this.sse2NativeRadio.isEnabled()
-        ? "Use the bundled or configured HiCT native generic backend for the next server start."
-        : sse2UnavailableReason());
-      this.avx2NativeRadio.setToolTipText(this.avx2NativeRadio.isEnabled()
-        ? "Use the bundled or configured HiCT native AVX2 backend for the next server start."
-        : avx2UnavailableReason());
-      this.avx512NativeRadio.setToolTipText(this.avx512NativeRadio.isEnabled()
-        ? "Use the bundled or configured HiCT native AVX-512 backend for the next server start."
-        : avx512UnavailableReason());
-
-      group.add(this.javaNativeRadio);
-      group.add(this.sse2NativeRadio);
-      group.add(this.avx2NativeRadio);
-      group.add(this.avx512NativeRadio);
-      panel.add(this.javaNativeRadio);
-      panel.add(this.sse2NativeRadio);
-      panel.add(this.avx2NativeRadio);
-      panel.add(this.avx512NativeRadio);
-
-      selectNativeProcessingMode(resolveInitialNativeProcessingMode());
-      this.javaNativeRadio.addActionListener(ignored -> onNativeProcessingModeChanged());
-      this.sse2NativeRadio.addActionListener(ignored -> onNativeProcessingModeChanged());
-      this.avx2NativeRadio.addActionListener(ignored -> onNativeProcessingModeChanged());
-      this.avx512NativeRadio.addActionListener(ignored -> onNativeProcessingModeChanged());
-      return panel;
-    }
-
-    private Hashtable<Integer, JLabel> logLevelSliderLabels() {
-      final var labels = new Hashtable<Integer, JLabel>();
-      for (int i = 0; i < LOG_LEVELS.length; i++) {
-        labels.put(i, new JLabel(LOG_LEVELS[i]));
-      }
-      return labels;
-    }
-
     private int resolveInitialLogLevelIndex() {
       final var configured = firstNonBlank(
-        this.settings.getProperty("logLevel"),
         System.getenv("HICT_LOG_LEVEL"),
+        this.settings.getProperty("logLevel"),
         System.getProperty("HICT_LOG_LEVEL")
       );
       if (configured != null) {
@@ -979,14 +727,21 @@ public final class HictLauncherGui {
       return 2;
     }
 
-    private String selectedLogLevel() {
-      final var index = this.logLevelSlider == null ? resolveInitialLogLevelIndex() : this.logLevelSlider.getValue();
-      return LOG_LEVELS[Math.max(0, Math.min(LOG_LEVELS.length - 1, index))];
-    }
+    private String selectedLogLevel() { return this.logLevel; }
 
-    private void updateLogLevelLabel() {
-      if (this.logLevelValueLabel != null) {
-        this.logLevelValueLabel.setText(selectedLogLevel());
+    private void reflectLogLevel() {
+      if (this.logVerbosity == null) return;
+      int choice = switch (this.logLevel) {
+        case "ERROR", "WARN" -> 0;
+        case "DEBUG" -> 2;
+        case "TRACE" -> 3;
+        default -> 1;
+      };
+      this.reflectingLogLevel = true;
+      try {
+        this.logVerbosity.setSelectedIndex(choice);
+      } finally {
+        this.reflectingLogLevel = false;
       }
     }
 
@@ -995,8 +750,6 @@ public final class HictLauncherGui {
     }
 
     private void showActivityCard(String card) {
-      var body = this.configurationPanel.getParent();
-      ((CardLayout) body.getLayout()).show(body, "activity");
       boolean show = "log".equals(card);
       this.logDrawer.setVisible(show);
       this.logButton.putClientProperty("JButton.buttonType", show ? "roundRect" : null);
@@ -1035,11 +788,215 @@ public final class HictLauncherGui {
     }
 
     void toggleConfiguration() {
-      final boolean show = !this.configurationPanel.isVisible();
-      final var body = this.configurationPanel.getParent();
-      ((CardLayout) body.getLayout()).show(body, show ? "configuration" : "activity");
-      body.revalidate();
-      body.repaint();
+      if (this.settingsWindow != null && this.settingsWindow.isDisplayable()) {
+        this.settingsWindow.toFront();
+        return;
+      }
+      var dialog = new JDialog(this.frame, "HiCT Settings", false);
+      this.settingsWindow = dialog;
+      var panel = createSettingsPanel(dialog::dispose);
+      dialog.setContentPane(panel);
+      dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+      dialog.getRootPane().setDefaultButton(panel.saveButton());
+      dialog.addWindowListener(new WindowAdapter() {
+        @Override public void windowClosing(WindowEvent event) {
+          if (!panel.changed()) {
+            dialog.dispose();
+            return;
+          }
+          String[] choices = {"Save", "Discard", "Cancel"};
+          int choice = JOptionPane.showOptionDialog(dialog, "Save changes?", "HiCT Settings",
+            JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, choices, choices[0]);
+          if (choice == 0) panel.save();
+          if (choice == 1) dialog.dispose();
+        }
+      });
+      var screen = usableScreenBounds();
+      dialog.setMinimumSize(new Dimension(480, 420));
+      dialog.setSize(Math.max(480, Math.min(860, (int) (screen.width * .9))),
+        Math.max(420, Math.min(620, (int) (screen.height * .9))));
+      dialog.setLocationRelativeTo(this.frame);
+      dialog.setVisible(true);
+    }
+
+    SettingsPanel createSettingsPanel(Runnable close) {
+      var defaults = new LinkedHashMap<String, String>();
+      var current = new LinkedHashMap<String, String>();
+      var environment = new LinkedHashMap<String, String>();
+      for (var descriptor : SettingsCatalog.descriptors()) {
+        String key = descriptor.key();
+        defaults.put(key, defaultSettingValue(descriptor));
+        current.put(key, currentSettingValue(descriptor));
+        var value = environmentValue(key);
+        if (value != null) environment.put(key, value);
+      }
+      var actions = new LinkedHashMap<String, Runnable>();
+      actions.put("Reset WebUI settings and cache…", this::resetWebUi);
+      actions.put("Reset all Launcher settings…", () -> resetLauncher(close));
+      actions.put("Open the settings file", this::openSettingsFile);
+      actions.put("Copy system information", this::copySystemInformation);
+      return new SettingsPanel(new SettingsPanel.Context(defaults, current, environment, settingChoices(),
+        this.toolVersionProbe, this::bundledTool, port -> isProcessAlive() && port == parsePort() ? null
+          : checkPortBindable(getFieldValue("HICT_BIND_HOST"), port),
+        actions, draft -> applySettings(draft, current, close), close));
+    }
+
+    private Map<String, List<Choice>> settingChoices() {
+      var options = new LinkedHashMap<String, List<Choice>>();
+      options.put("browserMode", java.util.Arrays.stream(BrowserMode.values()).filter(this::hasBrowserMode)
+        .map(mode -> new Choice(mode.wireName, mode == BrowserMode.TAURI ? "HiCT window (recommended)" : mode.label)).toList());
+      options.put("theme", List.of(new Choice("system", "System"), new Choice("light", "Light"),
+        new Choice("dark", "Dark")));
+      options.put("logLevel", List.of(new Choice("WARN", "Errors only"), new Choice("INFO", "Normal"), new Choice("DEBUG", "Detailed"), new Choice("TRACE", "Debug")));
+      var nativeChoices = new ArrayList<Choice>();
+      nativeChoices.add(new Choice("auto", "Fastest available — " + resolveInitialNativeProcessingMode().label));
+      for (var nativeMode : NativeProcessingMode.values()) {
+        if (hasNativeProcessingMode(nativeMode)) nativeChoices.add(new Choice(nativeMode.wireName, nativeMode.label));
+      }
+      options.put("nativeProcessingMode", List.copyOf(nativeChoices));
+      options.put("HICT_DOTPLOT_ALIGNER", List.of(new Choice("auto", "Automatic (mm2-plus, fastest for this CPU)"),
+        new Choice("mm2plus", "mm2-plus"), new Choice("mm2plus-avx2", "mm2-plus AVX2"),
+        new Choice("mm2plus-avx512", "mm2-plus AVX-512"), new Choice("minimap2", "minimap2")));
+      return options;
+    }
+
+    private String currentSettingValue(SettingDescriptor descriptor) {
+      return switch (descriptor.key()) {
+        case "openAfterStart" -> Boolean.toString(this.openAfterStart);
+        case "theme" -> this.settings.getProperty("theme", "system");
+        case "browserMode" -> selectedBrowserMode().wireName;
+        case "logLevel" -> this.logLevel;
+        case "nativeProcessingMode" -> this.settings.getProperty("nativeProcessingMode", "auto");
+        default -> getFieldValue(descriptor.key());
+      };
+    }
+
+    private String environmentValue(String key) {
+      if (key.equals("DATA_DIR") && "1".equals(System.getenv("HICT_LAUNCHER_DEFAULT_DATA_DIR"))) return null;
+      return firstNonBlank(System.getenv(SettingsCatalog.environmentKey(key)));
+    }
+
+    private void applySettings(Map<String, String> draft, Map<String, String> initial, Runnable close) {
+      for (var descriptor : SettingsCatalog.descriptors()) {
+        String key = descriptor.key();
+        String value = draft.get(key);
+        if (value == null || value.equals(initial.get(key)) || environmentValue(key) != null) continue;
+        switch (key) {
+          case "openAfterStart" -> this.openAfterStart = Boolean.parseBoolean(value);
+          case "browserMode" -> selectBrowserMode(BrowserMode.fromWireName(value));
+          case "theme" -> {
+            this.settings.setProperty("theme", value);
+            Theme.fromSetting(value).apply();
+            SwingUtilities.updateComponentTreeUI(this.frame);
+          }
+          case "logLevel" -> {
+            this.logLevel = value;
+            reflectLogLevel();
+          }
+          case "nativeProcessingMode" -> {
+            this.settings.setProperty("nativeProcessingMode", value);
+            this.nativeProcessingMode = resolveInitialNativeProcessingMode();
+          }
+          default -> {
+            if (descriptor.type() == SettingDescriptor.Kind.MEMORY && !value.isBlank()) {
+              long memory = PerformancePresets.memoryBytes(value);
+              value = memory == Long.MAX_VALUE ? "unlimited" : Long.toString(memory);
+            }
+            this.fields.get(key).setText(value.strip());
+          }
+        }
+      }
+      saveSettings();
+      appendLauncherLog("Settings saved.");
+      close.run();
+    }
+
+    private void resetWebUi() {
+      if (JOptionPane.showConfirmDialog(this.settingsWindow,
+        "Close bundled browsers and clear their settings, cookies and cache on their next launch? Exported files and the running assembly are not changed.",
+        "Reset WebUI", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+      this.backgroundExecutor.submit(() -> {
+        stopBundledBrowsers("before resetting WebUI data");
+        SwingUtilities.invokeLater(() -> {
+          this.settings.setProperty("resetBrowser.electron", "true");
+          this.settings.setProperty("resetBrowser.tauri", "true");
+          saveSettings();
+          appendLauncherLog("WebUI reset scheduled for the next launch of each bundled browser.");
+        });
+      });
+    }
+
+    private void resetLauncher(Runnable close) {
+      if (JOptionPane.showConfirmDialog(this.settingsWindow,
+        "Restore Launcher defaults? Maps, sessions and cached files will be kept.",
+        "Reset all Launcher settings", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+      for (var descriptor : ENVIRONMENT_SETTINGS) {
+        String key = descriptor.key();
+        if (!key.equals("DATA_DIR") && !key.equals("PROCESSED_DIR")) {
+          this.fields.get(key).setText(resolveEnvironmentOrDefault(descriptor));
+        }
+      }
+      this.settings.remove("theme");
+      this.settings.remove("nativeProcessingMode");
+      this.settings.remove("logLevel");
+      this.settings.remove("browserMode");
+      this.nativeProcessingMode = resolveInitialNativeProcessingMode();
+      this.logLevel = LOG_LEVELS[resolveInitialLogLevelIndex()];
+      this.openAfterStart = true;
+      selectBrowserMode(resolveInitialBrowserMode());
+      reflectLogLevel();
+      Theme.SYSTEM.apply();
+      SwingUtilities.updateComponentTreeUI(this.frame);
+      saveSettings();
+      appendLauncherLog("Launcher settings reset. Restart HiCT to apply them.");
+      close.run();
+    }
+
+    private void openSettingsFile() {
+      try {
+        if (!Files.isRegularFile(settingsPath())) saveSettings();
+        Desktop.getDesktop().open(settingsPath().toFile());
+      } catch (IOException | UnsupportedOperationException error) {
+        showError("Could not open the settings file", error);
+      }
+    }
+
+    private void copySystemInformation() {
+      String message = "HiCT " + this.launcherVersion + "\n"
+        + "JVM " + ru.itmo.ctlab.hict.hict_server.util.BuildVersion.backendRevision() + "\n"
+        + "WebUI " + ru.itmo.ctlab.hict.hict_server.util.BuildVersion.webuiRevision() + "\n"
+        + System.getProperty("os.name") + " " + System.getProperty("os.version") + " " + System.getProperty("os.arch")
+        + "\nJava " + System.getProperty("java.version") + "\n" + nativeProcessingStatusText();
+      java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(message), null);
+    }
+
+    private Path bundledTool(String key) {
+      String tool = switch (key) {
+        case "HICT_MM2PLUS_AVX2_BIN" -> "mm2plus_avx2";
+        case "HICT_MM2PLUS_AVX512_BIN" -> "mm2plus_avx512";
+        case "HICT_MODDOTPLOT_BIN" -> "hict-moddotplot";
+        case "HICT_MODDOTPLOT_CLI_BIN" -> "moddotplot";
+        default -> key.replaceFirst("^HICT_", "").replaceFirst("_BIN$", "").toLowerCase(Locale.ROOT);
+      };
+      var candidates = new ArrayList<Path>();
+      var selected = safeNormalizePath(getFieldValue("HICT_TOOLCHAIN_DIR"));
+      if (selected != null && !getFieldValue("HICT_TOOLCHAIN_DIR").isBlank()) candidates.add(selected);
+      String platform = isMac() ? "darwin_" + (System.getProperty("os.arch").contains("aarch64") ? "arm64" : "x86_64") : platformId();
+      candidates.add(this.appHome.resolve("toolchains").resolve(platform));
+      for (Path root : candidates) {
+        try {
+          var file = root.resolve("manifest.json");
+          if (!Files.isRegularFile(file)) continue;
+          var manifest = new io.vertx.core.json.JsonObject(Files.readString(file));
+          var value = manifest.getJsonObject("commands", new io.vertx.core.json.JsonObject()).getString(tool);
+          if (value == null) continue;
+          Path path = root.resolve(value).normalize();
+          if (path.startsWith(root) && Files.isRegularFile(path)) return path;
+        } catch (IOException | IllegalArgumentException | io.vertx.core.json.DecodeException ignored) {
+          // Fall through to the bundled manifest or report unavailable.
+        }
+      }
+      return null;
     }
 
     private void showAboutDialog() {
@@ -1109,9 +1066,9 @@ public final class HictLauncherGui {
       );
     }
 
-    private void browsePath(final ConfigSpec spec, final JTextField field) {
+    private void browsePath(final SettingDescriptor spec, final JTextField field) {
       final var chooser = new JFileChooser();
-      chooser.setFileSelectionMode(spec.pathKind() == PathKind.DIRECTORY
+      chooser.setFileSelectionMode(spec.type() == SettingDescriptor.Kind.DIR
         ? JFileChooser.DIRECTORIES_ONLY
         : JFileChooser.FILES_ONLY);
       final var current = field.getText();
@@ -1206,7 +1163,7 @@ public final class HictLauncherGui {
       }
 
       updateButtons();
-      if (this.openAfterStartCheckbox.isSelected()) {
+      if (this.openAfterStart) {
         waitAndOpenWebUi(this.serverProcess);
       }
     }
@@ -1470,7 +1427,7 @@ public final class HictLauncherGui {
 
     private void applyEnvironment(final Map<String, String> env, final Path dataDir, final Path tempDir) {
       putIfNotBlank(env, "DATA_DIR", dataDir.toString());
-      for (final var spec : CONFIG_SPECS) {
+      for (final var spec : ENVIRONMENT_SETTINGS) {
         if ("DATA_DIR".equals(spec.key()) || "HICT_JAVA_OPTS".equals(spec.key())) {
           continue;
         }
@@ -1981,33 +1938,12 @@ public final class HictLauncherGui {
       saveSettings();
     }
 
-    private void onNativeProcessingModeChanged() {
-      final var mode = selectedNativeProcessingMode();
-      this.settings.setProperty("nativeProcessingMode", mode.wireName);
-      if (this.nativeProcessingStatusLabel != null) {
-        this.nativeProcessingStatusLabel.setText(nativeProcessingStatusText());
-      }
-      appendLauncherLog("Native processing mode set to " + mode.label + ". It will apply on the next HiCT server start.");
-      saveSettings();
-    }
-
-    private NativeProcessingMode selectedNativeProcessingMode() {
-      if (this.sse2NativeRadio != null && this.sse2NativeRadio.isSelected()) {
-        return NativeProcessingMode.SSE2;
-      }
-      if (this.avx2NativeRadio != null && this.avx2NativeRadio.isSelected()) {
-        return NativeProcessingMode.AVX2;
-      }
-      if (this.avx512NativeRadio != null && this.avx512NativeRadio.isSelected()) {
-        return NativeProcessingMode.AVX512;
-      }
-      return NativeProcessingMode.JAVA;
-    }
+    private NativeProcessingMode selectedNativeProcessingMode() { return this.nativeProcessingMode; }
 
     private NativeProcessingMode resolveInitialNativeProcessingMode() {
       final var configuredMode = firstNonBlank(
-        this.settings.getProperty("nativeProcessingMode"),
-        System.getenv("HICT_LAUNCHER_NATIVE_MODE")
+        System.getenv("HICT_LAUNCHER_NATIVE_MODE"),
+        this.settings.getProperty("nativeProcessingMode")
       );
       if (configuredMode != null && !configuredMode.isBlank()) {
         if (!"auto".equals(configuredMode.trim().toLowerCase(Locale.ROOT))) {
@@ -2046,20 +1982,6 @@ public final class HictLauncherGui {
         }
       }
       return NativeProcessingMode.JAVA;
-    }
-
-    private void selectNativeProcessingMode(final NativeProcessingMode mode) {
-      final var selectableMode = hasNativeProcessingMode(mode) ? mode : NativeProcessingMode.JAVA;
-      switch (selectableMode) {
-        case SSE2 -> this.sse2NativeRadio.setSelected(true);
-        case AVX2 -> this.avx2NativeRadio.setSelected(true);
-        case AVX512 -> this.avx512NativeRadio.setSelected(true);
-        case JAVA -> this.javaNativeRadio.setSelected(true);
-      }
-    }
-
-    private String nativeProcessingModeLabel(final NativeProcessingMode mode) {
-      return hasNativeProcessingMode(mode) ? mode.label : mode.label + " (not available)";
     }
 
     private boolean hasNativeProcessingMode(final NativeProcessingMode mode) {
@@ -2117,8 +2039,8 @@ public final class HictLauncherGui {
 
     private BrowserMode resolveInitialBrowserMode() {
       final var configuredMode = firstNonBlank(
-        this.settings.getProperty("browserMode"),
-        System.getenv("HICT_BROWSER_MODE")
+        System.getenv("HICT_BROWSER_MODE"),
+        this.settings.getProperty("browserMode")
       );
       if (configuredMode != null && !configuredMode.isBlank()) {
         final var requested = BrowserMode.fromWireName(configuredMode);
@@ -2215,21 +2137,26 @@ public final class HictLauncherGui {
       return field == null || field.getText() == null ? "" : field.getText().trim();
     }
 
-    private String resolveInitialValue(final ConfigSpec spec) {
-      final var fromSettings = "HICT_PORT".equals(spec.key())
+    private String resolveInitialValue(final SettingDescriptor spec) {
+      String env = environmentValue(spec.key());
+      if (env != null) return env;
+      String saved = "HICT_PORT".equals(spec.key())
         ? this.settings.getProperty(spec.key(), this.settings.getProperty("WEBUI_PORT"))
         : this.settings.getProperty(spec.key());
-      if (fromSettings != null) {
-        return fromSettings;
-      }
-      final var fromEnv = System.getenv(spec.key());
-      if (fromEnv != null && !fromEnv.isBlank()) {
-        return fromEnv;
-      }
+      return saved != null ? saved : defaultSettingValue(spec);
+    }
+
+    private String resolveEnvironmentOrDefault(SettingDescriptor descriptor) {
+      var env = environmentValue(descriptor.key());
+      return env == null ? defaultSettingValue(descriptor) : env;
+    }
+
+    private String defaultSettingValue(SettingDescriptor spec) {
       return switch (spec.key()) {
         case "DATA_DIR" -> defaultDataDir().toString();
         case "PROCESSED_DIR" -> defaultDataDir().resolve("processed").toString();
         case "WEBUI_ROOT", "HICT_TOOLCHAIN_DIR" -> managedDefaultValue(spec.key());
+        case "browserMode" -> preferredBrowserMode().wireName;
         default -> spec.defaultValue();
       };
     }
@@ -2253,7 +2180,6 @@ public final class HictLauncherGui {
       }
       try {
         LauncherSettingsStore.read(configPath, this.settings);
-        migrateSettingsForCurrentVersion(configPath);
         sanitizeSettingsForCurrentPackage(configPath);
       } catch (final IOException ex) {
         appendLogEarly("Could not load launcher settings from " + configPath + ": " + ex.getMessage());
@@ -2261,8 +2187,10 @@ public final class HictLauncherGui {
     }
 
     private void saveSettings() {
-      for (final var spec : CONFIG_SPECS) {
+      for (final var spec : ENVIRONMENT_SETTINGS) {
+        if (environmentValue(spec.key()) != null) continue;
         final var value = getFieldValue(spec.key());
+        if (value.isBlank() && !this.settings.containsKey(spec.key())) continue;
         if (isManagedVersionScopedSetting(spec.key()) && value.equals(managedDefaultValue(spec.key()))) {
           this.settings.remove(spec.key());
         } else {
@@ -2270,10 +2198,9 @@ public final class HictLauncherGui {
         }
       }
       this.settings.setProperty(SETTINGS_APP_VERSION_KEY, this.launcherVersion);
-      this.settings.setProperty("openAfterStart", Boolean.toString(this.openAfterStartCheckbox == null || this.openAfterStartCheckbox.isSelected()));
-      this.settings.setProperty("browserMode", selectedBrowserMode().wireName);
-      this.settings.setProperty("nativeProcessingMode", selectedNativeProcessingMode().wireName);
-      this.settings.setProperty("logLevel", selectedLogLevel());
+      this.settings.setProperty("openAfterStart", Boolean.toString(this.openAfterStart));
+      if (environmentValue("browserMode") == null) this.settings.setProperty("browserMode", selectedBrowserMode().wireName);
+      if (environmentValue("logLevel") == null) this.settings.setProperty("logLevel", selectedLogLevel());
       final var configPath = settingsPath();
       try {
         final var parent = configPath.getParent();
@@ -2288,36 +2215,6 @@ public final class HictLauncherGui {
         LauncherSettingsStore.saveIfChanged(configPath, this.settings);
       } catch (final IOException ex) {
         appendLauncherLog("Could not save launcher settings to " + configPath + ": " + ex.getMessage());
-      }
-    }
-
-    private void migrateSettingsForCurrentVersion(final Path configPath) {
-      final var storedVersion = this.settings.getProperty(SETTINGS_APP_VERSION_KEY, "");
-      if (storedVersion.equals(this.launcherVersion)) {
-        return;
-      }
-
-      final var resetKeys = new ArrayList<String>();
-      for (final var key : VERSION_SCOPED_SETTING_KEYS) {
-        if (this.settings.remove(key) != null) {
-          resetKeys.add(key);
-        }
-      }
-      this.settings.setProperty(SETTINGS_APP_VERSION_KEY, this.launcherVersion);
-      if (!resetKeys.isEmpty()) {
-        this.settingsMigrationNotice = "Launcher settings were updated for HiCT "
-          + this.launcherVersion
-          + ". Version-specific bundled paths were reset for this package: "
-          + String.join(", ", resetKeys)
-          + ". Data directory, ports, browser mode, native mode, and other user settings were kept.";
-        persistSettingsMigration(configPath);
-      } else if (storedVersion.isBlank()) {
-        this.settingsMigrationNotice = "Launcher settings were marked for HiCT "
-          + this.launcherVersion
-          + ". Existing user settings were kept.";
-        persistSettingsMigration(configPath);
-      } else {
-        persistSettingsMigration(configPath);
       }
     }
 

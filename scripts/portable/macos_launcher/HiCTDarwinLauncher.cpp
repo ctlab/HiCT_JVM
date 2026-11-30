@@ -109,6 +109,9 @@ int main(int argc, char* argv[]) {
   const std::string data_dir = selected_data_dir(app_home);
   const std::string temp_dir = selected_temp_dir(data_dir);
 
+  if (const char* configured = std::getenv("DATA_DIR"); configured == nullptr || *configured == '\0') {
+    setenv("HICT_LAUNCHER_DEFAULT_DATA_DIR", "1", 1);
+  }
   set_env_if_unset("DATA_DIR", data_dir);
   set_env_if_unset("HICT_APP_HOME", app_home);
   set_env_if_unset("HICT_JAR_PATH", app_home + "/lib/hict.jar");

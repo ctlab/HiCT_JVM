@@ -241,6 +241,7 @@ JAVA_BIN="${APP_HOME}/runtime/bin/java"
 LIB_PATH="${APP_HOME}/runtime/lib:${APP_HOME}/runtime/lib/server:${APP_HOME}/lib:${APP_HOME}/toolchains/linux_x86_64/lib:${GLIBC_DIR}"
 
 if [ -z "${DATA_DIR:-}" ]; then
+  export HICT_LAUNCHER_DEFAULT_DATA_DIR=1
   if [ -n "${HICT_PORTABLE_DATA_DIR:-}" ]; then
     DATA_DIR="${HICT_PORTABLE_DATA_DIR}"
   else
@@ -373,6 +374,7 @@ set -eu
 
 APPDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 if [ -z "${DATA_DIR:-}" ]; then
+  export HICT_LAUNCHER_DEFAULT_DATA_DIR=1
   if [ -n "${APPIMAGE:-}" ]; then
     DATA_DIR="$(CDPATH= cd -- "$(dirname -- "${APPIMAGE}")" && pwd -P)"
   else

@@ -267,6 +267,7 @@ done
 APP_HOME="$(cd -P "$(dirname "${SCRIPT_PATH}")/.." && pwd)"
 
 if [[ -z "${DATA_DIR:-}" ]]; then
+  export HICT_LAUNCHER_DEFAULT_DATA_DIR=1
   if [[ -n "${HICT_PORTABLE_DATA_DIR:-}" ]]; then
     export DATA_DIR="${HICT_PORTABLE_DATA_DIR}"
   else

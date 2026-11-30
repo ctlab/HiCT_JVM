@@ -716,6 +716,7 @@ std::wstring getDataDirectory(const std::wstring &selfPath) {
     return existing;
   }
   const auto selfDir = dirnameOf(selfPath);
+  SetEnvironmentVariableW(L"HICT_LAUNCHER_DEFAULT_DATA_DIR", L"1");
   SetEnvironmentVariableW(L"DATA_DIR", selfDir.c_str());
   return selfDir;
 }

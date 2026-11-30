@@ -16,7 +16,6 @@ import javax.imageio.ImageIO;
 import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JFrame;
-import javax.swing.JSlider;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
@@ -25,6 +24,7 @@ import javax.swing.Timer;
 class LauncherResetAcceptance {
   static Object launcher;
   static JFrame frame;
+  static JDialog settingsWindow;
   static Path output;
   static Process browserSentinel;
   static Process serverSentinel;
@@ -88,6 +88,30 @@ class LauncherResetAcceptance {
     return result;
   }
 
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  static void settingsPage(String name) throws Exception {
+    edt(() -> {
+      invoke("toggleConfiguration");
+      settingsWindow = (JDialog) field("settingsWindow");
+      var panel = settingsWindow.getContentPane();
+      Class page = Class.forName("ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingDescriptor$Page");
+      panel.getClass().getMethod("changePage", page).invoke(panel, Enum.valueOf(page, name));
+      settingsWindow.validate();
+      return null;
+    });
+  }
+
+  static JTextField fieldNamed(Container root, String name) {
+    for (Component child : root.getComponents()) {
+      if (child instanceof JTextField field && name.equals(field.getName())) return field;
+      if (child instanceof Container container) {
+        var match = fieldNamed(container, name);
+        if (match != null) return match;
+      }
+    }
+    return null;
+  }
+
   static void awaitButton(String label) throws Exception {
     long timeout = System.nanoTime() + 10_000_000_000L;
     while (System.nanoTime() < timeout) {
@@ -112,10 +136,11 @@ class LauncherResetAcceptance {
 
   static void confirm(String action, String title, boolean accept, String screenshot) throws Exception {
     JButton target = edt(() -> {
-      var b = button(frame, action);
+      var b = button(settingsWindow, action);
       require(b != null && b.isEnabled() && b.isShowing(), "Missing visible enabled action: " + action);
+      b.scrollRectToVisible(new java.awt.Rectangle(0, 0, b.getWidth(), b.getHeight()));
       var bounds = new java.awt.Rectangle(b.getLocationOnScreen(), b.getSize());
-      require(frame.getBounds().contains(bounds), "Action is outside the Launcher window: " + action + " " + bounds);
+      require(settingsWindow.getBounds().contains(bounds), "Action is outside the Settings window: " + action + " " + bounds);
       return b;
     });
     SwingUtilities.invokeLater(target::doClick);
@@ -132,9 +157,9 @@ class LauncherResetAcceptance {
     }
     require(dialog != null, "Confirmation did not open: " + title);
     final var confirmedDialog = dialog;
-    require(edt(() -> confirmedDialog.isModal() && confirmedDialog.getOwner() == frame), "Dialog must be modal and parented");
+    require(edt(() -> confirmedDialog.isModal() && confirmedDialog.getOwner() == settingsWindow), "Dialog must be modal and parented");
     Thread.sleep(100);
-    ImageIO.write(new Robot().createScreenCapture(edt(() -> frame.getBounds())), "png", output.resolve(screenshot).toFile());
+    ImageIO.write(new Robot().createScreenCapture(edt(() -> settingsWindow.getBounds())), "png", output.resolve(screenshot).toFile());
     edt(() -> { button(confirmedDialog, accept ? "OK" : "Cancel").doClick(); return null; });
     edt(() -> null);
   }
@@ -154,9 +179,9 @@ class LauncherResetAcceptance {
         invoke("showWindow");
         frame = (JFrame) field("frame");
         ((Timer) field("statusTimer")).stop();
-        ((JButton) field("configureButton")).doClick();
         return null;
       });
+      settingsPage("ADVANCED");
       var fields = (Map<String, JTextField>) field("fields");
       require(!fields.containsKey("VXPORT") && !fields.containsKey("WEBUI_PORT"), "Legacy port fields are still visible");
       require(edt(() -> fields.get("HICT_PORT").getText()).equals(System.getenv("HICT_PORT")), "Saved WebUI port did not migrate");
@@ -166,25 +191,24 @@ class LauncherResetAcceptance {
       edt(() -> {
         fields.get("DATA_DIR").setText(expectedData);
         fields.get("PROCESSED_DIR").setText(expectedProcessed);
-        fields.get("TILE_SIZE").setText("1024");
         fields.get("HICT_JAVA_OPTS").setText("-Xmx7g");
-        ((JSlider) field("logLevelSlider")).setValue(4);
-        button(frame, "Save settings").doClick();
+        invoke("saveSettings");
         return null;
       });
       Properties before = settings();
-      confirm("Reset JVM settings", "Reset JVM settings", false, "jvm-cancel.png");
+      confirm("Reset all Launcher settings…", "Reset all Launcher settings", false, "jvm-cancel.png");
       require(settings().equals(before) && persisted().equals(before), "Cancel changed JVM settings");
       results.add("JVM reset cancellation leaves memory and persisted settings unchanged");
-      confirm("Reset JVM settings", "Reset JVM settings", true, "jvm-confirm.png");
+      confirm("Reset all Launcher settings…", "Reset all Launcher settings", true, "jvm-confirm.png");
       Properties after = settings();
       require(expectedData.equals(after.getProperty("DATA_DIR")), "JVM reset changed DATA_DIR");
       require(expectedProcessed.equals(after.getProperty("PROCESSED_DIR")), "JVM reset changed PROCESSED_DIR");
-      require("512".equals(after.getProperty("TILE_SIZE")), "JVM reset ignored TILE_SIZE environment default");
-      require(after.getProperty("HICT_JAVA_OPTS").isEmpty(), "JVM override not cleared");
-      require("WARN".equals(after.getProperty("logLevel")), "JVM reset ignored HICT_LOG_LEVEL environment default");
+      require("512".equals(edt(() -> fields.get("TILE_SIZE").getText())), "JVM reset ignored TILE_SIZE environment lock");
+      require(after.getProperty("HICT_JAVA_OPTS", "").isEmpty(), "JVM override not cleared");
+      require("WARN".equals(edt(() -> field("logLevel"))), "JVM reset ignored HICT_LOG_LEVEL environment lock");
       require(after.equals(persisted()), "JVM reset did not persist");
       results.add("JVM reset restores defaults, including environment log level, retaining data locations");
+      settingsPage("ADVANCED");
       // Owned inert processes verify lifecycle separation without opening a
       // browser profile or risking a user's real server/assembly session.
       browserSentinel = new ProcessBuilder("sleep", "60").start();
@@ -196,11 +220,11 @@ class LauncherResetAcceptance {
         serverField.set(launcher, serverSentinel);
         return null;
       });
-      confirm("Reset WebUI settings and cache", "Reset WebUI", false, "webui-cancel.png");
+      confirm("Reset WebUI settings and cache…", "Reset WebUI", false, "webui-cancel.png");
       require(settings().equals(after) && persisted().equals(after), "Cancel changed WebUI reset flags");
       require(browserSentinel.isAlive() && serverSentinel.isAlive(), "Cancel stopped a process");
       results.add("WebUI reset cancellation leaves settings unchanged");
-      confirm("Reset WebUI settings and cache", "Reset WebUI", true, "webui-confirm.png");
+      confirm("Reset WebUI settings and cache…", "Reset WebUI", true, "webui-confirm.png");
       long deadline = System.nanoTime() + 10_000_000_000L;
       while (!"true".equals(settings().getProperty("resetBrowser.tauri")) && System.nanoTime() < deadline) Thread.sleep(20);
       Properties reset = settings();
@@ -213,41 +237,36 @@ class LauncherResetAcceptance {
       require(!browserSentinel.isAlive() && serverSentinel.isAlive(), "Reset must stop only the browser process");
       results.add("WebUI confirmation persists both engine reset flags without modifying JVM settings");
       results.add("WebUI reset stops a tracked browser sentinel, retaining the server sentinel");
-      edt(() -> { frame.setSize(frame.getMinimumSize()); frame.validate(); return null; });
-      confirm("Reset JVM settings", "Reset JVM settings", false, "minimum-window-confirmation.png");
+      edt(() -> { settingsWindow.setSize(settingsWindow.getMinimumSize()); settingsWindow.validate(); return null; });
+      settingsPage("ADVANCED");
       edt(() -> {
-        for (var text : List.of("Save settings", "Reset JVM settings", "Reset WebUI settings and cache")) {
-          var b = button(frame, text);
-          require(frame.getBounds().contains(new java.awt.Rectangle(b.getLocationOnScreen(), b.getSize())),
-            "Minimum-size window hides action: " + text);
-        }
-        ((JButton) field("configureButton")).doClick();
-        require(!((Container) field("configurationPanel")).isVisible(), "Configuration did not close");
-        ((JButton) field("configureButton")).doClick();
-        require(expectedData.equals(fields.get("DATA_DIR").getText()), "Toggling configuration lost fields");
+        var tile = fieldNamed(settingsWindow, "TILE_SIZE");
+        require(tile != null && !tile.isEditable(), "Environment override is not read-only");
+        var jvm = fieldNamed(settingsWindow, "HICT_JAVA_OPTS");
+        require(jvm != null && jvm.isEditable(), "Missing JVM override editor");
+        var horizontal = (javax.swing.JScrollPane) SwingUtilities.getAncestorOfClass(javax.swing.JScrollPane.class, jvm);
+        require(horizontal != null && horizontal.getHorizontalScrollBarPolicy() == javax.swing.JScrollPane.HORIZONTAL_SCROLLBAR_NEVER,
+          "Settings permit horizontal scrolling");
+        jvm.scrollRectToVisible(new java.awt.Rectangle(0, 0, jvm.getWidth(), jvm.getHeight()));
+        require(!button(settingsWindow, "Save").isEnabled(), "Unchanged settings could be saved");
+        jvm.setText("-Xmx2g");
+        require(button(settingsWindow, "Save").isEnabled(), "Editing did not enable Save");
         return null;
       });
-      Thread.sleep(100);
-      ImageIO.write(new Robot().createScreenCapture(edt(() -> frame.getBounds())), "png", output.resolve("minimum-window.png").toFile());
+      ImageIO.write(new Robot().createScreenCapture(edt(() -> settingsWindow.getBounds())), "png",
+        output.resolve("minimum-window.png").toFile());
+      edt(() -> { button(settingsWindow, "Cancel").doClick(); return null; });
+      require(!settingsWindow.isDisplayable() && persisted().getProperty("HICT_JAVA_OPTS", "").isEmpty(),
+        "Settings Cancel changed the committed properties");
+      results.add("Minimum-size Settings keep environment overrides read-only and Cancel discards edits");
+      settingsPage("ADVANCED");
       edt(() -> {
-        var lastField = fields.get("HICT_JAVA_OPTS");
-        var scroll = (javax.swing.JScrollPane) SwingUtilities.getAncestorOfClass(javax.swing.JScrollPane.class, lastField);
-        scroll.getVerticalScrollBar().setValue(scroll.getVerticalScrollBar().getMaximum());
+        fieldNamed(settingsWindow, "HICT_JAVA_OPTS").setText("-Xmx2g");
+        button(settingsWindow, "Save").doClick();
         return null;
       });
-      Thread.sleep(100);
-      ImageIO.write(new Robot().createScreenCapture(edt(() -> frame.getBounds())), "png", output.resolve("minimum-window-scrolled.png").toFile());
-      edt(() -> {
-        var lastField = fields.get("HICT_JAVA_OPTS");
-        var fieldBounds = new java.awt.Rectangle(lastField.getLocationOnScreen(), lastField.getSize());
-        require(frame.getBounds().contains(fieldBounds),
-          "Cannot scroll to final field: " + fieldBounds + "; frame=" + frame.getBounds());
-        require(lastField.getWidth() >= 160, "Configuration field is too narrow to edit");
-        return null;
-      });
-      ImageIO.write(new Robot().createScreenCapture(edt(() -> frame.getBounds())), "png", output.resolve("minimum-window-scrolled.png").toFile());
-      results.add("Reset actions remain inside the minimum-size window; configuration toggles retain fields");
-      results.add("Final JVM configuration field is reachable by scrolling at minimum window size");
+      require("-Xmx2g".equals(persisted().getProperty("HICT_JAVA_OPTS")), "Settings Save did not persist the edit");
+      results.add("Settings Save persists the changed value and closes the window");
       require(launchBrowserFixture("exit 0"), "Clean GUI handoff was rejected");
       require("true".equals(persisted().getProperty("resetBrowser.electron")), "Handoff erased an unacknowledged reset");
       results.add("Clean GUI handoff without acknowledgement retains pending reset");
@@ -270,7 +289,9 @@ class LauncherResetAcceptance {
         var serverField = launcher.getClass().getDeclaredField("serverProcess");
         serverField.setAccessible(true);
         serverField.set(launcher, null);
-        ((javax.swing.JCheckBox) field("openAfterStartCheckbox")).setSelected(false);
+        var browserStart = launcher.getClass().getDeclaredField("openAfterStart");
+        browserStart.setAccessible(true);
+        browserStart.setBoolean(launcher, false);
         fields.get("HICT_JAVA_OPTS").setText("-Xmx2g");
         fields.get("HICT_BIND_HOST").setText("127.0.0.1");
         ((Timer) field("statusTimer")).start();
@@ -307,7 +328,6 @@ class LauncherResetAcceptance {
       results.add("Launcher starts the real packaged server, serves its version, and Stop terminates the owned process tree");
       deadline = System.nanoTime() + 10_000_000_000L;
       awaitButton("Start HiCT");
-      require(edt(() -> !((javax.swing.JPanel) field("configurationPanel")).isVisible()), "Stop left configuration open");
       require(edt(() -> !((javax.swing.JTextArea) field("logArea")).isShowing()), "Stop left the log drawer visible");
       require(edt(() -> {
         var start = (JButton) field("startButton");

@@ -45,8 +45,7 @@ def main():
     )
     env.update(
         HICT_APP_HOME=str(out),
-        DATA_DIR=str(out / "data"),
-        PROCESSED_DIR=str(out / "processed"),
+        HICT_PORTABLE_DATA_DIR=str(out / "data"),
         HICT_LAUNCHER_CONFIG=str(out / "launcher.properties"),
         HICT_LOG_LEVEL="WARN",
         TILE_SIZE="512",

@@ -1,7 +1,9 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.core;
 
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Objects;
@@ -81,8 +83,20 @@ public final class LauncherSettingsStore {
   }
 
   public static void write(Path config, Properties settings) throws IOException {
-    try (var stream = Files.newOutputStream(config)) {
-      settings.store(stream, "HiCT portable launcher settings");
+    Path target = config.toAbsolutePath().normalize();
+    if (Files.isSymbolicLink(target) && Files.exists(target)) target = target.toRealPath();
+    var temporary = Files.createTempFile(target.getParent(), ".hict-settings-", ".tmp");
+    try {
+      try (var stream = Files.newOutputStream(temporary)) {
+        settings.store(stream, "HiCT portable launcher settings");
+      }
+      try {
+        Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      } catch (AtomicMoveNotSupportedException unsupported) {
+        Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+      }
+    } finally {
+      Files.deleteIfExists(temporary);
     }
   }
 

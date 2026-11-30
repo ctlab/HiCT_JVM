@@ -8,7 +8,8 @@ import java.awt.RenderingHints;
 import javax.swing.Icon;
 
 public enum LauncherIcon implements Icon {
-  LOG, SETTINGS, ABOUT, OPEN_FOLDER, COPY;
+
+  LOG, SETTINGS, ABOUT, OPEN_FOLDER, COPY, NETWORK, PERFORMANCE, TOOLS, UPDATES, INSTALLATION, ADVANCED;
 
   @Override public int getIconWidth() { return 16; }
   @Override public int getIconHeight() { return 16; }
@@ -43,6 +44,39 @@ public enum LauncherIcon implements Icon {
           icon.drawPolyline(new int[]{13, 13, 2, 2, 7}, new int[]{8, 14, 14, 3, 3}, 5);
           icon.drawPolyline(new int[]{9, 14, 14}, new int[]{1, 1, 6}, 3);
           icon.drawLine(14, 1, 7, 8);
+        }
+        case NETWORK -> {
+          icon.drawRect(5, 1, 6, 4);
+          icon.drawLine(8, 5, 8, 9);
+          icon.drawLine(3, 9, 13, 9);
+          icon.drawRect(1, 11, 4, 4);
+          icon.drawRect(11, 11, 4, 4);
+        }
+        case PERFORMANCE -> {
+          icon.drawArc(1, 3, 14, 14, 0, 180);
+          icon.drawLine(1, 10, 15, 10);
+          icon.drawLine(8, 10, 11, 6);
+        }
+        case TOOLS -> {
+          icon.drawOval(2, 1, 7, 7);
+          icon.drawLine(7, 7, 14, 14);
+          icon.drawLine(5, 8, 11, 14);
+          icon.drawLine(11, 14, 14, 14);
+        }
+        case UPDATES -> {
+          icon.drawOval(1, 1, 14, 14);
+          icon.drawPolyline(new int[]{5, 8, 11}, new int[]{7, 4, 7}, 3);
+          icon.drawLine(8, 5, 8, 12);
+        }
+        case INSTALLATION -> {
+          icon.drawRect(2, 5, 12, 9);
+          icon.drawPolyline(new int[]{2, 4, 12, 14}, new int[]{5, 1, 1, 5}, 4);
+          icon.drawLine(6, 9, 10, 9);
+        }
+        case ADVANCED -> {
+          icon.drawPolyline(new int[]{5, 2, 5}, new int[]{5, 8, 11}, 3);
+          icon.drawLine(9, 4, 7, 12);
+          icon.drawPolyline(new int[]{11, 14, 11}, new int[]{5, 8, 11}, 3);
         }
         case COPY -> {
           icon.drawRoundRect(5, 5, 9, 10, 2, 2);

@@ -4,6 +4,7 @@ import com.formdev.flatlaf.util.UIScale;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.Theme;
+import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingDescriptor.Page;
 
 import java.awt.Component;
 import java.awt.Container;
@@ -39,6 +40,9 @@ final class LauncherLayoutTest {
         .redirectErrorStream(true).redirectOutput(output.toFile());
       process.environment().keySet().removeIf(key -> key.startsWith("HICT_") || key.equals("DATA_DIR"));
       process.environment().put("HICT_APP_HOME", home.toString());
+      try (var ephemeral = new java.net.ServerSocket(0)) {
+        process.environment().put("HICT_PORT", Integer.toString(ephemeral.getLocalPort()));
+      }
       process.environment().put("HICT_LAUNCHER_CONFIG", home.resolve("launcher.properties").toString());
       var child = process.start();
       try {
@@ -61,8 +65,11 @@ final class LauncherLayoutTest {
           var main = launcher.createMainPanel();
           var name = "-" + args[1] + "-" + width + ".png";
           checkAndCapture(main, width, Path.of(args[0], "home" + name));
-          launcher.toggleConfiguration();
-          checkAndCapture(main, width, Path.of(args[0], "configuration" + name));
+          var settings = launcher.createSettingsPanel(() -> {});
+          for (Page page : Page.values()) {
+            settings.changePage(page);
+            checkAndCapture(settings, width, Path.of(args[0], page.name().toLowerCase(java.util.Locale.ROOT) + name));
+          }
         }
       });
     } catch (Throwable error) {

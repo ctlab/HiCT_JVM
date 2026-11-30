@@ -6,6 +6,8 @@
 
 ### Start HiCT and connect
 
+- Move Launcher settings into a searchable window with hardware-aware performance presets and inline validation.
+
 - Give the Launcher one Start or Open action, a collapsible log, a copyable address, and a layout that follows system scaling.
 
 - Serve the map viewer and API on one port, with a single Port field in the Launcher and a prefilled server address when joining a running session. Set distinct `VXPORT` and `WEBUI_PORT` values to keep the legacy two-port layout.
