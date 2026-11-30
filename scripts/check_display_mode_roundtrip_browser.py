@@ -16,6 +16,7 @@ from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from sequence_browser_harness import BrowserCheck, configure_test_api
+from browser_review_helpers import select_visualization_source
 
 
 def main():
@@ -214,9 +215,7 @@ def main():
                     expected_graph,
                 )
                 check.settle()
-                page.get_by_role(
-                    "group", name="Visualization source", exact=True
-                ).get_by_role("button", name="Secondary", exact=True).click()
+                select_visualization_source(page, "SECONDARY")
                 check.settle()
                 baseline_primary = tile("PRIMARY")
                 baseline_secondary = tile("SECONDARY")

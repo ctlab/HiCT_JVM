@@ -14,6 +14,7 @@ import threading
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 from sequence_browser_harness import BrowserCheck, HictTestServer, configure_test_api
+from browser_review_helpers import select_visualization_source
 
 
 def main():
@@ -369,9 +370,7 @@ def main():
                   await m.reloadTilesFromBackend();window.dispatchEvent(new CustomEvent('hict:render-pipeline-changed'));}"""
                 )
                 check.settle()
-                page.get_by_role(
-                    "group", name="Visualization source", exact=True
-                ).get_by_role("button", name="Secondary", exact=True).click()
+                select_visualization_source(page, "SECONDARY")
                 check.settle()
                 hist = ready()
                 label = hist.locator("svg").get_attribute("aria-label")

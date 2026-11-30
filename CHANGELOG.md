@@ -54,6 +54,7 @@
 
 ### Fixes
 
+- Preserve saved two-source rendering graphs and their histogram controls when selecting a layer.
 - Keep the desktop top bar on one row, with a readable search box and the full source name in the chip tooltip.
 - Use a single Continue button for a running map session, and show one copyable Launcher address.
 - Refresh the layer controls after attachment and fit each Hi-C map to its own signal. Hide contact controls on dotplot layers.

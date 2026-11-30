@@ -137,7 +137,7 @@ def main():
             positions = page.evaluate(
                 """()=>({
                 layout:document.querySelector('[aria-label="Sequence overlay view"]').getBoundingClientRect().bottom,
-                source:document.querySelector('[aria-label="Visualization source"]').getBoundingClientRect().top})"""
+                source:document.querySelector('[aria-label="Triangle to edit"]').getBoundingClientRect().top})"""
             )
             assert positions["layout"] < positions["source"], positions
             results["checks"].append({"overlayMinimapAndLayout": mini_pixels()})

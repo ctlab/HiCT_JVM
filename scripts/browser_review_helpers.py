@@ -30,10 +30,15 @@ def link_fasta(page, filename):
     dialog.wait_for(state="hidden")
 
 
-def select_visualization_source(page, source):
+def visualization_source_row(page, source):
     if source not in ("PRIMARY", "SECONDARY"):
         raise ValueError(f"Unknown visualization source: {source}")
-    button = page.get_by_role("group", name="Visualization source", exact=True).get_by_role(
-        "button", name=source.title(), exact=True)
-    button.click()
-    assert button.get_attribute("aria-pressed") == "true", source
+    rows = page.get_by_role("listbox", name="Layer stack, top layer first").get_by_role("option")
+    assembly = page.locator(".anchor")
+    return rows.filter(has=assembly) if source == "PRIMARY" else rows.filter(has_not=assembly)
+
+
+def select_visualization_source(page, source):
+    row = visualization_source_row(page, source)
+    row.locator(".thumb").click()
+    assert row.get_attribute("aria-selected") == "true", source

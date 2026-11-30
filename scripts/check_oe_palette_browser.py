@@ -17,6 +17,7 @@ import time
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 from sequence_browser_harness import BrowserCheck, HictTestServer, configure_test_api
+from browser_review_helpers import select_visualization_source, visualization_source_row
 
 
 def main():
@@ -459,9 +460,7 @@ def main():
                     assert post("/render_pipeline/get") == editor_expected, post(
                         "/render_pipeline/get"
                     )
-                    page.get_by_role(
-                        "group", name="Visualization source", exact=True
-                    ).get_by_role("button", name="Secondary", exact=True).click()
+                    select_visualization_source(page, "SECONDARY")
                     check.settle()
                     editor_observed = post("/render_pipeline/get")
                     editor_signal_options={k:v for k,v in options().items() if k!="colormap"}
@@ -488,11 +487,7 @@ def main():
                         assert {k:v for k,v in options().items() if k!="colormap"}==editor_signal_options
                         assert post("/render_pipeline/get") == editor_observed
                         assert tile("SECONDARY").tobytes() == secondary_pixels
-                        expect(
-                            page.get_by_role(
-                                "group", name="Visualization source", exact=True
-                            ).get_by_role("button", name="Secondary", exact=True)
-                        ).to_have_attribute("aria-pressed", "true")
+                        expect(visualization_source_row(page, "SECONDARY")).to_have_attribute("aria-selected", "true")
 
                     def active_editor():
                         editor_open()
@@ -563,12 +558,7 @@ def main():
                         ).last.click()
                         expect(editor).not_to_be_visible()
                         page.screenshot(path=str(out / "active-oe-preview.png"))
-                        sources = page.get_by_role(
-                            "group", name="Visualization source", exact=True
-                        )
-                        sources.get_by_role(
-                            "button", name="Primary", exact=True
-                        ).click()
+                        select_visualization_source(page, "PRIMARY")
                         check.settle()
                         page.locator(".threshold-compact-card").get_by_role(
                             "combobox", name="O/E palette", exact=True
@@ -727,12 +717,7 @@ def main():
                     )
 
                     def sidebar_presets_and_mode_guard():
-                        sources = page.get_by_role(
-                            "group", name="Visualization source", exact=True
-                        )
-                        sources.get_by_role(
-                            "button", name="Primary", exact=True
-                        ).click()
+                        select_visualization_source(page, "PRIMARY")
                         check.settle()
                         page.locator(".threshold-compact-card").get_by_role(
                             "combobox", name="O/E palette", exact=True

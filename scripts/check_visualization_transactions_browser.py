@@ -15,6 +15,7 @@ import threading
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 from sequence_browser_harness import BrowserCheck, HictTestServer, configure_test_api
+from browser_review_helpers import select_visualization_source
 
 
 def main():
@@ -142,9 +143,7 @@ def main():
                     page.locator("#gradient-apply-button").click()
 
             def choose_source(source):
-                page.get_by_role(
-                    "group", name="Visualization source", exact=True
-                ).get_by_role("button", name=source, exact=True).click()
+                select_visualization_source(page, source.upper())
                 check.settle()
 
             def hold(path, predicate=lambda body: True):

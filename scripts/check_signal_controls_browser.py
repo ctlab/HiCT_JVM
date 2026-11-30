@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 from sequence_browser_harness import BrowserCheck, configure_test_api
+from browser_review_helpers import select_visualization_source
 
 
 def main():
@@ -305,8 +306,7 @@ def main():
                 args.api,
             )
             check.settle()
-            sources = page.get_by_role("group", name="Visualization source", exact=True)
-            sources.get_by_role("button", name="Primary", exact=True).click()
+            select_visualization_source(page, "PRIMARY")
             page.get_by_role("button", name="Upper triangle", exact=True).click()
             targets = page.get_by_label(
                 "Rendering pipeline colormap target", exact=True
@@ -356,7 +356,7 @@ def main():
                 node["startColor"] = "#ffffff7f"
                 node["endColor"] = "#0000ffff"
             assert pipeline() == expected, (pipeline(), expected)
-            sources.get_by_role("button", name="Secondary", exact=True).click()
+            select_visualization_source(page, "SECONDARY")
             page.wait_for_function(
                 "document.querySelector('[aria-label=\"Upper signal threshold\"]').value === '11'"
             )
@@ -391,7 +391,7 @@ def main():
                     "test": "Source, triangle, individual colormap, linked ranges and both swap controls preserve exact signals and isolate displayed colors"
                 }
             )
-            sources.get_by_role("button", name="Primary", exact=True).click()
+            select_visualization_source(page, "PRIMARY")
             check.settle()
             if link.get_attribute("aria-pressed") != "true":
                 link.click()
