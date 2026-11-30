@@ -994,6 +994,30 @@ tasks.register<Test>("testNativeProcessingBaseline") {
   }
 }
 
+val packagedCodecJar = providers.gradleProperty("hictPackagedCodecJar").map { file(it) }
+tasks.register<Test>("testPackagedChunkCodec") {
+  group = "verification"
+  description = "Run chunk codec parity using the classes and HDF5 natives in a portable package."
+  dependsOn("testClasses")
+  testClassesDirs = sourceSets["test"].output.classesDirs
+  classpath = files(packagedCodecJar) + sourceSets["test"].output +
+    (configurations["testRuntimeClasspath"] - configurations["runtimeClasspath"])
+  useJUnitPlatform()
+  filter { includeTestsMatching("*ChunkCodecParityTest") }
+  doFirst {
+    val jar = packagedCodecJar.orNull?.takeIf { it.isFile }
+      ?: throw GradleException("Set -PhictPackagedCodecJar to the portable package's lib/hict.jar")
+    systemProperty("hict.test.packagedCodecJar", jar.absolutePath)
+    workingDir = temporaryDir
+    listOf("HICT_JHDF5_NATIVE_ARCHIVE", "HICT_JHDF5_NATIVES_ARCHIVE", "HICT_APP_HOME", "HICT_JAR_PATH")
+      .forEach { environment.remove(it) }
+    if (jar.parentFile.name == "lib") {
+      environment("HICT_APP_HOME", jar.parentFile.parentFile.absolutePath)
+    }
+    testLogging.showStandardStreams = true
+  }
+}
+
 tasks.register("benchmarkNativeProcessingBaseline") {
   group = "verification"
   description = "Compatibility alias for benchmarkNativeProcessingAvx2."

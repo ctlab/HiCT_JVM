@@ -583,6 +583,14 @@ jobs:
           HICT_SKIP_GRADLE: "1"
         run: ./scripts/portable/build_portable_linux.sh
 
+      - name: Verify chunk codec in the Linux package
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          if [[ "${HICT_LINUX_ABI_MODE:-glibc217}" == "musl-static" ]]; then version+="-musl"; fi
+          jar="${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-linux-x86_64/lib/hict.jar"
+          ./gradlew testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
+
       - name: Build Linux AppImage on Ubuntu
         if: ${{ github.event_name == 'release' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_linux_appimage == 'true') }}
         env:
@@ -1222,6 +1230,15 @@ jobs:
         shell: pwsh
         run: .\scripts\portable\build_portable_windows.ps1
 
+      - name: Verify chunk codec in the Windows package
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
+          $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
+          $jar = Join-Path $root "HiCT-$version-windows-x86_64/lib/hict.jar"
+          .\gradlew.bat testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Exercise both Windows packages with a redirected runtime
         shell: pwsh
         run: |
@@ -1570,6 +1587,13 @@ jobs:
 
       - name: Build macOS Apple Silicon portable package
         run: ./scripts/portable/build_portable_darwin_arm64.sh
+      - name: Verify chunk codec in the macOS Apple Silicon package
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          jar="${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-arm64/lib/hict.jar"
+          ./gradlew testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
+
       - name: Preserve macOS Apple Silicon compatibility audit
         if: always()
         uses: actions/upload-artifact@v6
@@ -1828,6 +1852,13 @@ jobs:
 
       - name: Build macOS Intel portable package
         run: ./scripts/portable/build_portable_darwin_x86_64.sh
+      - name: Verify chunk codec in the macOS Intel package
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          jar="${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-x86_64/lib/hict.jar"
+          ./gradlew testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
+
       - name: Preserve macOS Intel compatibility audit
         if: always()
         uses: actions/upload-artifact@v6
