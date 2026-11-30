@@ -7,6 +7,7 @@
 - Serve the map viewer and API on one port, with a single Port field in the Launcher and a prefilled server address when joining a running session. Set distinct `VXPORT` and `WEBUI_PORT` values to keep the legacy two-port layout.
 - Show the single-port SSH forwarding example in the portable release notes.
 - Keep Launcher console logs available after a manual stop or startup failure.
+- Continue the running map session from the empty workspace. Fit attached contact maps to their own visible signal, show only applicable controls, and keep the desktop navigation on one row.
 - Show the packaged version and WebUI revision in About.
 - Show the release and both source revisions in `--version`. Keep runtime libraries and temporary conversion files out of file pickers.
 - Add section links to the bundled user guide and keep notifications behind active dialogs.

@@ -339,6 +339,12 @@ class LauncherResetAcceptance {
       var crashingServer = edt(() -> (Process) field("serverProcess"));
       require(crashingServer != null && crashingServer.isAlive() && crashingServer.pid() != owned.pid(),
         "Unexpected-exit check must target the fresh Launcher-owned child");
+      deadline = System.nanoTime() + 15_000_000_000L;
+      while (!edt(() -> field("readyProcess") == crashingServer) && System.nanoTime() < deadline) {
+        Thread.sleep(20);
+      }
+      require(edt(() -> field("readyProcess") == crashingServer),
+        "Launcher did not register that the restarted server was ready");
       crashingServer.destroyForcibly();
       require(crashingServer.waitFor(15, java.util.concurrent.TimeUnit.SECONDS), "Test child did not exit");
       int crashCode = crashingServer.exitValue();
@@ -381,13 +387,10 @@ class LauncherResetAcceptance {
         return null;
       });
       deadline = System.nanoTime() + 15_000_000_000L;
-      while (!edt(() -> field("lastExitCode") != null && button(frame, "View console log").isShowing())
+      while (!edt(() -> field("lastExitCode") != null && ((Component) field("logArea")).isShowing())
         && System.nanoTime() < deadline) Thread.sleep(20);
       edt(() -> {
         require(field("lastExitCode") instanceof Integer code && code != 0, "Expected failed child exit");
-        var logs = button(frame, "View console log");
-        require(logs.isShowing(), "Failed session hides console access");
-        logs.doClick();
         var console = (javax.swing.JTextArea) field("logArea");
         require(console.isShowing() && console.getText().contains("Unrecognized VM option")
           && console.getText().contains("exited with code " + field("lastExitCode")), "Failed child diagnostics missing");

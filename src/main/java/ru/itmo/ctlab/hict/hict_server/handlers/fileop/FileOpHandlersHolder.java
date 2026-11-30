@@ -54,6 +54,7 @@ import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.AssemblyInfoDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.fasta.FastaLinkResponseDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.fileop.OpenFileResponseDTO;
+import ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionAvailabilityDTO;
 import ru.itmo.ctlab.hict.hict_server.handlers.tiles.TileHandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.handlers.tiles.RenderPipelineConfig;
 import ru.itmo.ctlab.hict.hict_server.handlers.util.TileStatisticHolder;
@@ -596,8 +597,10 @@ public class FileOpHandlersHolder extends HandlersHolder {
 
     router.get("/session/availability").handler(ctx -> {
       final var map = vertx.sharedData().<String, Object>getLocalMap("hict_server");
+      final boolean available = map.get(PRIMARY_CHUNKED_FILE_KEY) != null;
+      final String filename = available ? (String) map.get("openedFilename") : null;
       ctx.response().putHeader("content-type", "application/json").end(
-        new JsonObject().put("available", map.get(PRIMARY_CHUNKED_FILE_KEY) != null).encode());
+        Json.encode(new SessionAvailabilityDTO(available, filename)));
     });
 
     router.post("/attach").handler(ctx -> {

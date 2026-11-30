@@ -531,7 +531,7 @@ paths:
       operationId: getSessionAvailability
       responses:
         '200':
-          description: Whether a primary contact map is open.
+          description: Whether a primary contact map is open and, when available, its filename.
           content:
             application/json:
               schema:
@@ -539,6 +539,7 @@ paths:
                 required: [available]
                 properties:
                   available: { type: boolean }
+                  filename: { type: string, description: Primary map filename for the current session. }
 
   /attach:
     post:
