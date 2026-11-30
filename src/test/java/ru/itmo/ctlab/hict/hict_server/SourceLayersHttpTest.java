@@ -48,6 +48,11 @@ final class SourceLayersHttpTest {
       for (int shift = 0; shift < 32; shift += 8) {
         assertEquals((expected >>> shift) & 255, (actual >>> shift) & 255, 1.0);
       }
+      var paletteSource = "?source=" + identity.getString("id");
+      var paletteOptions = request(api, "/get_visualization_options" + paletteSource, new JsonObject());
+      paletteOptions.getJsonObject("colormap").put("palette", "viridis");
+      request(api, "/set_visualization_options" + paletteSource, paletteOptions);
+      assertEquals(new Color(0x21918c).getRGB(), tile(api, identity.getString("id"), "full").getRGB(0, 0));
       assertEquals("HIC", other.getString("kind"));
       assertEquals(5, layers(api).size());
       assertEquals("dot.hict.hdf5", request(api, "/secondary/status", new JsonObject()).getString("filename"));
@@ -72,6 +77,8 @@ final class SourceLayersHttpTest {
       assertFalse(snapshot(api).getJsonObject("primary").getString("agp").contains("\t-"));
       request(api, "/session/restore", snapshot);
       assertEquals(saved, snapshot(api).getJsonArray("layers"));
+      assertEquals("viridis", request(api, "/get_visualization_options" + paletteSource, new JsonObject())
+        .getJsonObject("colormap").getString("palette"));
       assertEquals(primary, layers(api).getJsonObject(0).getString("id"));
       var legacy = snapshot.copy();
       legacy.remove("layers");

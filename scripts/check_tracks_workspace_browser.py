@@ -54,10 +54,6 @@ with h5py.File(sys.argv[1],'r+') as f:
                 configure_test_api(page, api.url)
                 check=BrowserCheck(page,out);dialog=page.locator('.track-manager-root [role=dialog]').first
                 def manager():check.menu('View','1D tracks…');dialog.wait_for()
-                def tab(name):
-                    if dialog.get_by_role('heading',name=name,exact=True).is_visible(): return
-                    close();check.menu('View',name+'…');dialog.wait_for()
-                    if name=='1D tracks': dialog.get_by_label('Add track',exact=True).select_option('weights')
                 def close():dialog.get_by_role('button',name='Close',exact=True).click();dialog.wait_for(state='hidden');check.settle()
                 def browse(title,filename):
                     dialog.get_by_role('button',name='Browse…',exact=True).click()
@@ -78,10 +74,9 @@ with h5py.File(sys.argv[1],'r+') as f:
                     def tabs():
                         expect(dialog.get_by_role('tab')).to_have_count(0)
                         expect(dialog.get_by_role('button',name='Attach',exact=True)).not_to_be_visible()
-                        tab('Sources and layers')
-                        expect(dialog.get_by_role('button',name='Attach',exact=True)).to_be_visible()
-                        expect(dialog.get_by_label('Track file',exact=True)).not_to_be_visible()
-                        tab('1D tracks')
+                        close();check.menu('View','Layers…')
+                        expect(page.get_by_role('listbox',name='Layer stack, top layer first',exact=True)).to_be_focused()
+                        expect(dialog).to_be_hidden();manager()
                         dialog.get_by_label('Add track',exact=True).select_option('file')
                         dialog.get_by_label('Display name',exact=True).fill('Workspace annotations')
                     check.step('separate-track-and-source-managers',tabs)
@@ -96,10 +91,11 @@ with h5py.File(sys.argv[1],'r+') as f:
                         dialog.get_by_label('Add track',exact=True).select_option('weights')
                         expect(dialog.locator('#track-weight-source option[value=SECONDARY]')).to_be_disabled()
                         button=dialog.get_by_role('button',name='Add weights',exact=True);button.click();expect(button).to_be_disabled();expect(dialog.get_by_role('textbox',name='Track name for Map weights - Primary',exact=True)).to_be_visible()
-                        tab('Sources and layers');browse('Select secondary data source','workspace-secondary.hict.hdf5')
-                        dialog.get_by_role('button',name='Attach',exact=True).click()
-                        expect(dialog.get_by_text('Attached: workspace-secondary.hict.hdf5',exact=True)).to_be_visible()
-                        tab('1D tracks');dialog.get_by_label('Weights from',exact=True).select_option('SECONDARY');button.click();expect(button).to_be_disabled();expect(dialog.get_by_role('textbox',name='Track name for Map weights - Secondary',exact=True)).to_be_visible()
+                        close();check.menu('View','Layers…')
+                        attached=check.add_layer('workspace-secondary.hict.hdf5');assert attached.ok,attached.text()
+                        expect(check.layer_row('workspace-secondary.hict.hdf5')).to_be_visible()
+                        manager();dialog.get_by_label('Add track',exact=True).select_option('weights')
+                        dialog.get_by_label('Weights from',exact=True).select_option('SECONDARY');button.click();expect(button).to_be_disabled();expect(dialog.get_by_role('textbox',name='Track name for Map weights - Secondary',exact=True)).to_be_visible()
                         assert len(json.loads(api.http('/tracks/list',{})))==3
                     check.step('source-attachment-and-add-weights-for-both-maps',source_and_weights)
                     def signal():
@@ -166,18 +162,23 @@ with h5py.File(sys.argv[1],'r+') as f:
                     def fitting():
                         for width,height in [(1440,1000),(1024,768),(800,600)]:
                             page.set_viewport_size({'width':width,'height':height})
-                            for name in ['1D tracks','Sources and layers']:
-                                tab(name)
-                                page.wait_for_function("""()=>{const d=document.querySelector('.track-manager-root .modal-content'),b=d?.querySelector('.modal-body');if(!d||!b)return false;const r=d.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1&&r.left>=0&&r.right<=innerWidth+1&&b.scrollWidth<=b.clientWidth+1;}""")
-                                page.screenshot(path=str(out/f'manager-{width}-{name.split()[0]}.png'))
+                            page.wait_for_function("""()=>{const d=document.querySelector('.track-manager-root .modal-content'),b=d?.querySelector('.modal-body');if(!d||!b)return false;const r=d.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight+1&&r.left>=0&&r.right<=innerWidth+1&&b.scrollWidth<=b.clientWidth+1;}""")
+                            page.screenshot(path=str(out/f'manager-{width}-1D.png'))
+                            close();check.menu('View','Layers…')
+                            stack=page.get_by_role('listbox',name='Layer stack, top layer first',exact=True)
+                            expect(stack).to_be_focused()
+                            assert stack.evaluate('element => element.scrollWidth <= element.clientWidth + 1')
+                            page.screenshot(path=str(out/f'manager-{width}-layers.png'));manager()
                         page.set_viewport_size({'width':1440,'height':1000})
                     check.step('manager-fits-three-window-sizes-without-horizontal-clipping',fitting)
                     def layers():
-                        tab('Sources and layers');dialog.get_by_role('button',name='Borders and labels…',exact=True).click();dialog.wait_for(state='hidden')
+                        close();check.menu('View','Layers…')
                         control=page.get_by_role('button',name='Borders & labels',exact=True)
+                        if control.get_attribute('aria-expanded')=='false':control.click()
+                        control.focus()
                         expect(control).to_have_attribute('aria-expanded','true');expect(control).to_be_focused()
                         control.click();page.get_by_role('button',name='Hide side panel',exact=True).click()
-                        manager();tab('Sources and layers');dialog.get_by_role('button',name='Borders and labels…',exact=True).click();dialog.wait_for(state='hidden')
+                        check.menu('View','Layers…');control.click()
                         expect(control).to_have_attribute('aria-expanded','true');expect(control).to_be_focused()
                         control.click();check.settle()
                     check.step('map-layer-action-opens-and-focuses-the-existing-sidebar',layers)

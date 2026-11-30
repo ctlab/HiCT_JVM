@@ -53,32 +53,21 @@ def run_checks(page, url, api, output, primary, secondary, identity):
     page.evaluate("async ([name, url]) => window.__hictBenchmark.open(name, url)", [primary, api])
     check.settle()
     sidebar = page.locator(".sidebar")
-    switches = sidebar.locator(".visualization-source-row")
     upper = sidebar.get_by_role("textbox", name="Upper signal threshold")
     expect(upper).to_be_visible()
     primary_upper = upper.input_value()
 
-    def sources_dialog():
-        check.menu("View", "Sources and layers…")
-        return page.get_by_role("dialog", name="Sources and layers", exact=True)
-
-    def attach(name):
-        dialog = sources_dialog()
-        dialog.get_by_role("button", name="Browse…", exact=True).click()
-        picker = page.get_by_role("dialog", name="Select secondary data source", exact=True)
-        picker.locator(".file-name-cell").get_by_text(name, exact=True).dblclick()
-        picker.wait_for(state="hidden")
-        dialog.get_by_role("button", name="Attach", exact=True).click()
-        expect(switches.get_by_role("button", name="Secondary", exact=True)).to_be_visible(timeout=2000)
-        expect(dialog.get_by_text("Attached: " + name, exact=True)).to_be_visible()
-        dialog.get_by_role("button", name="Close", exact=True).click()
-
-    attach(secondary)
-    expect(upper).to_have_value(primary_upper)
-    switches.get_by_role("button", name="Secondary", exact=True).click()
-    expect(upper).not_to_have_value(primary_upper)
-    secondary_upper = upper.input_value()
+    check.menu("View", "Layers…")
+    attached = check.add_layer(secondary)
+    assert attached.ok, attached.text()
+    expect(check.layer_row(secondary)).to_have_attribute("aria-selected", "true")
+    secondary_limit = sidebar.get_by_role("spinbutton", name="Upper", exact=True)
+    check.settle()
+    sidebar.get_by_role("button", name="Fit levels", exact=True).click()
+    secondary_upper = secondary_limit.input_value()
     assert float(secondary_upper.replace(",", "")) > float(primary_upper.replace(",", ""))
+    check.layer_row(primary).click()
+    expect(upper).to_have_value(primary_upper)
 
     page.set_viewport_size({"width": 1280, "height": 720})
     layout = page.evaluate("""() => {
@@ -97,25 +86,20 @@ def run_checks(page, url, api, output, primary, secondary, identity):
     page.screenshot(path=str(output / "secondary-1280.png"))
     assert layout["oneRow"] and layout["navWidth"] <= 1280, layout
     assert layout["searchWidth"] >= layout["searchMinimum"] - 1, layout
-    assert len(layout["chips"]) == 4 and all(
-        "…" in chip["label"] and chip["title"].endswith(".hict.hdf5")
-        for chip in layout["chips"][:2]
-    ), layout
+    assert len(layout["chips"]) == 4 and "…" in layout["chips"][0]["label"], layout
+    expect(page.get_by_title("Show the Layers panel", exact=True)).to_contain_text("2/2")
+    expect(check.layer_row(secondary)).to_be_visible()
 
-    dialog = sources_dialog()
-    dialog.get_by_role("button", name="Detach", exact=True).click()
-    expect(switches.get_by_role("button", name="Secondary", exact=True)).to_be_hidden(timeout=2000)
-    dialog.get_by_role("button", name="Close", exact=True).click()
-    attach(identity)
-    switches.get_by_role("button", name="Secondary", exact=True).click()
+    check.layer_row(secondary).get_by_title("Remove layer (the file is kept)", exact=True).click()
+    expect(check.layer_row(secondary)).to_have_count(0)
+    attached = check.add_layer(identity, dotplot=True)
+    assert attached.ok, attached.text()
+    expect(check.layer_row(identity)).to_have_attribute("aria-selected", "true")
     expect(sidebar.get_by_text("Displayed signal", exact=True)).to_have_count(0)
     expect(sidebar.get_by_label("Normalization", exact=True)).to_have_count(0)
     expect(sidebar.get_by_text("Square-root coverage", exact=True)).to_have_count(0)
-    assert sidebar.evaluate("""element => {
-      const scrollPane = element.querySelector('.sidebar-panel-content--visualization');
-      const apply = scrollPane.querySelector('.gradient-apply-button');
-      return parseFloat(getComputedStyle(scrollPane).paddingBottom) >= apply.getBoundingClientRect().height;
-    }""")
+    expect(sidebar.get_by_label("Palette", exact=True)).to_be_visible()
+    expect(sidebar.get_by_label("Region outlines", exact=True)).to_be_visible()
     page.screenshot(path=str(output / "identity-controls.png"))
 
     page.reload()
@@ -127,7 +111,7 @@ def run_checks(page, url, api, output, primary, secondary, identity):
     resume.click()
     expect(workspace).to_be_hidden()
     expect(page.locator(".source-details").get_by_title(primary)).to_be_visible()
-    expect(switches.get_by_role("button", name="Secondary", exact=True)).to_be_visible()
+    expect(check.layer_row(identity)).to_be_visible()
     assert not check.errors, check.errors
     return {"primaryUpper": primary_upper, "secondaryUpper": secondary_upper, "continuation": primary,
             "responsiveWidth": 1280, "identityContactControlsHidden": True}

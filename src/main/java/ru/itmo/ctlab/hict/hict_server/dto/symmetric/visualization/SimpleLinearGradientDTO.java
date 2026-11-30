@@ -50,6 +50,8 @@ public class SimpleLinearGradientDTO extends ColormapDTO {
   private final java.util.List<Double> curve;
   @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
   private final String curveMode;
+  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+  private final String palette;
 
   public static java.util.List<Double> readCurve(JsonObject json) {
     if (!json.containsKey("curve") || json.getValue("curve") == null) return null;
@@ -69,14 +71,15 @@ public class SimpleLinearGradientDTO extends ColormapDTO {
   }
 
   public SimpleLinearGradientDTO(String startColorHEX, String endColorHEX, double minSignal, double maxSignal, double gamma) {
-    this(startColorHEX,endColorHEX,minSignal,maxSignal,gamma,null,null);
+    this(startColorHEX,endColorHEX,minSignal,maxSignal,gamma,null,null,null);
   }
 
   private SimpleLinearGradientDTO(String startColorHEX, String endColorHEX, double minSignal, double maxSignal, double gamma,
-                                  java.util.List<Double> curve, String curveMode) {
+                                  java.util.List<Double> curve, String curveMode, String palette) {
     super("SimpleLinearGradient");
     this.curve = curve;
     this.curveMode = curveMode;
+    this.palette = palette;
     SimpleLinearGradient.validateGamma(gamma);
     this.gamma = gamma == 1.0d ? null : gamma;
     this.startColorRGBAString = startColorHEX;
@@ -93,7 +96,7 @@ public class SimpleLinearGradientDTO extends ColormapDTO {
       String.format(Locale.US, "rgba(%d,%d,%d,%f)", cmap.getStartColor().getRed(), cmap.getStartColor().getGreen(), cmap.getStartColor().getBlue(), ((double) cmap.getStartColor().getAlpha() / 255.0d)),
       String.format(Locale.US, "rgba(%d,%d,%d,%f)", cmap.getEndColor().getRed(), cmap.getEndColor().getGreen(), cmap.getEndColor().getBlue(), ((double) cmap.getEndColor().getAlpha() / 255.0d)),
       cmap.getMinSignal(),
-      cmap.getMaxSignal(), cmap.getGamma(), cmap.getCurve(), cmap.getCurveMode()
+      cmap.getMaxSignal(), cmap.getGamma(), cmap.getCurve(), cmap.getCurveMode(), cmap.getPalette()
     );
   }
 
@@ -103,7 +106,7 @@ public class SimpleLinearGradientDTO extends ColormapDTO {
       json.getString("endColorRGBAString"),
       json.getDouble("minSignal"),
       json.getDouble("maxSignal"), json.getDouble("gamma", 1.0d), readCurve(json),
-      SimpleLinearGradient.validateCurveMode(json.getValue("curveMode"))
+      SimpleLinearGradient.validateCurveMode(json.getValue("curveMode")), json.getString("palette")
     );
   }
 
@@ -129,7 +132,7 @@ public class SimpleLinearGradientDTO extends ColormapDTO {
         alphaChannel(endColorMatcher.group("alpha"))
       ),
       this.minSignal,
-      this.maxSignal, this.gamma == null ? 1.0d : this.gamma, this.curve, this.curveMode
+      this.maxSignal, this.gamma == null ? 1.0d : this.gamma, this.curve, this.curveMode, this.palette
     );
   }
 

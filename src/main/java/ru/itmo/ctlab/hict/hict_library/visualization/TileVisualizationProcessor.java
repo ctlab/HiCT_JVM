@@ -303,7 +303,7 @@ public class TileVisualizationProcessor {
     final var normalized = processDisplaySignal(rawTile, options, expectedProfile);
     if (signalObserver != null) signalObserver.accept(normalized.values());
     final var colormap = options.getColormap();
-    if (colormap instanceof SimpleLinearGradient gradient) {
+    if (colormap instanceof SimpleLinearGradient gradient && gradient.getPalette() == null) {
       if (options.getSignalDisplayMode() == SignalDisplayMode.OBSERVED_OVER_EXPECTED) {
         return createTileImage(mapObservedOverExpectedRgba(normalized.values(), gradient), rawTile);
       }

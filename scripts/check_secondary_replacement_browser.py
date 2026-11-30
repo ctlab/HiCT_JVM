@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise secondary replacement errors, cancellation and successful edited alignment."""
+"""Exercise deprecated secondary API replacement against a joined, edited browser session."""
 from sequence_browser_harness import configure_test_api
 import argparse
 import json
-import re
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -16,7 +15,7 @@ def main():
     args = parser.parse_args()
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    result = {'setup': 'benchmark primary, API secondary and reversal, UI Attach',
+    result = {'setup': 'benchmark primary, deprecated secondary API and reversal, UI session join',
               'checks': [], 'pageErrors': [], 'unexpectedHttpErrors': []}
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
@@ -28,7 +27,7 @@ def main():
         page.on('pageerror', lambda error: result['pageErrors'].append(str(error)))
         page.on('response', lambda response: result['unexpectedHttpErrors'].append(
             {'url': response.url, 'status': response.status})
-            if response.status >= 400 and not response.url.endswith('/secondary/open') else None)
+            if response.status >= 400 and not response.url.endswith(('/secondary/open', '/update/status')) else None)
 
         def post(path, data=None):
             response = context.request.post(args.api + path, data=data or {})
@@ -47,16 +46,19 @@ def main():
             return {'status': post('/secondary/status'), 'history': post('/assembly/history'),
                     'pixels': pixels, 'clientContigs': contigs}
 
-        def choose(filename):
-            dialog = page.locator('.modal.show').filter(has=page.get_by_role('heading', name='Sources and layers', exact=True))
-            dialog.get_by_role('button', name='Browse…', exact=True).click()
-            picker = page.locator('.modal.show').filter(has=page.get_by_role('heading', name='Select secondary data source', exact=True))
-            picker.locator('span[title]').filter(has_text=re.compile('^' + re.escape(filename) + '$')).click()
-            picker.get_by_role('button', name='Load', exact=True).click()
-            picker.wait_for(state='hidden')
-            with page.expect_response(lambda response: response.url.endswith('/secondary/open')) as opened:
-                dialog.get_by_role('button', name='Attach', exact=True).click()
-            return opened.value
+        def choose(filename, allow_mismatch=False):
+            return context.request.post(args.api + '/secondary/open', data={
+                'filename': filename, 'allowMismatch': allow_mismatch,
+            })
+
+        def rejoin():
+            page.reload()
+            page.get_by_role('link', name='File', exact=True).click()
+            page.get_by_role('link', name='Join running session', exact=True).click()
+            page.get_by_role('dialog', name='Join running session', exact=True).get_by_role(
+                'button', name='Connect', exact=True
+            ).click()
+            page.get_by_text('Attached to session tiny-primary.hict.hdf5', exact=True).wait_for(state='visible')
 
         try:
             page.goto(args.url)
@@ -64,22 +66,13 @@ def main():
             page.evaluate("api=>window.__hictBenchmark.open('tiny-primary.hict.hdf5',api)", args.api)
             post('/secondary/open', {'filename': 'old-secondary.hict.hdf5'})
             post('/reverse_selection_range', {'startBP': 0, 'endBP': 17})
-            page.reload()
-            page.get_by_role('link', name='File', exact=True).click()
-            page.get_by_role('link', name='Join running session', exact=True).click()
-            page.get_by_role("dialog", name="Join running session", exact=True).get_by_role(
-                "button", name="Connect", exact=True
-            ).click()
-            page.get_by_text('Attached to session tiny-primary.hict.hdf5', exact=True).wait_for(state='visible')
+            rejoin()
             before = snapshot()
             expected = list(reversed([1,3,0,0,0,3,0,7,0,0,0,7,0,0,0,0,0,0,0,0,0,0,0,0,11]))
             assert before['pixels'] == {'primary': expected, 'secondary': expected}
-            page.get_by_role('link', name='View', exact=True).click()
-            page.get_by_role('link', name='Sources and layers…', exact=True).click()
             if args.secondary_drives_assembly:
-                dialog = page.locator('.modal.show').filter(has=page.get_by_role('heading', name='Sources and layers', exact=True))
-                with page.expect_response(lambda response: response.url.endswith('/secondary/set_assembly_source')):
-                    dialog.get_by_label('Assembly source',exact=True).select_option('SECONDARY')
+                post('/secondary/set_assembly_source', {'assemblySource': 'SECONDARY'})
+                rejoin()
                 page.wait_for_function("()=>window.__hictBenchmark.manager().contigDimensionHolder.contigDescriptors[0].direction===0")
                 before = snapshot()
             failed = choose('broken.hict.hdf5')
@@ -88,12 +81,11 @@ def main():
             result['checks'].append('invalid secondary retains both exact edited matrices and journal')
             pending = choose('tiny-unrelated.hict.hdf5')
             assert pending.ok and pending.json()['requiresConfirmation']
-            page.get_by_role('button', name='Cancel', exact=True).click()
             assert snapshot() == before
-            result['checks'].append('cancelled mismatch leaves both sources unchanged')
+            result['checks'].append('unconfirmed mismatch leaves both sources unchanged')
             accepted = choose('candidate.hict.hdf5')
             assert accepted.ok and not accepted.json()['requiresConfirmation']
-            page.get_by_text('Secondary source attached', exact=True).wait_for(state='attached')
+            rejoin()
             after = snapshot()
             assert after['status']['filename'] == 'candidate.hict.hdf5'
             if args.secondary_drives_assembly:
@@ -112,23 +104,20 @@ def main():
             result['before'], result['after'] = before, after
             pending = choose('tiny-unrelated.hict.hdf5')
             assert pending.ok and pending.json()['requiresConfirmation']
-            with page.expect_response(lambda response: response.url.endswith('/secondary/open')) as confirmed:
-                page.get_by_role('button', name='Continue and Attach', exact=True).click()
-            assert confirmed.value.ok, confirmed.value.text()
-            page.get_by_text('Secondary source attached with compatibility warning', exact=True).wait_for(state='attached')
-            assembly = confirmed.value.json()['assemblyInfo']['contigDescriptors']
+            confirmed = choose('tiny-unrelated.hict.hdf5', allow_mismatch=True)
+            assert confirmed.ok, confirmed.text()
+            rejoin()
+            assembly = confirmed.json()['assemblyInfo']['contigDescriptors']
             expected_contigs = [{'id': c['contigId'], 'name': c['contigName'], 'direction': c['contigDirection']} for c in assembly]
             client_contigs = page.evaluate('''()=>window.__hictBenchmark.manager().contigDimensionHolder.contigDescriptors
                 .map(c=>({id:c.contigId,name:c.contigName,direction:c.direction}))''')
             assert client_contigs == expected_contigs
             assert post('/secondary/status')['filename'] == 'tiny-unrelated.hict.hdf5'
             result['checks'].append('confirmed mismatched replacement applies the returned assembly to the client')
-            dialog = page.locator('.modal.show').filter(has=page.get_by_role('heading', name='Sources and layers', exact=True))
             for source in ('PRIMARY', 'SECONDARY'):
-                with page.expect_response(lambda response: response.url.endswith('/secondary/set_assembly_source')) as switched:
-                    dialog.get_by_label('Assembly source',exact=True).select_option(source)
-                assert switched.value.ok, switched.value.text()
-                assert set(switched.value.json()['assemblyInfo']['contigDescriptors'][0]['contigLengthBins']) == {'4', '10'}
+                switched = post('/secondary/set_assembly_source', {'assemblySource': source})
+                assert set(switched['assemblyInfo']['contigDescriptors'][0]['contigLengthBins']) == {'4', '10'}
+            rejoin()
             page.wait_for_function('''()=>window.__hictBenchmark.manager().contigDimensionHolder.contigDescriptors[0]
                 .contigLengthBins.has(4)''')
             page.screenshot(path=str(output / 'mismatched-replacement.png'))

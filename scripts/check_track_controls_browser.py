@@ -34,12 +34,6 @@ def main():
         configure_test_api(page, args.api)
         check = BrowserCheck(page, output)
         dialog = page.locator('.track-manager-root [role=dialog]').first
-        def switch_manager(name):
-            if dialog.get_by_role('heading',name=name,exact=True).is_visible(): return
-            close_manager()
-            check.menu("View",name+"…")
-            dialog.wait_for()
-
         def api(path, payload=None):
             response = page.request.post(args.api + path, data=payload or {})
             assert response.ok, response.text()
@@ -58,8 +52,7 @@ def main():
             dialog.wait_for(state="hidden")
             check.settle()
 
-        def browse(index, heading, filename):
-            switch_manager('1D tracks' if index==0 else 'Sources and layers')
+        def browse(heading, filename):
             dialog.get_by_role("button", name="Browse…", exact=True).click()
             picker = page.get_by_role("dialog").filter(
                 has=page.get_by_role("heading", name=heading, exact=True)
@@ -139,7 +132,7 @@ def main():
             expect(
                 dialog.get_by_role("button", name="Add file", exact=True)
             ).to_be_disabled()
-            browse(0, "Select 1D track file", bed.name)
+            browse("Select 1D track file", bed.name)
             dialog.get_by_placeholder("Optional", exact=True).fill(
                 "Release annotations"
             )
@@ -180,7 +173,8 @@ def main():
             results.append({"track": tracks[0], "feature": feature})
 
         def choose_weights(source):
-            switch_manager('1D tracks')
+            if not dialog.is_visible():
+                open_manager()
             dialog.get_by_label('Add track',exact=True).select_option('weights')
             dialog.get_by_label('Weights from',exact=True).select_option(source)
             return dialog.get_by_role('button',name='Add weights',exact=True)
@@ -244,12 +238,12 @@ def main():
             assert_background([0, 0, 0, 255])
 
         def secondary_weights():
-            browse(1, "Select secondary data source", secondary.name)
-            with page.expect_response("**/secondary/open") as response:
-                dialog.get_by_role("button", name="Attach", exact=True).click()
-            assert response.value.ok and not response.value.json().get(
-                "requiresConfirmation"
-            ), response.value.text()
+            close_manager()
+            check.menu("View", "Layers…")
+            attached = check.add_layer(secondary.name)
+            assert attached.ok, attached.text()
+            expect(check.layer_row(secondary.name)).to_be_visible()
+            open_manager()
             add_weights_with_delayed_response("SECONDARY")
             page.wait_for_function(
                 """()=>window.__hictBenchmark.manager().linearTrackManager
@@ -257,8 +251,10 @@ def main():
             )
             results.append({"secondaryWeights": weight_values("SECONDARY")})
             remove_weights('SECONDARY')
-            switch_manager('Sources and layers')
-            dialog.get_by_role('button',name='Detach',exact=True).click()
+            close_manager()
+            check.layer_row(secondary.name).get_by_title("Remove layer (the file is kept)", exact=True).click()
+            expect(check.layer_row(secondary.name)).to_have_count(0)
+            open_manager()
             choose_weights('PRIMARY')
             expect(dialog.locator('#track-weight-source option[value=SECONDARY]')).to_be_disabled()
             assert not api("/secondary/status")["attached"]

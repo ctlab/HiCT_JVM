@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Manage map and dotplot layers from one panel with ordering, individual settings, an on-map legend and Undo for removal.
+
 - Draw each visible map layer independently with its own placement, opacity and blend mode.
 
 - Attach up to eight map, dotplot and comparison layers and preserve their settings in saved sessions.

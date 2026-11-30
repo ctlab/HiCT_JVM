@@ -876,11 +876,11 @@ public class TileHandlersHolder extends HandlersHolder {
       if (visualization == null || stats == null) {
         throw new IllegalStateException("The open map has no visualization state");
       }
-      options = layer != null && (layer.visualization() != null || !isLegacyAlias(ctx.request().getParam("source")))
-        ? visualizationForLayer(map, layer) : visualization.getSimpleVisualizationOptions();
+      final boolean usesOwnRendering = layer != null && (layer.visualization() != null
+        || layer.file() != chunkedFile && !isLegacyAlias(ctx.request().getParam("source")));
+      options = usesOwnRendering ? visualizationForLayer(map, layer) : visualization.getSimpleVisualizationOptions();
       final var pipeline = (ShareableWrappers.RenderPipelineConfigWrapper) map.get(RenderPipelineConfig.LOCAL_MAP_KEY);
-      renderPipelineConfig = layer != null && (layer.visualization() != null || !isLegacyAlias(ctx.request().getParam("source")))
-        ? RenderPipelineConfig.disabled()
+      renderPipelineConfig = usesOwnRendering ? RenderPipelineConfig.disabled()
         : pipeline != null ? pipeline.getRenderPipelineConfig() : RenderPipelineConfig.disabled();
       final var tracks = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
       track1DManager = tracks != null ? tracks.getTrack1DManager() : null;
@@ -920,7 +920,7 @@ public class TileHandlersHolder extends HandlersHolder {
 
     final var resolutionDescriptor = ResolutionDescriptor.fromResolutionOrder(level);
     if (layer != null && layer.comparison() != null) {
-      return comparisonTile(map, layer, chunkedFile, resolutionDescriptor, options, half, format, stats,
+      return comparisonTile(map, layer, chunkedFile, resolutionDescriptor, visualizationForLayer(map, layer), half, format, stats,
         startRowPx, endRowPx, startColPx, endColPx, tileWidth, tileHeight);
     }
     final String sequenceScale = ctx.request().getParam("sequenceScale");
@@ -1005,6 +1005,7 @@ public class TileHandlersHolder extends HandlersHolder {
         );
       } else {
         final var selectedExpectedProfile = "PRIMARY".equals(requestedSource)
+          || options.getSignalDisplayMode() != SignalDisplayMode.OBSERVED && !isLegacyAlias(requestedSourceParam)
           ? capturedExpectedProfile(capture, map, gridFile, selectedMatrixWithWeights, options, true)
           : null;
         sourceImage = gridFile.tileVisualizationProcessor().visualizeTile(

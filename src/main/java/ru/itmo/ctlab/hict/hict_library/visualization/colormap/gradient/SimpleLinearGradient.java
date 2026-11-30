@@ -34,6 +34,8 @@ import java.awt.image.ComponentColorModel;
 
 @Getter(AccessLevel.PUBLIC)
 public class SimpleLinearGradient extends DoubleColormap {
+  private static final Color[] VIRIDIS = {new Color(0x440154), new Color(0x3b528b), new Color(0x21918c),
+    new Color(0x5ec962), new Color(0xfde725)};
   private final Color startColor;
   private final Color endColor;
   private final double minSignal;
@@ -41,6 +43,7 @@ public class SimpleLinearGradient extends DoubleColormap {
   private final double gamma;
   private final java.util.List<Double> curve;
   private final String curveMode;
+  private final String palette;
   @Getter(AccessLevel.NONE)
   private final java.util.function.DoubleUnaryOperator colorTransfer;
   private final double signalRange;
@@ -64,11 +67,18 @@ public class SimpleLinearGradient extends DoubleColormap {
 
   public SimpleLinearGradient(int bitDepth, Color startColor, Color endColor, double minSignal,
                               double maxSignal, double gamma, java.util.List<Double> curve, String curveMode) {
+    this(bitDepth, startColor, endColor, minSignal, maxSignal, gamma, curve, curveMode, null);
+  }
+
+  public SimpleLinearGradient(int bitDepth, Color startColor, Color endColor, double minSignal,
+                              double maxSignal, double gamma, java.util.List<Double> curve, String curveMode, String palette) {
     super(bitDepth);
     validateGamma(gamma);
     this.gamma = gamma;
     this.curve = validateCurve(curve);
     this.curveMode = validateCurveMode(curveMode);
+    if (palette != null && !"viridis".equals(palette)) throw new IllegalArgumentException("Unknown color palette");
+    this.palette = palette;
     this.colorTransfer = prepareTransfer(gamma, this.curve, this.curveMode);
     this.startColor = startColor;
     this.endColor = endColor;
@@ -144,6 +154,15 @@ public class SimpleLinearGradient extends DoubleColormap {
   public @NotNull Color mapSignal(final double value) {
     final var linear = Math.max(0.0d, Math.min((value - this.minSignal) / this.signalRange, 1.0d));
     final var standardized = transferFraction(linear);
+    if (palette != null) {
+      if (linear == 0) return startColor;
+      final double position = standardized * (VIRIDIS.length - 1);
+      final int index = Math.min(VIRIDIS.length - 2, (int) position);
+      final Color low = VIRIDIS[index], high = VIRIDIS[index + 1];
+      final double fraction = position - index;
+      return new Color(interpolate(low.getRed(), high.getRed(), fraction),
+        interpolate(low.getGreen(), high.getGreen(), fraction), interpolate(low.getBlue(), high.getBlue(), fraction));
+    }
     final var components = new float[componentCount];
     for (int i = 0; i < componentCount; i++) {
       components[i] = (float) (Double.max(0, ((double) startComponents[i] + this.deltaComponents[i] * standardized)));
@@ -155,5 +174,9 @@ public class SimpleLinearGradient extends DoubleColormap {
       floatAlpha
     );
     return color;
+  }
+
+  private static int interpolate(int low, int high, double fraction) {
+    return (int)Math.round(low + (high - low) * fraction);
   }
 }

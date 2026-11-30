@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import time
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -151,12 +152,7 @@ class BrowserCheck:
             console.error('Unhandled promise in browser acceptance check', event.reason);
         });""")
         page.on("pageerror", lambda error: self.errors.append(str(error)))
-        page.on(
-            "console",
-            lambda message: (
-                self.errors.append(message.text) if message.type == "error" else None
-            ),
-        )
+        page.on("console", self.report_console)
         page.on("requestfailed", lambda request: self.report_request_failure(request, request.failure))
         page.on("response", lambda response: (
             self.report_request_failure(response.request, f"HTTP {response.status}")
@@ -166,6 +162,14 @@ class BrowserCheck:
     @staticmethod
     def report_request_failure(request, detail):
         print(f"Browser request failed: {request.method} {request.url} ({detail})", file=sys.stderr, flush=True)
+
+    def report_console(self, message):
+        if message.type != "error":
+            return
+        # Standalone test servers report that the Launcher update bridge is unavailable.
+        if urlsplit(message.location.get("url", "")).path == "/update/status" and "404" in message.text:
+            return
+        self.errors.append(message.text)
 
     def menu(self, menu, action):
         if menu == "Selection":
@@ -191,6 +195,20 @@ class BrowserCheck:
             '[role="dialog"]:visible details.hict-advanced:not([open]) > summary:visible'
         ).all():
             toggle.click()
+
+    def layer_row(self, filename):
+        panel = self.page.get_by_role("region", name="Layers", exact=True)
+        return panel.get_by_role("option").filter(has=self.page.get_by_title(filename, exact=True))
+
+    def add_layer(self, filename, *, dotplot=False):
+        panel = self.page.get_by_role("region", name="Layers", exact=True)
+        panel.get_by_role("button", name="Add", exact=True).click()
+        action = "Open dotplot file…" if dotplot else "Contact map (.hict.hdf5, .mcool, .cool)…"
+        panel.get_by_role("button", name=action, exact=True).click()
+        picker = self.page.get_by_role("dialog").last
+        with self.page.expect_response("**/sources/attach") as response:
+            picker.locator(".file-name-cell").get_by_text(filename, exact=True).dblclick()
+        return response.value
 
     def choose_file(self, filename):
         dialog = self.page.locator(".modal.show").last

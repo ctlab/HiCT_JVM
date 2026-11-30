@@ -272,23 +272,10 @@ def main():
                 page.set_viewport_size({"width": 1440, "height": 1000})
 
                 def prepare():
-                    check.menu("View", "Sources and layers…")
-                    dialog = page.get_by_role(
-                        "dialog", name="Sources and layers", exact=True
-                    )
-                    dialog.get_by_role("button", name="Browse…", exact=True).click()
-                    picker = page.get_by_role(
-                        "dialog", name="Select secondary data source", exact=True
-                    )
-                    picker.locator(".file-name-cell").get_by_text(
-                        secondary, exact=True
-                    ).dblclick()
-                    picker.wait_for(state="hidden")
-                    dialog.get_by_role("button", name="Attach", exact=True).click()
-                    expect(
-                        dialog.get_by_text("Attached: " + secondary, exact=True)
-                    ).to_be_visible()
-                    dialog.get_by_role("button",name="Close",exact=True).click()
+                    check.menu("View", "Layers…")
+                    attached = check.add_layer(secondary)
+                    assert attached.ok, attached.text()
+                    expect(check.layer_row(secondary)).to_be_visible()
                     check.menu("View","1D tracks…")
                     dialog=page.get_by_role("dialog",name="1D tracks",exact=True)
                     dialog.get_by_role("button", name="Browse…", exact=True).click()
@@ -388,19 +375,15 @@ def main():
                             not result["outside"] and not result["navOutside"]
                         ), result
                         assert result["sidebar"]["h"] >= 250, result
-                        assert page.locator(".file-chip--static").count() == 2
+                        assert page.locator(".file-chip--static").count() == 1
                         assert (
                             page.locator(".file-chip--static")
                             .nth(0)
                             .get_attribute("title")
                             == primary
                         )
-                        assert (
-                            page.locator(".file-chip--static")
-                            .nth(1)
-                            .get_attribute("title")
-                            == secondary
-                        )
+                        expect(page.get_by_title("Show the Layers panel", exact=True)).to_contain_text("2/2")
+                        expect(check.layer_row(secondary)).to_be_visible()
                         source_toggle = page.get_by_role("button", name="Sources", exact=True)
                         compact = source_toggle.is_visible()
                         if compact:

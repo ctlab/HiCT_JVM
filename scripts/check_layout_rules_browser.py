@@ -280,7 +280,7 @@ def check_layout(page, check, args):
         for menu, action in (
             ("File", "Open with options…"), ("File", "Convert matrices…"),
             ("File", "Export matrix…"), ("View", "1D tracks…"),
-            ("View", "Sources and layers…"), ("View", "Info settings…"),
+            ("View", "Layers…"), ("View", "Info settings…"),
             ("View", "Rendering pipeline…"), ("Tools", "Dotplot from FASTA files…"),
             ("Tools", "Find sequences in linked FASTA…"),
             ("Help", "User guide and shortcuts…"), ("Help", "About HiCT…"),

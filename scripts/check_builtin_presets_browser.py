@@ -90,7 +90,7 @@ def main():
                 assert (
                     "Attach a generated overlay" in message
                     and "Tools → ModDotPlot…" in message
-                    and "Sources and layers…" in message
+                    and "Layers…" in message
                 ), message
                 results.append({"preset": preset["name"], "missingOverlay": message})
                 return
