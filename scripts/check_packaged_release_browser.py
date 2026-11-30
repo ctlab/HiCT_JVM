@@ -41,6 +41,7 @@ def main():
         help="Python with Playwright and NumPy for browser child processes",
     )
     parser.add_argument("--soak-seconds", type=int, default=1800)
+    parser.add_argument("--layers", type=int, choices=(4,), help="Run the mixed-source soak with four visible layers")
     args = parser.parse_args()
     app, out = Path(args.app).absolute(), Path(args.output).absolute()
     for path in (app, out):
@@ -58,8 +59,9 @@ def main():
     assert jar.is_file() and (app / "webui/index.html").is_file()
     with ZipFile(jar) as archive:
         packaged_version = archive.read("version.txt").decode("utf-8").splitlines()[0].strip()
+        webui_version = json.loads(archive.read("webui-package.json"))["version"]
         packaged_changelog = archive.read("CHANGELOG.md").decode("utf-8").strip()
-    assert packaged_version and packaged_changelog
+    assert packaged_version and webui_version and packaged_changelog
     (data / "version.txt").write_text("unrelated-data-directory-version\n")
     (data / "CHANGELOG.md").write_text("# Unrelated data directory changelog\n")
     evidence = {
@@ -103,6 +105,20 @@ def main():
 
     with h5py.File(data / "incomplete.hict.hdf5", "w") as partial:
         partial.create_dataset("resolutions/100000/treap_coo/block_length", data=[1])
+    layer_files = []
+    if args.layers:
+        for name, units in (("mixed-soak-contacts", None), ("mixed-soak-dotplot", "ALIGNMENT_SAMPLE_COUNT"),
+                            ("mixed-soak-identity", "IDENTITY_PERCENT")):
+            filename = f"{name}.hict.hdf5"
+            shutil.copyfile(data / "mixed-primary.hict.hdf5", data / filename)
+            if units is not None:
+                with h5py.File(data / filename, "r+") as layer:
+                    layer.attrs.create("hict_source_metadata_version", 1, dtype="i4")
+                    layer.attrs["hict_source_units"] = units
+                    layer.attrs["contact_data_state"] = "ABSENT"
+                    if units == "IDENTITY_PERCENT":
+                        layer.attrs["hict_score_scale"] = 1.0
+            layer_files.extend(("--layer-file", filename))
     for filename in ("borrelia.hict.hdf5", "borrelia-matching.fa"):
         shutil.copyfile(args.borrelia_dir / filename, data / filename)
     names = ["mixed-primary.hict.hdf5"]
@@ -225,7 +241,7 @@ def main():
                 "check_release_metadata_browser.py",
                 [
                     "--webui-version",
-                    "2.0.0",
+                    webui_version,
                     "--webui-commit",
                     args.webui_commit,
                     "--file",
@@ -257,13 +273,13 @@ def main():
                 "check_release_soak_browser.py",
                 [
                     "--files",
-                    *names,
+                    *(["mixed-primary.hict.hdf5"] if args.layers else names),
                     "--duration-seconds",
                     str(args.soak_seconds),
                     "--server-pid",
                     str(server.pid),
                     "--native-memory",
-                ],
+                ] + (["--layers", str(args.layers), *layer_files] if args.layers else []),
             )
             assert hashes == {
                 p.name: sha256(p) for p in data.glob("*.hdf5")

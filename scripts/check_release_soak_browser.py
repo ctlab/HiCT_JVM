@@ -16,6 +16,26 @@ from check_reinforcement_baseline_browser import percentile
 from sequence_browser_harness import install_download_picker, configure_test_api
 
 
+def attach_soak_layers(page, filenames):
+    sources = page.evaluate("""async filenames => {
+        const manager = window.__hictBenchmark.manager();
+        const requests = manager.networkManager.requestManager;
+        for (const path of filenames) {
+            await requests.manageSources({ path: "/sources/attach", options: { path } });
+        }
+        await manager.viewAndLayersManager.refreshRegisteredLayers();
+        const result = await requests.manageSources({ path: "/sources/list" });
+        return result.sources;
+    }""", filenames)
+    assert len(sources) == len(filenames) + 1, sources
+    page.wait_for_function("""ids => {
+        const map = window.__hictBenchmark.manager().getMap();
+        return ids.every(id => map.getLayers().getArray().some(layer =>
+            layer.get("layerId") === id && layer.getVisible()));
+    }""", arg=[source["id"] for source in sources])
+    return sources
+
+
 def check_layer_view(page, args, errors, output):
     """Measure a fixed number of visible data layers in one map viewport."""
     duration = min(args.duration_seconds, 60)
@@ -33,24 +53,10 @@ def check_layer_view(page, args, errors, output):
 
     page.on("request", record)
     try:
-        sources = page.evaluate("""async ({filename, api, count}) => {
-            await window.__hictBenchmark.open(filename, api);
-            const manager = window.__hictBenchmark.manager();
-            const requests = manager.networkManager.requestManager;
-            for (let i = 1; i < count; i++) {
-                await requests.manageSources({ path: "/sources/attach", options: { path: filename } });
-            }
-            await manager.viewAndLayersManager.refreshRegisteredLayers();
-            manager.viewAndLayersManager.fitViewToActiveExtent();
-            const list = await requests.manageSources({ path: "/sources/list" });
-            return list.sources.map(source => source.id);
-        }""", {"filename": args.files[0], "api": args.api, "count": args.layers})
-        assert len(sources) == args.layers, sources
-        page.wait_for_function("""ids => {
-            const map = window.__hictBenchmark.manager().getMap();
-            return ids.every(id => map.getLayers().getArray().some(layer =>
-                layer.get("layerId") === id && layer.getVisible()));
-        }""", arg=sources)
+        page.evaluate("async ([filename, api]) => window.__hictBenchmark.open(filename, api)", [args.files[0], args.api])
+        files = args.layer_file or [args.files[0]] * (args.layers - 1)
+        sources = [source["id"] for source in attach_soak_layers(page, files)]
+        page.evaluate("() => window.__hictBenchmark.manager().viewAndLayersManager.fitViewToActiveExtent()")
         frames = page.evaluate("""milliseconds => new Promise(resolve => {
             const manager = window.__hictBenchmark.manager();
             const view = manager.getView();
@@ -150,7 +156,9 @@ def main():
     parser.add_argument("--files", nargs="+", required=True)
     parser.add_argument("--duration-seconds", type=int, default=1800)
     parser.add_argument("--layers", type=int, choices=range(3, 9),
-                        help="Run the 60-second frame and tile-budget check with this many visible layers")
+                        help="Run the frame and tile-budget check or a full soak with this many visible layers")
+    parser.add_argument("--layer-file", action="append", default=[],
+                        help="Attach a compatible source from the server data directory. Repeat for each extra layer.")
     parser.add_argument(
         "--server-pid",
         type=int,
@@ -166,8 +174,15 @@ def main():
         parser.error("--native-memory requires --server-pid")
     if args.duration_seconds <= 0:
         parser.error("--duration-seconds must be positive")
-    if args.duration_seconds >= 1800 and not args.server_pid and not args.layers:
+    full_soak = args.duration_seconds >= 1800
+    if full_soak and not args.server_pid:
         parser.error("The full release soak requires --server-pid")
+    if args.layer_file and (args.layers is None or len(args.layer_file) != args.layers - 1):
+        parser.error("Supply one --layer-file for each extra layer")
+    if args.layer_file and args.files != ["mixed-primary.hict.hdf5"]:
+        parser.error("The mixed-layer soak needs the mixed-pyramid edit fixture")
+    if full_soak and args.layers and not args.layer_file:
+        parser.error("The full layer soak needs the mixed-pyramid edit fixture and explicit compatible layers")
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     samples, errors, acknowledgements, frames = [], [], [], []
@@ -205,7 +220,7 @@ def main():
         cdp.send("Performance.enable")
         page.goto(args.url)
         page.wait_for_function("window.__hictBenchmark")
-        if args.layers:
+        if args.layers and not args.layer_file:
             check_layer_view(page, args, errors, output)
             browser.close()
             return
@@ -248,25 +263,24 @@ def main():
                         const pixel=map.getPixelFromCoordinate([
                             h.getFractionalPxOfBp(962,d.bpResolution)*d.pixelResolution,
                             -h.getFractionalPxOfBp(1002,d.bpResolution)*d.pixelResolution]);
-                        return l.layersHolder.primaryHiCDataLayers.some(layer=>{
-                            if (!layer.getVisible()) return false;
-                            const rgba=layer.getData(pixel);
-                            return rgba?.[3]>0 && rgba[0]>rgba[1]+20;
-                        });
+                        const layer=l.getActiveHiCDataLayer(), rgba=layer.getData(pixel);
+                        return layer.getVisible() && rgba?.[3]>0 && rgba[0]>rgba[1]+20;
                     }
                     const [left,bottom,right,top]=view.getProjection().getExtent();
                     return Array.from({length:31},(_,i)=>(i+1)/32).some(f=>{
                         const pixel=map.getPixelFromCoordinate([left+(right-left)*f,top+(bottom-top)*f]);
-                        return m.viewAndLayersManager.layersHolder.primaryHiCDataLayers.some(layer=>{
-                            if(!layer.getVisible())return false;
-                            const rgba=layer.getData(pixel);
-                            return rgba?.length>=4 && rgba[3]>0 && Math.min(...rgba.slice(0,3))<240;
-                        });
+                        const layer=m.viewAndLayersManager.getActiveHiCDataLayer(), rgba=layer.getData(pixel);
+                        return layer.getVisible() && rgba?.length>=4 && rgba[3]>0 && Math.min(...rgba.slice(0,3))<240;
                     });
                 }""",
                     arg=bool(sequence),
                 )
-                if sequence:
+                if args.layers:
+                    sources = attach_soak_layers(page, args.layer_file)
+                    kinds = sorted(source["kind"] for source in sources)
+                    assert kinds == ["DOTPLOT", "HIC", "HIC", "MODDOTPLOT"], kinds
+                    result["layerKinds"] = kinds
+                elif sequence:
                     if overlay_file is None:
                         cold_start = time.monotonic()
                         response = page.request.post(args.api + "/sequence/dotplot/jobs", data={
