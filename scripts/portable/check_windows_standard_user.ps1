@@ -121,10 +121,21 @@ try {
   if ($LASTEXITCODE -ne 0 -or $resolved -ne (Join-Path $root "versions\$($config.Version)\bin\hict-cli.exe")) {
     throw "The installed starter did not resolve the current version."
   }
+  $longProbe = '\\?\' + (Join-Path $root ("updates\" + ("deep-" * 33) + "\uninstall-probe.txt"))
+  [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($longProbe)) | Out-Null
+  [IO.File]::WriteAllText($longProbe, "This disposable cache entry must be removed.")
+  if ($longProbe.Length -le 260 -or -not [IO.File]::Exists($longProbe)) {
+    throw "The long Windows cleanup path was not created."
+  }
   & $starter uninstall --yes
   if ($LASTEXITCODE -ne 0) { throw "Standard-user uninstall failed." }
   $deadline = [DateTime]::UtcNow.AddSeconds(20)
   while ((Test-Path -LiteralPath $root) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
+  if (Test-Path -LiteralPath $root) {
+    Get-ChildItem -LiteralPath $root -Force | Select-Object Name, Attributes | Format-Table | Out-String | Write-Host
+    $diagnostic = Join-Path $root ".uninstall-error.log"
+    if (Test-Path -LiteralPath $diagnostic) { Get-Content -LiteralPath $diagnostic | Write-Host }
+  }
   foreach ($item in @($root, $registry, $desktop, $startMenu)) {
     if (Test-Path -LiteralPath $item) { throw "Uninstall left $item behind." }
   }

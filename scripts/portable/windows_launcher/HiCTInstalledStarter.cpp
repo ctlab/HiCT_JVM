@@ -75,32 +75,62 @@ static int launch(const fs::path& file, const std::vector<std::wstring>& argumen
   return static_cast<int>(code);
 }
 
+static fs::path extended_path(const fs::path& path) {
+  if (path.native().rfind(L"\\\\?\\", 0) == 0) return path;
+  auto absolute = fs::absolute(path).lexically_normal().make_preferred().native();
+  if (absolute.rfind(L"\\\\", 0) == 0) return L"\\\\?\\UNC\\" + absolute.substr(2);
+  return L"\\\\?\\" + absolute;
+}
+
+static int uninstall_error(const fs::path& root, const fs::path& entry, const std::error_code& failure) {
+  const auto report = root / L".uninstall-error.log";
+  HANDLE file = CreateFileW(report.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+      CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file != INVALID_HANDLE_VALUE) {
+    const auto message = "Could not remove or access " + entry.u8string() + ": "
+        + failure.message() + " (" + std::to_string(failure.value()) + ")\r\n";
+    DWORD written = 0;
+    WriteFile(file, message.data(), static_cast<DWORD>(message.size()), &written, nullptr);
+    CloseHandle(file);
+  }
+  return 4;
+}
+
 static int finish_uninstall(const fs::path& root, DWORD launcher_pid) {
-  const auto marker = root / L".pending-uninstall";
-  if (launcher_pid == 0 || !fs::is_regular_file(fs::symlink_status(marker))
-      || !fs::equivalent(fs::path(utf8_line(marker)), root)) return 8;
+  const auto managed_root = extended_path(root);
+  const auto marker = managed_root / L".pending-uninstall";
+  if (launcher_pid == 0 || !fs::is_regular_file(fs::symlink_status(marker))) return 8;
+  const auto recorded = utf8_line(marker);
+  if (recorded.empty() || !fs::equivalent(extended_path(recorded), managed_root)) return 8;
   HANDLE launcher = OpenProcess(SYNCHRONIZE, FALSE, launcher_pid);
   if (launcher != nullptr) {
     DWORD result = WaitForSingleObject(launcher, INFINITE);
+    DWORD error = result == WAIT_OBJECT_0 ? ERROR_SUCCESS : GetLastError();
     CloseHandle(launcher);
-    if (result != WAIT_OBJECT_0) return 4;
-  } else if (GetLastError() != ERROR_INVALID_PARAMETER) {
-    return 4;
+    if (result != WAIT_OBJECT_0)
+      return uninstall_error(managed_root, marker, {static_cast<int>(error), std::system_category()});
+  } else {
+    const DWORD error = GetLastError();
+    if (error != ERROR_INVALID_PARAMETER)
+      return uninstall_error(managed_root, marker, {static_cast<int>(error), std::system_category()});
   }
   std::error_code failure;
   for (const auto& name : {L"versions", L"data", L"previous", L"current", L"pending.json",
        L"last-update.json", L"last-update-failed.json", L"update-keyrings", L"updates",
-       L"install-state.json", L"HiCT.exe", L".installation.lock", L".windows-uninstall"}) {
+       L"install-state.json", L"HiCT.exe", L".installation.lock", L".windows-uninstall", L".uninstall-error.log"}) {
+    const auto entry = managed_root / name;
     for (int attempt = 0; attempt < 100; ++attempt) {
-      fs::remove_all(root / name, failure);
+      fs::remove_all(entry, failure);
       if (!failure) break;
       Sleep(100);
     }
-    if (failure) return 4;
+    if (failure) return uninstall_error(managed_root, entry, failure);
   }
   fs::remove(marker, failure);
-  if (failure) return 4;
-  fs::remove(root, failure);
+  if (failure) return uninstall_error(managed_root, marker, failure);
+  fs::remove(managed_root, failure);
+  if (failure && failure != std::errc::directory_not_empty)
+    return uninstall_error(managed_root, managed_root, failure);
   return 0;
 }
 

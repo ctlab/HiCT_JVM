@@ -18,6 +18,8 @@
 
 ### Install and update
 
+- Remove long paths in the per-user Windows installation during deferred uninstall.
+
 - Create missing Windows Start menu and Desktop folders when installing for the current user.
 
 - Trust the first recovery-signed keyring in the Launcher and terminal installers.
