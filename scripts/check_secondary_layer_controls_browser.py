@@ -98,7 +98,7 @@ def run_checks(page, url, api, output, primary, secondary, identity):
     expect(sidebar.get_by_text("Displayed signal", exact=True)).to_have_count(0)
     expect(sidebar.get_by_label("Normalization", exact=True)).to_have_count(0)
     expect(sidebar.get_by_text("Square-root coverage", exact=True)).to_have_count(0)
-    expect(sidebar.get_by_label("Palette", exact=True)).to_be_visible()
+    expect(sidebar.get_by_role("combobox", name="Palette", exact=True)).to_be_visible()
     expect(sidebar.get_by_label("Region outlines", exact=True)).to_be_visible()
     page.screenshot(path=str(output / "identity-controls.png"))
 
