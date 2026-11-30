@@ -164,7 +164,7 @@ function Find-HiCTManifest {
             if (-not $candidate -or (($explicitChannel -or (-not $Version -and -not $List)) -and $candidate -cne $Channel)) {
                 continue
             }
-            if ($Version -and -not ($tag.EndsWith("-$Version") -or $tag.Contains("-$Version-"))) { continue }
+            if ($Version -and -not ($tag -ceq "v$Version" -or $tag.EndsWith("-$Version") -or $tag.Contains("-$Version-"))) { continue }
             if (-not ($release.assets | Where-Object { $_.name -ceq "hict-update-$candidate.json" })) { continue }
             $manifest = Read-HiCTManifest $candidate $tag
             if ($List) {

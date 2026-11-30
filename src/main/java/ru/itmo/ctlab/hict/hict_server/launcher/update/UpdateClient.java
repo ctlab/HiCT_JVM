@@ -28,7 +28,7 @@ import java.util.logging.Logger;
 
 public final class UpdateClient {
   public enum Channel { STABLE, DEVELOPMENT }
-  public enum State { AVAILABLE, CURRENT, NOT_CONFIGURED, OFFLINE, EXPIRED, UNSIGNED_RELEASE, NEW_MAJOR, WITHDRAWN, BLOCKED }
+  public enum State { AVAILABLE, OLDER_STABLE, CURRENT, NOT_CONFIGURED, OFFLINE, EXPIRED, UNSIGNED_RELEASE, NEW_MAJOR, WITHDRAWN, BLOCKED }
 
   public static final URI RELEASE_PAGE = GitHubUpdateTransport.RELEASES;
   private static final String STABLE_ALIAS = "latest-master";
@@ -44,15 +44,17 @@ public final class UpdateClient {
     private final ManifestVerifier.Asset asset;
     private final Channel channel;
     private final String installedVersion;
+    private final boolean olderStable;
     private final byte[] content;
     private final byte[] signature;
 
     private Offer(ManifestVerifier.Manifest manifest, ManifestVerifier.Asset asset, Channel channel,
-                  String installedVersion, byte[] content, byte[] signature) {
+                  String installedVersion, boolean olderStable, byte[] content, byte[] signature) {
       this.manifest = manifest;
       this.asset = asset;
       this.channel = channel;
       this.installedVersion = installedVersion;
+      this.olderStable = olderStable;
       this.content = content;
       this.signature = signature;
     }
@@ -222,13 +224,21 @@ public final class UpdateClient {
         throw unavailable;
       }
       try {
+        String olderStableTag = null;
+        if (channel == Channel.STABLE && candidate != null && releases.getFirst() == candidate
+          && ManifestVerifier.isDevelopmentBuild(installed) && candidate.tag().equals("v" + candidate.version())
+          && candidate.number().major() == running.major() && candidate.number().compareTo(running) < 0) {
+          olderStableTag = candidate.tag();
+        }
         var manifest = ManifestVerifier.verify(document, signature, keys, signatureChannel(channel), tag, installed,
-          installedBuild, clock);
+          installedBuild, clock, olderStableTag);
         var asset = manifest.assets().stream().filter(item -> item.platform().equals(platform)
           && item.name().equals(expectedPackage(manifest.version()))).findFirst();
         if (asset.isEmpty()) return result(State.CURRENT, null, "No package was published for this platform.");
-        return new Check(State.AVAILABLE, manifest.version(), "",
-          new Offer(manifest, asset.get(), channel, installed, document, signature));
+        boolean olderStable = manifest.tag().equals(olderStableTag)
+          && UpdateVersion.parse(manifest.version()).compareTo(running) < 0;
+        return new Check(olderStable ? State.OLDER_STABLE : State.AVAILABLE, manifest.version(), "",
+          new Offer(manifest, asset.get(), channel, installed, olderStable, document, signature));
       } catch (ManifestVerifier.Rejected rejected) {
         if (rejected.reason == ManifestVerifier.Rejection.NOT_NEWER && newestUnsigned.isPresent()) {
           return unsigned(newestUnsigned.get());
@@ -252,9 +262,22 @@ public final class UpdateClient {
 
   public Download download(Offer offer, Path directory, LongConsumer progress)
     throws IOException, InterruptedException, GeneralSecurityException {
+    return download(offer, directory, progress, null);
+  }
+
+  Download downloadConfirmedOlderStable(Offer offer, String confirmedVersion, Path directory, LongConsumer progress)
+    throws IOException, InterruptedException, GeneralSecurityException {
+    if (!offer.olderStable || !offer.version().equals(confirmedVersion)) {
+      throw new GeneralSecurityException("The confirmed Stable version has changed. Check for updates again.");
+    }
+    return download(offer, directory, progress, offer.manifest.tag());
+  }
+
+  private Download download(Offer offer, Path directory, LongConsumer progress, String olderStableTag)
+    throws IOException, InterruptedException, GeneralSecurityException {
     var keys = keyrings.load(UpdateVersion.parse(offer.installedVersion).major());
     ManifestVerifier.verify(offer.content, offer.signature, keys, signatureChannel(offer.channel), offer.manifest.tag(),
-      offer.installedVersion, 0, clock);
+      offer.installedVersion, 0, clock, olderStableTag);
     Files.createDirectories(directory);
     if (space.usable(directory) < offer.bytes()) {
       throw new IOException("Needs " + offer.bytes() + " bytes free in " + directory);

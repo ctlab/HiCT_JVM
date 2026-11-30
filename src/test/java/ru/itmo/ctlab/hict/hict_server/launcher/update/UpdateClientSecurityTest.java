@@ -153,6 +153,42 @@ class UpdateClientSecurityTest {
   }
 
   @Test
+  void comparesBothChannelsAndRequiresConfirmationForOlderStable() throws Exception {
+    String firstStable = "3.1.0";
+    String stableTag = "v" + firstStable;
+    String latestDev = "3.1.690-ci1-a1b2c3d";
+    String latestDevTag = "jvm-sfx-native-" + latestDev;
+    String devManifest = "hict-update-development.json";
+    publishIndex(List.of(indexEntry(latestDevTag, true, devManifest), indexEntry(stableTag, false, STABLE_MANIFEST)));
+    stableManifest(manifest(firstStable, stableTag, "stable", "hict3-release-A", 613, NOW.plus(Duration.ofDays(1))), release);
+    publishManifest(latestDevTag, devManifest,
+      manifest(latestDev, latestDevTag, "development", "hict3-dev-A", 690, NOW.plus(Duration.ofDays(1))), development);
+    publishPackage(stableTag, firstStable, PACKAGE, release);
+
+    var updates = client(trusted);
+    assertEquals(UpdateClient.State.AVAILABLE,
+      updates.check(UpdateClient.Channel.STABLE, "3.0.612-ci1-ab12cd3", 612).state());
+    assertEquals(UpdateClient.State.AVAILABLE,
+      updates.check(UpdateClient.Channel.DEVELOPMENT, firstStable, 613).state());
+    var older = updates.check(UpdateClient.Channel.STABLE, latestDev, 690);
+    assertEquals(UpdateClient.State.OLDER_STABLE, older.state(), older.detail());
+    Path downloads = state.resolve("downloads");
+    assertThrows(ManifestVerifier.Rejected.class, () -> updates.download(older.offer(), downloads, ignored -> {}));
+    assertThrows(java.security.GeneralSecurityException.class,
+      () -> updates.downloadConfirmedOlderStable(older.offer(), "3.0.0", downloads, ignored -> {}));
+    try (var downloaded = updates.downloadConfirmedOlderStable(older.offer(), firstStable, downloads, ignored -> {})) {
+      assertArrayEquals(PACKAGE, Files.readAllBytes(downloaded.file()));
+    }
+    assertEmpty(downloads);
+
+    publishIndex(List.of(indexEntry("v3.2.0", false), indexEntry(stableTag, false, STABLE_MANIFEST)));
+    assertEquals(UpdateClient.State.UNSIGNED_RELEASE, updates.check(UpdateClient.Channel.STABLE, latestDev, 690).state());
+    publishIndex(List.of(indexEntry(stableTag, false, STABLE_MANIFEST)));
+    stableManifest(manifest(firstStable, stableTag, "stable", "hict3-release-A", 613, NOW.minus(Duration.ofDays(2))), release);
+    assertEquals(UpdateClient.State.EXPIRED, updates.check(UpdateClient.Channel.STABLE, latestDev, 690).state());
+  }
+
+  @Test
   void refusesUnsignedForeignAndDevelopmentSignersOnStable() throws Exception {
     stableManifest(stable(), pair());
     assertEquals(UpdateClient.State.BLOCKED, checkStable().state());

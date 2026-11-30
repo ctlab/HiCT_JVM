@@ -26,6 +26,9 @@ def previous_release(repo, channel, tag, source):
     tags = git("tag", "--merged", source, "--sort=-version:refname", "--list", f"{channel}-*-ci1-*")
     pattern = re.compile(rf"{re.escape(channel)}-\d+\.\d+\.\d+-ci1-[0-9a-f]{{7}}")
     candidates = [item for item in tags.splitlines() if item != tag and pattern.fullmatch(item)]
+    if channel == "main" and tag.startswith("v"):
+        stable = git("tag", "--merged", source, "--sort=-version:refname", "--list", "v[0-9]*")
+        candidates = [item for item in stable.splitlines() if item != tag and re.fullmatch(r"v\d+\.\d+\.\d+", item)] + candidates
     for candidate in candidates[:10]:
         result = subprocess.run(
             ["gh", "release", "view", candidate, "--repo", repo, "--json", "isDraft", "--jq", ".isDraft"],

@@ -4,6 +4,8 @@
 
 ### Install and update
 
+- Compute Development and Stable versions from release tags and prevent older packages from replacing newer releases.
+
 - Show a one-time WebUI notice and About message when the Launcher finds a signed HiCT update.
 
 - Show signed updates in the Launcher, including a choice to save an open map session before restarting.

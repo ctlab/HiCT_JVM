@@ -26,10 +26,10 @@ from hict_keyring import installer_table, public_key
 from hict_update_manifest import canonical_bytes, manifest_for
 from render_installers import render
 
-STABLE = "3.1.2"
+STABLE = "3.1.0"
 DEVELOPMENT = "3.0.93"
 CHANNELS = {
-    "stable": (STABLE, f"main-{STABLE}", "hict3-release-A"),
+    "stable": (STABLE, f"v{STABLE}", "hict3-release-A"),
     "development": (DEVELOPMENT, f"jvm-sfx-native-{DEVELOPMENT}", "hict3-dev-A"),
 }
 STABLE_BRANCH = "/releases/download/latest-master"
@@ -278,6 +278,7 @@ class InstallerAcceptance(unittest.TestCase):
         for mode in self.executables():
             for label, version, options in (
                 ("stable", STABLE, ["--channel", "stable"]),
+                ("stable-version", STABLE, ["--channel", "stable", "--version", STABLE]),
                 ("development", DEVELOPMENT, ["--channel", "development"]),
                 ("version", DEVELOPMENT, ["--version", DEVELOPMENT]),
             ):
@@ -388,7 +389,7 @@ class InstallerAcceptance(unittest.TestCase):
                 openssl) command -v openssl; command -v curl ;;
             esac
             sh /input/install.sh --base-url "$1" --cacert /input/test-ca.crt --no-start
-            grep -F 'HiCT-3.1.2-linux-x86_64' "$HICT_INSTALL_FIXTURE_LOG"
+            grep -F 'HiCT-3.1.0-linux-x86_64' "$HICT_INSTALL_FIXTURE_LOG"
         """
         for image, mode in ((images[0], "openssl"), (images[1], "wget-only"), (MANYLINUX, "openssl")):
             with self.subTest(image=image, mode=mode):

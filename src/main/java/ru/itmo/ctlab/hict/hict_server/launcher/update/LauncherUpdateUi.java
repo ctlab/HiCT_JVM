@@ -66,6 +66,7 @@ public final class LauncherUpdateUi {
   private final String current;
   private final boolean disabled = "1".equals(System.getenv("HICT_UPDATE_DISABLE"));
   private final JPanel banner = new JPanel(new BorderLayout());
+  private final JPanel stableSwitch = new JPanel();
   private final JPanel footer = new JPanel(new BorderLayout(5, 0));
   private final JLabel footerText = new JLabel();
   private final JButton forceCheck;
@@ -84,6 +85,8 @@ public final class LauncherUpdateUi {
     this.operations = new LauncherUpdates(installation);
     this.storage = new LauncherUpdateState(installation.manager().paths());
     banner.setBorder(BorderFactory.createEmptyBorder(2, 16, 4, 16));
+    stableSwitch.setLayout(new BoxLayout(stableSwitch, BoxLayout.Y_AXIS));
+    stableSwitch.setAlignmentX(Component.LEFT_ALIGNMENT);
     footer.setBorder(BorderFactory.createEmptyBorder(0, 16, 8, 16));
     forceCheck = button("Check now", () -> check(true));
     footer.add(footerText, BorderLayout.CENTER);
@@ -207,6 +210,7 @@ public final class LauncherUpdateUi {
     banner.setVisible(banner.getComponentCount() > 0);
     banner.revalidate();
     banner.repaint();
+    updateStableSwitch();
     if (banner.isVisible() && owner.isShowing() && owner.getGraphicsConfiguration() != null) {
       var bounds = owner.getGraphicsConfiguration().getBounds();
       int height = Math.min(bounds.height - 30, 350 + banner.getPreferredSize().height);
@@ -219,7 +223,8 @@ public final class LauncherUpdateUi {
 
   private boolean shouldShowLatest() {
     if (latest == null || latest.state() == UpdateClient.State.CURRENT || latest.state() == UpdateClient.State.OFFLINE
-      || latest.state() == UpdateClient.State.NOT_CONFIGURED || latest.state() == UpdateClient.State.EXPIRED) return false;
+      || latest.state() == UpdateClient.State.NOT_CONFIGURED || latest.state() == UpdateClient.State.EXPIRED
+      || latest.state() == UpdateClient.State.OLDER_STABLE) return false;
     if (latest.version() == null) return true;
     if (latest.version().equals(hiddenVersion)) return false;
     try {
@@ -316,6 +321,11 @@ public final class LauncherUpdateUi {
   public JPanel settingsPage() {
     var content = new JPanel();
     content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
+    content.add(stableSwitch);
+    if (host.channel() == UpdateClient.Channel.STABLE && ManifestVerifier.isDevelopmentBuild(current)
+      && (latest == null || (latest.state() == UpdateClient.State.OLDER_STABLE && latest.offer() == null))) {
+      check(true);
+    }
     content.add(settingHeading("Installed versions"));
     try {
       var installed = installation.manager().status();
@@ -357,6 +367,25 @@ public final class LauncherUpdateUi {
     return content;
   }
 
+  private void updateStableSwitch() {
+    stableSwitch.removeAll();
+    if (latest != null && latest.state() == UpdateClient.State.OLDER_STABLE && latest.offer() != null
+      && host.channel() == UpdateClient.Channel.STABLE && !latest.version().equals(hiddenVersion) && !disabled) {
+      String version = latest.version();
+      stableSwitch.add(settingHeading("Stable releases"));
+      stableSwitch.add(button("Switch at the next Stable release (recommended)", this::hide));
+      stableSwitch.add(button("Install Stable " + version + " now (older than this build)", () -> {
+        int choice = JOptionPane.showConfirmDialog(SwingUtilities.getWindowAncestor(stableSwitch),
+          "Install Stable " + version + " in place of Development " + current + "?",
+          "Install an older Stable version", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (choice == JOptionPane.OK_OPTION) install(!installation.installed(), version);
+      }));
+    }
+    stableSwitch.setVisible(stableSwitch.getComponentCount() > 0);
+    stableSwitch.revalidate();
+    stableSwitch.repaint();
+  }
+
   private void goBack(String previous) {
     var choice = restartChoice();
     if (choice == RestartChoice.CANCEL) return;
@@ -390,6 +419,10 @@ public final class LauncherUpdateUi {
   }
 
   private void install(boolean forUser) {
+    install(forUser, null);
+  }
+
+  private void install(boolean forUser, String confirmedOlderVersion) {
     if (disabled) return;
     boolean restart = installation.installed() || forUser;
     RestartChoice choice = restart ? restartChoice() : RestartChoice.DISCARD;
@@ -401,10 +434,15 @@ public final class LauncherUpdateUi {
       @Override protected Path doInBackground() throws Exception {
         var updater = client();
         var checked = updater.check(channel, current, UpdateClient.installedBuildNumber());
-        if (checked.offer() == null) throw new UpdateRefused(checked);
+        if (checked.offer() == null
+          || (confirmedOlderVersion == null && checked.state() != UpdateClient.State.AVAILABLE)) {
+          throw new UpdateRefused(checked);
+        }
         var offer = checked.offer();
         progress.begin(offer);
-        try (var download = updater.download(offer, operations.downloadDirectory(), progress::downloaded)) {
+        try (var download = confirmedOlderVersion == null
+          ? updater.download(offer, operations.downloadDirectory(), progress::downloaded)
+          : updater.downloadConfirmedOlderStable(offer, confirmedOlderVersion, operations.downloadDirectory(), progress::downloaded)) {
           if (isCancelled()) throw new InterruptedException();
           SwingUtilities.invokeAndWait(progress::installing);
           if (isCancelled()) throw new InterruptedException();

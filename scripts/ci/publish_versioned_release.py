@@ -122,12 +122,10 @@ def release_inventory(directory, checksum_file):
 
 
 def publish(repo, tag, version, source, directory, notes, *, channel="jvm-sfx-native"):
-    if (
-        not re.fullmatch(r"\d+\.\d+\.\d+-ci1-[0-9a-f]{7}", version)
-        or not version.endswith(f"-{source[:7]}")
-        or channel not in ("main", "jvm-sfx-native")
-        or tag != f"{channel}-{version}"
-    ):
+    stable = channel == "main" and re.fullmatch(r"[1-9]\d*\.(0|[1-9]\d*)\.0", version) and tag == f"v{version}"
+    branch = (channel in ("main", "jvm-sfx-native") and re.fullmatch(r"\d+\.\d+\.\d+-ci1-[0-9a-f]{7}", version)
+              and version.endswith(f"-{source[:7]}") and tag == f"{channel}-{version}")
+    if not stable and not branch:
         raise RuntimeError("Expected an exact versioned branch release tag")
     source_line = f"from `{source}`"
     if source_line not in notes.read_text(encoding="utf-8"):
@@ -147,7 +145,7 @@ def publish(repo, tag, version, source, directory, notes, *, channel="jvm-sfx-na
     if release is None:
         gh("release", "create", tag, "--repo", repo, "--verify-tag", "--draft",
            f"--prerelease={str(prerelease).lower()}", "--latest=false",
-           "--title", f"HiCT {version} ({'Development' if prerelease else 'Main'})", "--notes-file", str(notes))
+           "--title", f"HiCT {version} ({'Development' if prerelease else 'Stable'})", "--notes-file", str(notes))
         # The authenticated release listing can lag behind draft creation.
         for delay in (1, 2, 4, 8, 16, 30):
             time.sleep(delay)

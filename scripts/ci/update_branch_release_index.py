@@ -15,7 +15,7 @@ CHANNELS = {"main": ("latest-master", "Main"),
             "jvm-sfx-native": ("latest-jvm-sfx-native", "Development")}
 START = "<!-- hict-current-downloads"
 END = "<!-- /hict-current-downloads -->"
-VERSION = r"\d+\.\d+\.\d+-ci1-[a-f0-9]{7}"
+VERSION = r"\d+\.\d+\.\d+(?:-ci1-[a-f0-9]{7})?"
 DOWNLOADS = {
     "Windows x64 installer": "windows-x86_64.exe",
     "macOS Apple Silicon": "darwin-arm64.run",
@@ -146,7 +146,9 @@ def index_body(repo, channel, version, release, links, previous_body):
 
 def update(repo, channel, tag, version):
     alias, title = CHANNELS[channel]
-    if not re.fullmatch(VERSION, version) or tag not in (f"{channel}-{version}", alias):
+    core_tag = channel == "main" and re.fullmatch(r"[1-9]\d*\.(0|[1-9]\d*)\.0", version) and tag == f"v{version}"
+    legacy_tag = "-ci1-" in version and tag in (f"{channel}-{version}", alias)
+    if not re.fullmatch(VERSION, version) or not (core_tag or legacy_tag):
         raise RuntimeError("Expected a versioned release for the selected channel")
     current = release_by_tag(repo, alias)
     release = current if tag == alias else release_by_tag(repo, tag)

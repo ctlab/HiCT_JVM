@@ -81,7 +81,7 @@ test('both channels publish versioned assets before refreshing stable links', ()
   const branch = prepare.match(/if \[\[ \( "\$\{release_channel\}" == "jvm-sfx-native" \|\| "\$\{release_channel\}" == "main" \) &&([\s\S]+?)\n +elif/)?.[1];
   assert.ok(branch, 'Missing run-specific branch tag selection');
   assert.match(branch, /"\$\{GITHUB_EVENT_NAME\}" == "push" \|\| "\$\{GITHUB_EVENT_NAME\}" == "workflow_dispatch"/);
-  assert.match(branch, /^ +release_tag="\$\{release_channel\}-\$\{version\}"\n +versioned_branch_release="true"$/m);
+  assert.match(branch, /if \[\[ "\$\{release_channel\}" == "main" \]\]; then\n +release_tag="v\$\{version\}"\n +else\n +release_tag="\$\{release_channel\}-\$\{version\}"\n +fi\n +versioned_branch_release="true"/);
   assert.match(branch, /"\$\{PUBLISH_TARGET\}" != "release-tag"/);
   assert.match(branch, /-n "\$\{SELECTED_RELEASE_TAG\}" && "\$\{SELECTED_RELEASE_TAG\}" != "\$\{release_tag\}"/);
   assert.match(branch, /exit 1/);
@@ -102,6 +102,26 @@ test('both channels publish versioned assets before refreshing stable links', ()
   assert.match(verify, /await verifyAssets\(.*exact: true/);
   assert.match(publish, /update_branch_release_index\.py/);
   assert.doesNotMatch(publish, /await prune\(|overwrite_files: true/);
+});
+
+test('platforms share a computed version and publication checks monotonic ordering', () => {
+  const resolve = job('resolve-webui');
+  const prepare = job('prepare-release');
+  const publish = job('publish-release-assets');
+  assert.match(workflow, /group: .*github\.ref_name == 'master' && 'stable-release'/);
+  assert.match(workflow, /^  cancel-in-progress: false$/m);
+  assert.match(resolve, /fetch-depth: 0/);
+  assert.match(resolve, /master\) args\+=\(--channel stable\)/);
+  assert.match(resolve, /jvm-sfx-native\) args\+=\(--channel development\)/);
+  for (const context of [...platforms.map(job), prepare]) {
+    assert.match(context, /HICT_RESOLVED_VERSION: .*needs\.resolve-webui\.outputs\.version/);
+    assert.doesNotMatch(context, /set_release_version\.py/);
+  }
+  const guard = publish.indexOf('--publication-guard');
+  assert.ok(guard > publish.indexOf('git fetch --tags'));
+  assert.ok(guard < publish.indexOf('Ensure the versioned channel tag points to the build'));
+  assert.ok(guard < publish.indexOf('Publish rolling release'));
+  assert.match(publish, /startsWith\(needs\.prepare-release\.outputs\.release_tag, 'v'\)/);
 });
 
 test('only verified staging and the matching environment can provide signed assets', () => {

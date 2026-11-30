@@ -58,6 +58,12 @@ final class ManifestVerifier {
   static Manifest verify(byte[] content, byte[] signature, KeyringVerifier.Keyring keys,
                          SignatureVerifier.Channel channel, String expectedTag, String installed,
                          long installedBuild, Clock clock) throws IOException, GeneralSecurityException {
+    return verify(content, signature, keys, channel, expectedTag, installed, installedBuild, clock, null);
+  }
+
+  static Manifest verify(byte[] content, byte[] signature, KeyringVerifier.Keyring keys,
+                         SignatureVerifier.Channel channel, String expectedTag, String installed,
+                         long installedBuild, Clock clock, String olderStableTag) throws IOException, GeneralSecurityException {
     if (content.length == 0 || content.length > MAX_BYTES) throw invalid(null);
     JsonNode root = JSON.readTree(content);
     if (root == null || !root.isObject()) throw invalid(null);
@@ -112,7 +118,10 @@ final class ManifestVerifier {
     if (!expires.plus(CLOCK_SKEW).isAfter(clock.instant())) {
       throw new Rejected(Rejection.EXPIRED, version, "The signed update information expired.");
     }
-    if (candidate.compareTo(running) <= 0 || build <= installedBuild) {
+    boolean olderStable = tag.equals(olderStableTag) && tag.equals("v" + version)
+      && channel == SignatureVerifier.Channel.STABLE && isDevelopmentBuild(installed)
+      && candidate.major() == running.major() && candidate.patch() == 0 && candidate.compareTo(running) < 0;
+    if (!olderStable && (candidate.compareTo(running) <= 0 || build <= installedBuild)) {
       throw new Rejected(Rejection.NOT_NEWER, version, "The signed update is no newer than this installation.");
     }
 
@@ -127,6 +136,10 @@ final class ManifestVerifier {
       }
     }
     return new Manifest(version, build, tag, keyId, expires, assets, notes);
+  }
+
+  static boolean isDevelopmentBuild(String version) {
+    return version.matches("\\d+\\.\\d+\\.\\d+-ci1-[a-f0-9]{7}");
   }
 
   private static List<Asset> assets(JsonNode value, String version) throws Rejected {

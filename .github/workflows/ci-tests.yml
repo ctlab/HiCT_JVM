@@ -23,3 +23,6 @@ jobs:
 
       - name: Run JVM unit and integration tests
         run: ./gradlew test testNativeProcessingBaseline -x copyWebUI
+
+      - name: Check stable and development release versions
+        run: python3 tests/ci/test_release_version.py

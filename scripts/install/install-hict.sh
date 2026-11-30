@@ -200,7 +200,7 @@ hict_find_manifest() {
         while IFS='|' read -r candidate_channel candidate; do
             if [ "$channel_set" = 1 ] && [ "$candidate_channel" != "$channel" ]; then continue; fi
             if [ -n "$wanted" ]; then
-                case $candidate in *-"$wanted"|*-"$wanted"-*) ;; *) continue ;; esac
+                case $candidate in "v$wanted"|*-"$wanted"|*-"$wanted"-*) ;; *) continue ;; esac
             fi
             hict_fetch_manifest "$candidate_channel" "$candidate" || hict_failure "$?"
             if [ "$list_only" = 1 ]; then

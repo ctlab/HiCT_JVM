@@ -24,6 +24,17 @@ class UpdaterSecurityTest {
   @TempDir Path scratch;
 
   @Test
+  void comparesHiCt3VersionsAcrossChannelsNumerically() {
+    var beforeStable = UpdateVersion.parse("3.0.612-ci1-ab12cd3");
+    var stable = UpdateVersion.parse("3.1.0");
+    var afterStable = UpdateVersion.parse("3.1.690-ci1-a1b2c3d");
+    assertTrue(stable.compareTo(beforeStable) > 0);
+    assertTrue(afterStable.compareTo(stable) > 0);
+    assertTrue(stable.compareTo(afterStable) < 0);
+    assertEquals(afterStable, UpdateVersion.parse("3.1.690-ci1-1234567"));
+  }
+
+  @Test
   void recoveryCanAdvanceAndDelegateAcrossMajors() throws Exception {
     var recovery = keyPair();
     var release = keyPair();
