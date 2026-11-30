@@ -18,6 +18,8 @@
 
 ### Install and update
 
+- Report interrupted Windows installer downloads before checking the package checksum.
+
 - Qualify the signed installer in Windows PowerShell 5.1 with its system modules.
 
 - Remove long paths in the per-user Windows installation during deferred uninstall.

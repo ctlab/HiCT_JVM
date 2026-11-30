@@ -91,6 +91,9 @@ function Save-HiCTDownload {
                         }
                         $outputStream.Write($buffer, 0, $read)
                     }
+                    if ($response.ContentLength -ge 0 -and $count -ne $response.ContentLength) {
+                        throw [IO.EndOfStreamException]::new('The download ended before its HTTP content length.')
+                    }
                 } finally { $outputStream.Dispose() }
             } finally { $inputStream.Dispose() }
             return
