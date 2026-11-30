@@ -45,7 +45,7 @@ class InstallManagerTest {
     var newer = manager.install(second, new InstallManager.Options(null, false, false, false, false), ignored -> {});
     assertEquals("3.0.2", newer.current());
     assertEquals("3.0.1", newer.previous());
-    assertEquals(data, newer.dataDirectory());
+    assertEquals(scratch.toRealPath().resolve("maps"), newer.dataDirectory());
     assertEquals(8, assertThrows(InstallManager.Failure.class, () ->
       manager.install(first, options, ignored -> {})).exitCode());
     assertEquals(8, assertThrows(InstallManager.Failure.class, () -> manager.removeVersion("3.0.2")).exitCode());

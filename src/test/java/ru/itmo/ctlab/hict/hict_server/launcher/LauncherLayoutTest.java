@@ -57,6 +57,9 @@ final class LauncherLayoutTest {
   }
 
   public static void main(String[] args) throws Exception {
+    // The parent reads this redirected report as UTF-8 on every runner.
+    System.setOut(new java.io.PrintStream(System.out, true, StandardCharsets.UTF_8));
+    System.setErr(new java.io.PrintStream(System.err, true, StandardCharsets.UTF_8));
     try {
       SwingUtilities.invokeAndWait(() -> {
         Theme.LIGHT.apply();
