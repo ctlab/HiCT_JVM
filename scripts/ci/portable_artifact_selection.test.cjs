@@ -156,7 +156,7 @@ test("CI uploads and smoke checks use the stamped artifact identity", () => {
   const workflow = fs.readFileSync(
     ".github/workflows/portable-release.yml",
     "utf8"
-  );
+  ).replaceAll("\r\n", "\n");
   const uploads = workflow
     .split("\n")
     .filter((line) =>
