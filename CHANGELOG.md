@@ -44,6 +44,8 @@
 
 ### Layers
 
+- Apply typed histogram view limits reliably when Enter is pressed.
+
 - Keep approximation provenance visible on its layer and apply sequence overlay presets to the selected result kind without replacing other maps.
 
 - Preserve layer appearance in saved sessions and add an optional layer legend to exported figures.

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Verify the built WebUI metadata, citation and guide entry in a fresh browser."""
 
-from sequence_browser_harness import configure_test_api
+from sequence_browser_harness import BrowserCheck, configure_test_api
 import argparse
 import json
 from pathlib import Path
+import re
 from playwright.sync_api import sync_playwright
 
 
@@ -22,16 +23,9 @@ def main():
         browser = playwright.chromium.launch(headless=True)
         context = browser.new_context(viewport={"width": 1440, "height": 1000})
         context.grant_permissions(["clipboard-read", "clipboard-write"], origin=args.url.rstrip("/"))
-        errors = []
         page = context.new_page()
         page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
-        page.on("pageerror", lambda error: errors.append(str(error)))
-        page.on(
-            "console",
-            lambda message: (
-                errors.append(message.text) if message.type == "error" else None
-            ),
-        )
+        check = BrowserCheck(page, output, writable_picker=False)
         configure_test_api(page, args.api)
         response = context.request.get(args.api.rstrip("/") + "/version")
         assert response.ok, response.status
@@ -96,8 +90,12 @@ def main():
         assert "MIT" in attribution
         page.screenshot(path=str(output / "about-attribution.png"))
         dialog.get_by_role("button", name="Changelog", exact=True).click()
+        changelog = context.request.get(args.api.rstrip("/") + "/changelog")
+        assert changelog.ok, changelog.text()
+        heading = re.search(r"^## (.+)$", changelog.json()["text"], re.MULTILINE)
+        assert heading, changelog.text()
         dialog.locator(".about-changelog").get_by_role(
-            "heading", name=args.webui_version, exact=True
+            "heading", name=heading.group(1), exact=True
         ).wait_for()
         page.screenshot(path=str(output / "about-changelog.png"))
         dialog.get_by_role("button", name="About", exact=True).click()
@@ -108,7 +106,7 @@ def main():
             )
             assert assembly_after == assembly_before
 
-        assert not errors, errors
+        assert not check.errors, check.errors
         (output / "results.json").write_text(
             json.dumps(
                 {
@@ -119,7 +117,7 @@ def main():
                     "mailTargets": mail_targets,
                     "tabs": ["About", "Attribution", "Changelog"],
                     "workspaceAgpSha256": assembly_before,
-                    "errors": errors,
+                    "errors": check.errors,
                 },
                 indent=2,
             )

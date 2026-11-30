@@ -101,20 +101,13 @@ def main():
         prepare_fixture(args.data_dir, args.jar)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
-    results, errors = [], []
+    results = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         page.set_default_timeout(60000)
         page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
         configure_test_api(page, args.api)
-        page.on("pageerror", lambda error: errors.append(str(error)))
-        page.on(
-            "console",
-            lambda message: (
-                errors.append(message.text) if message.type == "error" else None
-            ),
-        )
         check = BrowserCheck(page, output)
 
         def snapshot():
@@ -407,8 +400,9 @@ def main():
                     """point => {
                     const m=window.__hictBenchmark.manager(),r=m.getMap().getViewport().getBoundingClientRect();
                     const pixel=[point[0]-r.left,point[1]-r.top];
+                    const layer=m.viewAndLayersManager.getActiveHiCDataLayer();
                     return !m.getView().getAnimating() &&
-                      m.viewAndLayersManager.layersHolder.hicDataLayers.some(layer=>layer.getVisible() && layer.getData(pixel));
+                      layer.getVisible() && layer.getData(pixel);
                 }""",
                     arg=target,
                 )
@@ -433,7 +427,7 @@ def main():
                 ), "The exact cut must retain its replay lineage"
 
             round_trip("split", split)
-            assert not errors and not check.errors, errors + check.errors
+            assert not check.errors, check.errors
         finally:
             page.screenshot(path=str(output / "last-state.png"))
             (output / "last-state.json").write_text(
@@ -448,7 +442,7 @@ def main():
             )
             (output / "results.json").write_text(
                 json.dumps(
-                    {"checks": results, "errors": errors + check.errors}, indent=2
+                    {"checks": results, "errors": check.errors}, indent=2
                 )
             )
             browser.close()

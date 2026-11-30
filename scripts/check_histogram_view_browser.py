@@ -32,7 +32,18 @@ def main():
         )
         check.settle()
         page.locator("#normalization-mode").select_option("none")
-        page.evaluate("""async () => {
+        # Tile settlement alone does not wait for the sidebar to load a newly
+        # applied pipeline. Start the prescribed input once it requests the
+        # histogram data for this graph.
+        def current_histogram_response(response):
+            if not response.ok or not response.url.endswith("/matrix/query"):
+                return False
+            request = response.request.post_data_json
+            return (request.get("signalMode") == "PIPELINE_SIGNAL"
+                    and (request.get("expression") or {}).get("right", {}).get("value") == 500)
+
+        with page.expect_response(current_histogram_response):
+            page.evaluate("""async () => {
           const manager = window.__hictBenchmark.manager();
           await manager.visualizationManager.waitForPendingOptionRequests();
           const signal = {type: 'binary', op: 'DIV',
@@ -45,7 +56,7 @@ def main():
           window.dispatchEvent(new CustomEvent('hict:render-pipeline-changed'));
           manager.viewAndLayersManager.restoreViewPosition({centerBp:[8.5,8.5],
             resolution:2 / manager.viewAndLayersManager.coordinateBaseBp, rotation:0});
-        }""")
+            }""")
         check.settle()
 
         histogram = page.get_by_role("group", name="Viewport signal histogram")
@@ -83,6 +94,7 @@ def main():
             before_thresholds = lower.input_value(), upper.input_value()
             assert list(map(float, before_thresholds)) == [0.001, 0.024], before_thresholds
             set_field(start, 0.002)
+            expect(lower_handle).to_have_class("range-handle lower pinned-below")
             set_field(end, 0.02)
             expect(view).to_have_attribute("data-mode", "manual")
             expect(lower_handle).to_have_class("range-handle lower pinned-below")
