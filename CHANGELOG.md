@@ -8,6 +8,8 @@
 
 - Trust the first recovery-signed keyring in the Launcher and terminal installers.
 
+- Check that every package and release staging job uses the same resolved version.
+
 - Keep Launcher settings and update status readable when the window is narrow.
 
 - Reject stale Linux runfile unpackers that cannot verify release signatures.

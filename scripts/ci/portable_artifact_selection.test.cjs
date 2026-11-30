@@ -165,10 +165,20 @@ test("CI uploads and smoke checks use the stamped artifact identity", () => {
   assert(uploads.length >= 15, "Expected all platform upload declarations");
   for (const line of uploads)
     assert(line.includes("${{ env.HICT_BUILD_VERSION }}"), line);
-  assert.equal(
-    (workflow.match(/set_release_version\.py --github-env/g) || []).length,
-    5
-  );
+  const jobBody = (name) => {
+    const start = workflow.indexOf(`\n  ${name}:\n`);
+    assert(start >= 0, `Missing ${name} job`);
+    return workflow.slice(start + 1).split(/\n  [\w-]+:\n/, 1)[0];
+  };
+  const resolver = jobBody("resolve-webui");
+  assert(resolver.includes('set_release_version.py "${args[@]}"'));
+  assert(resolver.includes("version: ${{ steps.version.outputs.value }}"));
+  for (const job of ["linux-portable", "windows-portable", "macos-portable", "macos-intel-portable", "prepare-release"]) {
+    const body = jobBody(job);
+    assert(body.includes("HICT_RESOLVED_VERSION: ${{ needs.resolve-webui.outputs.version }}"), job);
+    assert(body.includes("HICT_BUILD_VERSION=") && body.includes("version.txt"), job);
+    assert(!body.includes("set_release_version.py"), `${job} must use the shared version`);
+  }
   assert.doesNotMatch(
     workflow,
     /find build\/(?:libs|portable|distributions).*\| sort \| tail -n 1/
