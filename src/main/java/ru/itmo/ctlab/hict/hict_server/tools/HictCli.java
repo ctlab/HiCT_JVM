@@ -24,6 +24,7 @@ import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkLoadOptions;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkConversionPipeline;
 import ru.itmo.ctlab.hict.hict_server.MainVerticle;
 import ru.itmo.ctlab.hict.hict_server.launcher.HictLauncherGui;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.VerifySignatureCommand;
 import ru.itmo.ctlab.hict.hict_server.util.BuildVersion;
 
 import java.awt.GraphicsEnvironment;
@@ -55,6 +56,7 @@ import java.util.regex.Pattern;
     HictCli.LauncherGui.class,
     HictCli.Convert.class,
     HictCli.CheckToolchains.class,
+    VerifySignatureCommand.class,
     HictCli.Toolbox.class
   }
 )

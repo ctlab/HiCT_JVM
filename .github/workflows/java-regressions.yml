@@ -58,6 +58,27 @@ jobs:
         run: >-
           bash ./gradlew verifyJhdf5Pins test
           testNativeProcessingBaseline shadowJar -PrequireBundledWebUI=true --no-daemon
+      - name: Check Java and POSIX release signature parity
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            export PATH="${JAVA_HOME}/bin:/usr/bin:/bin"
+          fi
+          shopt -s nullglob
+          jars=(build/libs/*-fat.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          python3 tests/release/test_signature_vectors.py --jar "${jars[0]}" --openssl /usr/bin/openssl
+      - name: Check Java and Windows PowerShell 5.1 release signature parity
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $jars = @(Get-ChildItem -Path build/libs -Filter '*-fat.jar')
+          if ($jars.Length -ne 1) { throw 'Expected one fat JAR' }
+          $openssl = Get-Command openssl -ErrorAction SilentlyContinue
+          $opensslPath = if ($openssl) { $openssl.Source } else { "$env:ProgramFiles\Git\usr\bin\openssl.exe" }
+          python tests/release/test_signature_vectors.py --jar $jars[0].FullName --require-powershell --openssl $opensslPath
       - name: Check converter equivalence and measure fixture round trips
         if: runner.os == 'Linux'
         shell: bash

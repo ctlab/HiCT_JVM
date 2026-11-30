@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify ECDSA release signatures with recovery-signed HiCT keyrings across the Launcher and installer toolchains.
+
 ### Start HiCT and connect
 
 - Serve the map viewer and API on one port, with a single Port field in the Launcher and a prefilled server address when joining a running session. Set distinct `VXPORT` and `WEBUI_PORT` values to keep the legacy two-port layout.
