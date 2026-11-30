@@ -18,7 +18,7 @@
 
 ### Install and update
 
-- Report interrupted Windows installer downloads before checking the package checksum.
+- Distinguish interrupted downloads from checksum mismatches in the terminal installers.
 
 - Qualify the signed installer in Windows PowerShell 5.1 with its system modules.
 

@@ -251,11 +251,17 @@ hict_install() {
     label=Stable
     if [ "$manifest_channel" = development ]; then label=Development; fi
     printf '✓ %s channel: HiCT %s, signed by HiCT release key %s\n' "$label" "$manifest_version" "$key"
+    too_large='The download exceeds the signed package size. Run the command again.'
     hict_download "$downloads/$tag/$asset" "$scratch/$asset.part" "$bytes" || {
-        if [ "$?" = 63 ]; then hict_die 2 'The download is damaged (SHA-256 mismatch). Run the command again.'; fi
+        if [ "$?" = 63 ]; then hict_die 7 "$too_large"; fi
         hict_die 7 'Could not download the HiCT package from GitHub.'
     }
-    if [ "$(hict_size "$scratch/$asset.part")" -ne "$bytes" ] || [ "$(hict_sha256 "$scratch/$asset.part")" != "$checksum" ]; then
+    downloaded_bytes=$(hict_size "$scratch/$asset.part")
+    if [ "$downloaded_bytes" -lt "$bytes" ]; then
+        hict_die 7 'The download was interrupted. Run the command again.'
+    fi
+    if [ "$downloaded_bytes" -gt "$bytes" ]; then hict_die 7 "$too_large"; fi
+    if [ "$(hict_sha256 "$scratch/$asset.part")" != "$checksum" ]; then
         hict_die 2 'The download is damaged (SHA-256 mismatch). Run the command again.'
     fi
     mv "$scratch/$asset.part" "$scratch/$asset"
