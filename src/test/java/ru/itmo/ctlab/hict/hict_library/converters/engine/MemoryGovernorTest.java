@@ -18,6 +18,16 @@ import org.junit.jupiter.api.Timeout;
 @Timeout(10)
 class MemoryGovernorTest {
   @Test
+  void measuresHeapPressureAgainstTheTotalBudgetWhenTheCacheHasAReservation() {
+    final var conversion = new ConversionResources(4, 1000);
+    try (var governor = new MemoryGovernor(conversion.withTaskBudget(400), ignored -> {}, false)) {
+      governor.afterGc(680);
+      assertEquals(400, governor.snapshot().limitBytes());
+      governor.afterGc(900);
+      assertEquals(200, governor.snapshot().limitBytes());
+    }
+  }
+  @Test
   void shrinksAndGrowsFairlyAndRunsAnOversizeTaskAlone() throws Exception {
     final var workers = Executors.newFixedThreadPool(2, Thread.ofPlatform().daemon().factory());
     try (var governor = new MemoryGovernor(new ConversionResources(4, 12 * MIB), ignored -> {}, false)) {

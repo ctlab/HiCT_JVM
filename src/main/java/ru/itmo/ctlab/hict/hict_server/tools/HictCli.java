@@ -847,6 +847,9 @@ public class HictCli implements Runnable {
     )
     int parallelism;
 
+    @Option(names = "--converter-engine", description = "Conversion engine: auto or legacy. Overrides HICT_CONVERTER_ENGINE.")
+    String converterEngine;
+
     @Option(
       names = "--all-resolutions",
       arity = "0..1",
@@ -926,7 +929,8 @@ public class HictCli implements Runnable {
         balanceInputCoolers,
         balanceExportedCoolers,
         exportMode,
-        approximateRebin
+        approximateRebin,
+        converterEngine == null ? null : ConversionOptions.Engine.parse(converterEngine)
       );
     }
 
@@ -987,8 +991,9 @@ public class HictCli implements Runnable {
     }
 
     private static @NotNull String progressPhaseKey(final @NotNull String message) {
-      final int colonIndex = message.indexOf(':');
-      return colonIndex > 0 ? message.substring(0, colonIndex) : message;
+      final int phaseStart = message.startsWith("IMPORT: ") ? "IMPORT: ".length() : 0;
+      final int colonIndex = message.indexOf(':', phaseStart);
+      return colonIndex > phaseStart ? message.substring(phaseStart, colonIndex) : message;
     }
 
     private static boolean isImportantConversionMessage(final @NotNull String message) {

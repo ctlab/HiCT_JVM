@@ -3,6 +3,8 @@ package ru.itmo.ctlab.hict.hict_library.converters;
 import ch.systemsx.cisd.hdf5.HDF5Factory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.MatrixQueries;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
@@ -17,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getBasisATUDatasetPath;
 import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getBlockColsDatasetPath;
+import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getBlockLengthDatasetPath;
+import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getBlockOffsetDatasetPath;
 import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getBlockRowsDatasetPath;
 import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getBlockValuesDatasetPath;
 import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.getContigDirectionDatasetPath;
@@ -72,8 +76,9 @@ class McoolToHictConverterTest {
     }
   }
 
-  @Test
-  void writerFailureIsReportedInsteadOfSuccessOrQueueDeadlock() throws Exception {
+  @ParameterizedTest
+  @EnumSource(ConversionOptions.Engine.class)
+  void writerFailureIsReportedInsteadOfSuccessOrQueueDeadlock(ConversionOptions.Engine engine) throws Exception {
     final var input = tempDir.resolve("writer-failure.mcool");
     writeSyntheticMcool(input);
     final var failure = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
@@ -81,8 +86,8 @@ class McoolToHictConverterTest {
         () -> new McoolToHictConverter().convert(new ConversionOptions(
           input, tempDir.resolve("writer-failure.hict.hdf5"), List.of(1000L), 64, 0,
           ConversionOptions.CompressionAlgorithm.DEFLATE, ConversionOptions.NO_AGP, false, 4, false,
-          ConversionOptions.ExportMode.INTERNAL), message -> {
-          if (Thread.currentThread().getName().startsWith("hict-writer-")) {
+          false, false, false, ConversionOptions.ExportMode.INTERNAL, false, engine), message -> {
+          if (message.startsWith("Resolution 1000 write: ") && !message.startsWith("Resolution 1000 write: 0%")) {
             throw new IllegalStateException("Injected writer failure");
           }
         })));
@@ -463,6 +468,41 @@ class McoolToHictConverterTest {
   }
 
   @Test
+  void splitStripePreservesDenseAndSparseBlocksAtTheirLegacyOffsets() throws Exception {
+    final var input = tempDir.resolve("mixed-split.mcool");
+    writeDenseBlockMcool(input, true);
+    final var baseline = tempDir.resolve("mixed-legacy.hict.hdf5");
+    final var candidate = tempDir.resolve("mixed-auto.hict.hdf5");
+    final var oldBudget = System.getProperty("hict.import.maxMemoryBytes");
+    System.setProperty("hict.import.maxMemoryBytes", "256MiB");
+    try {
+      for (final var engine : ConversionOptions.Engine.values()) {
+        new McoolToHictConverter().convert(new ConversionOptions(input,
+          engine == ConversionOptions.Engine.AUTO ? candidate : baseline,
+          List.of(1000L), 131, 6, ConversionOptions.CompressionAlgorithm.DEFLATE,
+          ConversionOptions.NO_AGP, false, 24, false, false, false, false,
+          ConversionOptions.ExportMode.AUTO, false, engine), ignored -> {});
+      }
+    } finally {
+      if (oldBudget == null) {
+        System.clearProperty("hict.import.maxMemoryBytes");
+      } else {
+        System.setProperty("hict.import.maxMemoryBytes", oldBudget);
+      }
+    }
+    try (final var expected = HDF5Factory.openForReading(baseline.toFile());
+         final var actual = HDF5Factory.openForReading(candidate.toFile())) {
+      for (final var path : List.of(getBlockRowsDatasetPath(1000), getBlockColsDatasetPath(1000),
+        getBlockValuesDatasetPath(1000), getBlockLengthDatasetPath(1000), getBlockOffsetDatasetPath(1000))) {
+        assertArrayEquals(expected.int64().readArray(path), actual.int64().readArray(path), path);
+      }
+      final var dense = getDenseBlockDatasetPath(1000);
+      assertArrayEquals(expected.int64().readMDArray(dense).getAsFlatArray(),
+        actual.int64().readMDArray(dense).getAsFlatArray());
+    }
+  }
+
+  @Test
   void denseBlocksDoNotAllocateSparseDatasetsForAllNonzeroPixels() throws Exception {
     final var mcool = tempDir.resolve("dense-block-source.mcool");
     final var output = tempDir.resolve("dense-block-output.hict.hdf5");
@@ -571,10 +611,14 @@ class McoolToHictConverterTest {
   }
 
   private static void writeDenseBlockMcool(final Path path) {
+    writeDenseBlockMcool(path, false);
+  }
+
+  private static void writeDenseBlockMcool(final Path path, final boolean sparseNeighbors) {
     HDF5LibraryInitializer.initializeHDF5Library();
     try (final var writer = HDF5Factory.open(path.toFile())) {
-      final int bins = 256;
-      final int pixels = bins * bins;
+      final int bins = sparseNeighbors ? 768 : 256;
+      final int pixels = 256 * (256 + (sparseNeighbors ? 2 : 0));
       final var rows = new long[pixels];
       final var cols = new long[pixels];
       final var counts = new long[pixels];
@@ -582,11 +626,22 @@ class McoolToHictConverterTest {
       int cursor = 0;
       for (int row = 0; row < bins; row++) {
         rowOffsets[row] = cursor;
-        for (int col = 0; col < bins; col++) {
+        if (row >= 256) {
+          continue;
+        }
+        for (int col = 0; col < 256; col++) {
           rows[cursor] = row;
           cols[cursor] = col;
           counts[cursor] = 1L;
           cursor++;
+        }
+        if (sparseNeighbors) {
+          for (int col : new int[]{256 + row, 512 + row}) {
+            rows[cursor] = row;
+            cols[cursor] = col;
+            counts[cursor] = (1L << 57) + cursor;
+            cursor++;
+          }
         }
       }
       rowOffsets[bins] = cursor;

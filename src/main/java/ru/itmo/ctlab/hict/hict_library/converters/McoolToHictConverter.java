@@ -12,6 +12,7 @@ import org.jetbrains.annotations.NotNull;
 import ru.itmo.ctlab.hict.hict_library.assembly.AGPProcessor;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyLayoutConverter;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
+import ru.itmo.ctlab.hict.hict_library.converters.engine.ConversionResources;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDirection;
 import ru.itmo.ctlab.hict.hict_library.domain.ContigDirection;
@@ -36,6 +37,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.nio.file.Path;
 
@@ -98,21 +100,30 @@ public class McoolToHictConverter {
         dumpContigData(srcAgain, dst, selectedResolutions, requestedWorkers, intStorageFeatures, floatStorageFeatures);
         progressTracker.markStep("Dumped contig metadata");
 
-        for (final var resolution : conversionOrder) {
-          writeResolutionDirect(
-            srcAgain,
-            dst,
-            options.inputPath(),
-            resolution,
-            options.chunkSize(),
-            intStorageFeatures,
-            floatStorageFeatures,
-            requestedWorkers,
-            importMaxMemoryBytes,
-            options.compressionLevel(),
-            synchronizedLogConsumer
-          );
-          progressTracker.markStep("Wrote resolution " + resolution);
+        final boolean legacyRequested = options.engine() == ConversionOptions.Engine.LEGACY;
+        if (legacyRequested || !ConversionResources.parallelHeapAvailable()) {
+          synchronizedLogConsumer.accept("HICT_ENGINE using the legacy Cooler importer"
+            + (legacyRequested ? "" : " because the JVM heap cannot accommodate the parallel engine's reserve"));
+          for (final var resolution : conversionOrder) {
+            writeResolutionDirect(
+              srcAgain,
+              dst,
+              options.inputPath(),
+              resolution,
+              options.chunkSize(),
+              intStorageFeatures,
+              floatStorageFeatures,
+              requestedWorkers,
+              importMaxMemoryBytes,
+              options.compressionLevel(),
+              synchronizedLogConsumer
+            );
+            progressTracker.markStep("Wrote resolution " + resolution);
+          }
+        } else {
+          final var resources = ConversionResources.forImport(options.parallelism(), synchronizedLogConsumer);
+          ParallelMcoolImport.write(srcAgain, dst, conversionOrder, options, intStorageFeatures, floatStorageFeatures,
+            resources, synchronizedLogConsumer, progressTracker::markStep);
         }
 
         ru.itmo.ctlab.hict.hict_library.chunkedfile.SourceMetadata.writeConverted(srcAgain, dst, selectedResolutions);
@@ -546,21 +557,8 @@ public class McoolToHictConverter {
     return options.inputPath().resolveSibling(layoutPath).normalize();
   }
 
-  private static void writeResolutionDirect(
-    final @NotNull IHDF5Reader src,
-    final @NotNull IHDF5Writer dst,
-    final @NotNull java.nio.file.Path inputPath,
-    final long resolution,
-    final int chunkSize,
-    final @NotNull HDF5IntStorageFeatures intStorageFeatures,
-    final @NotNull HDF5FloatStorageFeatures floatStorageFeatures,
-    final int stripeWorkersRequested,
-    final long importMaxMemoryBytes,
-    final int compressionLevel,
-    final @NotNull Consumer<String> logConsumer
-  ) {
-    final long startedNanos = System.nanoTime();
-    checkInterrupted();
+  static ResolutionInput prepareResolution(IHDF5Reader src, IHDF5Writer dst, long resolution,
+                                           HDF5FloatStorageFeatures floatStorageFeatures) {
     final var resolutionRoot = "/resolutions/" + resolution;
     if (!dst.object().isGroup(resolutionRoot)) {
       dst.object().createGroup(resolutionRoot);
@@ -584,22 +582,16 @@ public class McoolToHictConverter {
     final var sourceCountsPath = resolutionRoot + "/pixels/count";
     final var floatingPointSignal = isFloatingPointDataset(src, sourceCountsPath);
 
-    logConsumer.accept("Resolution " + resolution + ": counting sparse and dense blocks");
-    final var countingProgress = new PhaseProgressTracker(
-      "Resolution " + resolution + " count",
-      stripeCount,
-      logConsumer
-    );
-    final int stripeWorkers = Math.max(1, Math.min(stripeWorkersRequested, Math.max(1, stripeCount)));
-    final var counts = countDenseAndSparse(inputPath, resolution, stripeCount, allRowsStartIndices, stripeWorkers, floatingPointSignal, importMaxMemoryBytes, countingProgress::report);
-    countingProgress.finish();
-    final var denseBlockCount = counts.denseTotal();
-    final var sparsePixelCount = counts.sparseTotal();
-    logConsumer.accept(
-      "Resolution " + resolution + ": finished counting blocks, denseBlocks=" + denseBlockCount +
-        ", sparsePixels=" + sparsePixelCount
-    );
+    return new ResolutionInput(stripeCount, nonzeroPixelCount, allRowsStartIndices, floatingPointSignal);
+  }
 
+  static ResolutionDatasets createResolutionDatasets(
+    IHDF5Writer dst, long resolution, int chunkSize, HDF5IntStorageFeatures intStorageFeatures,
+    HDF5FloatStorageFeatures floatStorageFeatures, ResolutionInput input, long sparsePixelCount,
+    long denseBlockCount, int compressionLevel, Consumer<String> logConsumer
+  ) {
+    final int stripeCount = input.stripeCount();
+    final boolean floatingPointSignal = input.floatingPoint();
     final var blockRowsPath = getBlockRowsDatasetPath(resolution);
     final var blockColsPath = getBlockColsDatasetPath(resolution);
     final var blockValsPath = getBlockValuesDatasetPath(resolution);
@@ -635,6 +627,64 @@ public class McoolToHictConverter {
       intStorageFeatures,
       floatStorageFeatures
     );
+
+    return new ResolutionDatasets(blockRowsPath, blockColsPath, blockValsPath, blockOffsetPath, blockLengthPath,
+      denseBlocksPath, estimatedRawTreapBytes);
+  }
+
+  record ResolutionInput(int stripeCount, long pixelCount, long[] rowOffsets, boolean floatingPoint) {
+  }
+
+  record ResolutionDatasets(String rows, String columns, String values, String offsets, String lengths,
+                            String dense, long estimatedBytes) {
+  }
+
+  private static void writeResolutionDirect(
+    final @NotNull IHDF5Reader src,
+    final @NotNull IHDF5Writer dst,
+    final @NotNull java.nio.file.Path inputPath,
+    final long resolution,
+    final int chunkSize,
+    final @NotNull HDF5IntStorageFeatures intStorageFeatures,
+    final @NotNull HDF5FloatStorageFeatures floatStorageFeatures,
+    final int stripeWorkersRequested,
+    final long importMaxMemoryBytes,
+    final int compressionLevel,
+    final @NotNull Consumer<String> logConsumer
+  ) {
+    final long startedNanos = System.nanoTime();
+    checkInterrupted();
+    final var input = prepareResolution(src, dst, resolution, floatStorageFeatures);
+    final int stripeCount = input.stripeCount();
+    final long nonzeroPixelCount = input.pixelCount();
+    final var allRowsStartIndices = input.rowOffsets();
+    final boolean floatingPointSignal = input.floatingPoint();
+
+    logConsumer.accept("Resolution " + resolution + ": counting sparse and dense blocks");
+    final var countingProgress = new PhaseProgressTracker(
+      "Resolution " + resolution + " count",
+      stripeCount,
+      logConsumer
+    );
+    final int stripeWorkers = Math.max(1, Math.min(stripeWorkersRequested, Math.max(1, stripeCount)));
+    final var counts = countDenseAndSparse(inputPath, resolution, stripeCount, allRowsStartIndices, stripeWorkers, floatingPointSignal, importMaxMemoryBytes, countingProgress::report);
+    countingProgress.finish();
+    final var denseBlockCount = counts.denseTotal();
+    final var sparsePixelCount = counts.sparseTotal();
+    logConsumer.accept(
+      "Resolution " + resolution + ": finished counting blocks, denseBlocks=" + denseBlockCount +
+        ", sparsePixels=" + sparsePixelCount
+    );
+
+    final var datasets = createResolutionDatasets(dst, resolution, chunkSize, intStorageFeatures, floatStorageFeatures,
+      input, sparsePixelCount, denseBlockCount, compressionLevel, logConsumer);
+    final var blockRowsPath = datasets.rows();
+    final var blockColsPath = datasets.columns();
+    final var blockValsPath = datasets.values();
+    final var blockOffsetPath = datasets.offsets();
+    final var blockLengthPath = datasets.lengths();
+    final var denseBlocksPath = datasets.dense();
+    final long estimatedRawTreapBytes = datasets.estimatedBytes();
 
     final var stripeSparseBase = new long[stripeCount];
     final var stripeDenseBase = new long[stripeCount];
@@ -1014,7 +1064,7 @@ public class McoolToHictConverter {
     }
   }
 
-  private static @NotNull StripeCounts countStripeBlocks(
+  static @NotNull StripeCounts countStripeBlocks(
     final @NotNull StripeColumns block,
     final int stripeCount
   ) {
@@ -1061,7 +1111,7 @@ public class McoolToHictConverter {
     return new StripeCounts(sparse, dense);
   }
 
-  private record StripeColumns(long[] cols, int offset, int length) {}
+  record StripeColumns(long[] cols, int offset, int length) {}
 
   private static StripeColumns[] readStripeColumns(
     final IHDF5Reader src, final long resolution, final int startStripe,
@@ -1186,22 +1236,29 @@ public class McoolToHictConverter {
     return Math.max(2, Math.min(Math.max(2, stripeWorkers * 2), memoryBound));
   }
 
-  private static @NotNull StripeBlocks buildStripeBlocks(
+  static @NotNull StripeBlocks buildStripeBlocks(
     final @NotNull PixelBlock block,
     final int stripeCount
   ) {
+    return buildStripeBlocks(block, stripeCount, false, () -> false);
+  }
+
+  static StripeBlocks buildStripeBlocks(PixelBlock block, int stripeCount, boolean fragment,
+                                        BooleanSupplier cancelled) {
     if (block instanceof DoublePixelBlock doubleBlock) {
-      return buildStripeBlocks(doubleBlock, stripeCount);
+      return buildStripeBlocks(doubleBlock, stripeCount, fragment, cancelled);
     }
     if (block instanceof LongPixelBlock longBlock) {
-      return buildStripeBlocks(longBlock, stripeCount);
+      return buildStripeBlocks(longBlock, stripeCount, fragment, cancelled);
     }
     throw new IllegalStateException("Unsupported pixel block type: " + block.getClass().getName());
   }
 
   private static @NotNull StripeBlocks buildStripeBlocks(
     final @NotNull DoublePixelBlock block,
-    final int stripeCount
+    final int stripeCount,
+    final boolean fragment,
+    final BooleanSupplier cancelled
   ) {
     final var rows = block.rows();
     final var cols = block.cols();
@@ -1216,6 +1273,7 @@ public class McoolToHictConverter {
     int touchedCount = 0;
 
     for (int i = 0; i < n; i++) {
+      checkStripeCancellation(i, cancelled);
       final int sourceIndex = offset + i;
       final int colStripe = (int) (cols[sourceIndex] / SUBMATRIX_SIZE);
       if (counts[colStripe]++ == 0) {
@@ -1235,7 +1293,7 @@ public class McoolToHictConverter {
       counts[colStripe] = 0;
       blockColStripes[i] = colStripe;
       blockLengths[i] = count;
-      denseFlags[i] = count >= DENSE_THRESHOLD;
+      denseFlags[i] = !fragment && count >= DENSE_THRESHOLD;
     }
 
     final long[][] sparseRows = new long[nonEmptyBlocks][];
@@ -1262,6 +1320,7 @@ public class McoolToHictConverter {
 
     final int[] sparsePositions = new int[nonEmptyBlocks];
     for (int i = 0; i < n; i++) {
+      checkStripeCancellation(i, cancelled);
       final int sourceIndex = offset + i;
       final int colStripe = (int) (cols[sourceIndex] / SUBMATRIX_SIZE);
       final int idx = colStripeToIndex[colStripe];
@@ -1288,7 +1347,9 @@ public class McoolToHictConverter {
 
   private static @NotNull StripeBlocks buildStripeBlocks(
     final @NotNull LongPixelBlock block,
-    final int stripeCount
+    final int stripeCount,
+    final boolean fragment,
+    final BooleanSupplier cancelled
   ) {
     final var rows = block.rows();
     final var cols = block.cols();
@@ -1303,6 +1364,7 @@ public class McoolToHictConverter {
     int touchedCount = 0;
 
     for (int i = 0; i < n; i++) {
+      checkStripeCancellation(i, cancelled);
       final int sourceIndex = offset + i;
       final int colStripe = (int) (cols[sourceIndex] / SUBMATRIX_SIZE);
       if (counts[colStripe]++ == 0) {
@@ -1322,7 +1384,7 @@ public class McoolToHictConverter {
       counts[colStripe] = 0;
       blockColStripes[i] = colStripe;
       blockLengths[i] = count;
-      denseFlags[i] = count >= DENSE_THRESHOLD;
+      denseFlags[i] = !fragment && count >= DENSE_THRESHOLD;
     }
 
     final long[][] sparseRows = new long[nonEmptyBlocks][];
@@ -1349,6 +1411,7 @@ public class McoolToHictConverter {
 
     final int[] sparsePositions = new int[nonEmptyBlocks];
     for (int i = 0; i < n; i++) {
+      checkStripeCancellation(i, cancelled);
       final int sourceIndex = offset + i;
       final int colStripe = (int) (cols[sourceIndex] / SUBMATRIX_SIZE);
       final int idx = colStripeToIndex[colStripe];
@@ -1371,6 +1434,12 @@ public class McoolToHictConverter {
     }
 
     return new LongStripeBlocks(blockColStripes, blockLengths, denseFlags, sparseRows, sparseCols, sparseVals, denseFlats);
+  }
+
+  private static void checkStripeCancellation(int index, BooleanSupplier cancelled) {
+    if ((index & 4095) == 0 && cancelled.getAsBoolean()) {
+      throw new java.util.concurrent.CancellationException("Cooler stripe build cancelled");
+    }
   }
 
   // Cooler pixels are normally row-major. Partitioning a stripe into blocks preserves
@@ -2500,7 +2569,7 @@ public class McoolToHictConverter {
     }
   }
 
-  private static final class PhaseProgressTracker {
+  static final class PhaseProgressTracker {
     private final @NotNull String label;
     private final int totalItems;
     private final @NotNull Consumer<String> logger;
@@ -2508,7 +2577,7 @@ public class McoolToHictConverter {
     private int lastLoggedPercent = -1;
     private long lastLoggedNanos = 0L;
 
-    private PhaseProgressTracker(
+    PhaseProgressTracker(
       final @NotNull String label,
       final int totalItems,
       final @NotNull Consumer<String> logger
@@ -2519,7 +2588,7 @@ public class McoolToHictConverter {
       logger.accept(ConversionProgress.startPhase(label, this.totalItems));
     }
 
-    private void report(final int doneItems) {
+    void report(final int doneItems) {
       if (totalItems <= 0) {
         return;
       }
@@ -2549,7 +2618,7 @@ public class McoolToHictConverter {
       );
     }
 
-    private void finish() {
+    void finish() {
       report(totalItems);
     }
   }
@@ -2557,7 +2626,7 @@ public class McoolToHictConverter {
   private static final StripeBlocks EMPTY_BLOCKS =
     new LongStripeBlocks(new int[0], new int[0], new boolean[0], new long[0][], new long[0][], new long[0][], new long[0][]);
 
-  private sealed interface PixelBlock permits LongPixelBlock, DoublePixelBlock {
+  sealed interface PixelBlock permits LongPixelBlock, DoublePixelBlock {
     long @NotNull [] rows();
 
     long @NotNull [] cols();
@@ -2567,36 +2636,36 @@ public class McoolToHictConverter {
     int length();
   }
 
-  private record LongPixelBlock(
+  record LongPixelBlock(
     long @NotNull [] rows,
     long @NotNull [] cols,
     long @NotNull [] values,
     int offset,
     int length
   ) implements PixelBlock {
-    private LongPixelBlock(final long @NotNull [] rows, final long @NotNull [] cols, final long @NotNull [] values) {
+    LongPixelBlock(final long @NotNull [] rows, final long @NotNull [] cols, final long @NotNull [] values) {
       this(rows, cols, values, 0, rows.length);
     }
 
-    private LongPixelBlock {
+    LongPixelBlock {
       if (offset < 0 || length < 0 || offset + length > rows.length || offset + length > cols.length || offset + length > values.length) {
         throw new IllegalArgumentException("Invalid long pixel block slice");
       }
     }
   }
 
-  private record DoublePixelBlock(
+  record DoublePixelBlock(
     long @NotNull [] rows,
     long @NotNull [] cols,
     double @NotNull [] values,
     int offset,
     int length
   ) implements PixelBlock {
-    private DoublePixelBlock(final long @NotNull [] rows, final long @NotNull [] cols, final double @NotNull [] values) {
+    DoublePixelBlock(final long @NotNull [] rows, final long @NotNull [] cols, final double @NotNull [] values) {
       this(rows, cols, values, 0, rows.length);
     }
 
-    private DoublePixelBlock {
+    DoublePixelBlock {
       if (offset < 0 || length < 0 || offset + length > rows.length || offset + length > cols.length || offset + length > values.length) {
         throw new IllegalArgumentException("Invalid double pixel block slice");
       }
@@ -2611,7 +2680,7 @@ public class McoolToHictConverter {
   ) {
   }
 
-  private sealed interface StripeBlocks permits LongStripeBlocks, DoubleStripeBlocks {
+  sealed interface StripeBlocks permits LongStripeBlocks, DoubleStripeBlocks {
     int @NotNull [] colStripes();
 
     int @NotNull [] blockLengths();
@@ -2623,7 +2692,7 @@ public class McoolToHictConverter {
     long @NotNull [] @NotNull [] sparseCols();
   }
 
-  private record LongStripeBlocks(
+  record LongStripeBlocks(
     int @NotNull [] colStripes,
     int @NotNull [] blockLengths,
     boolean @NotNull [] denseFlags,
@@ -2634,7 +2703,7 @@ public class McoolToHictConverter {
   ) implements StripeBlocks {
   }
 
-  private record DoubleStripeBlocks(
+  record DoubleStripeBlocks(
     int @NotNull [] colStripes,
     int @NotNull [] blockLengths,
     boolean @NotNull [] denseFlags,
@@ -2645,7 +2714,7 @@ public class McoolToHictConverter {
   ) implements StripeBlocks {
   }
 
-  private record StripeCounts(long sparseElementCount, long denseBlockCount) {
+  record StripeCounts(long sparseElementCount, long denseBlockCount) {
   }
 
   private record StripeCountDetails(

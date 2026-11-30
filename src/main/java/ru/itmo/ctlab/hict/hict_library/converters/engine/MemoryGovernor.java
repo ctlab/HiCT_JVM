@@ -153,9 +153,10 @@ public final class MemoryGovernor implements AutoCloseable {
         return;
       }
       final long budget = resources.budgetBytes();
-      if (used > percent(budget, 85)) {
+      final long heapBudget = resources.heapBudgetBytes();
+      if (used > percent(heapBudget, 85)) {
         limit = Math.max(1, limit / 2);
-      } else if (used < percent(budget, 60) && (pipelineWaiting || !waiting.isEmpty())) {
+      } else if (used < percent(heapBudget, 60) && (pipelineWaiting || !waiting.isEmpty())) {
         limit += Math.min(resources.preferredTaskBytes(), budget - limit);
       }
       changed.signalAll();
@@ -187,7 +188,8 @@ public final class MemoryGovernor implements AutoCloseable {
     reported = true;
     lastReport = now;
     return "HICT_ENGINE inflight=" + inflight + " limit=" + limit
-      + " budget=" + resources.budgetBytes() + " threads=" + resources.threads();
+      + " budget=" + resources.heapBudgetBytes() + " threads=" + resources.threads()
+      + " taskBudget=" + resources.budgetBytes();
   }
 
   private void emit(String report) {

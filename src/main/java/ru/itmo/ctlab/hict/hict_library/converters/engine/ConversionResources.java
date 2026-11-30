@@ -7,14 +7,25 @@ import ru.itmo.ctlab.hict.hict_library.converters.McoolToHictConverter;
 import ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads;
 
 /** The worker and memory limits for one conversion job. */
-public record ConversionResources(int threads, long budgetBytes) {
+public record ConversionResources(int threads, long budgetBytes, long heapBudgetBytes) {
   static final long MIB = 1L << 20;
   private static final long HEAP_RESERVE = 256 * MIB;
 
   public ConversionResources {
-    if (threads < 1 || budgetBytes < 1) {
-      throw new IllegalArgumentException("Conversion worker count and memory budget must be positive");
+    if (threads < 1 || budgetBytes < 1 || heapBudgetBytes < budgetBytes) {
+      throw new IllegalArgumentException("Invalid conversion worker count or memory budget");
     }
+  }
+
+  public ConversionResources(int threads, long budgetBytes) {
+    this(threads, budgetBytes, budgetBytes);
+  }
+
+  public ConversionResources withTaskBudget(long bytes) {
+    if (bytes > budgetBytes) {
+      throw new IllegalArgumentException("A task budget cannot exceed the current conversion budget");
+    }
+    return new ConversionResources(threads, bytes, heapBudgetBytes);
   }
 
   public static ConversionResources forImport(int parallelism, Consumer<String> log) {
@@ -33,11 +44,19 @@ public record ConversionResources(int threads, long budgetBytes) {
   }
 
   static long clampBudget(long requestedBytes, long maxHeap) {
-    final long ceiling = (maxHeap / 5) * 4 + (maxHeap % 5) * 4 / 5 - HEAP_RESERVE;
+    final long ceiling = usableHeap(maxHeap);
     if (ceiling < 1) {
       throw new IllegalArgumentException("JVM heap is too small for the parallel conversion engine");
     }
     return Math.min(requestedBytes, ceiling);
+  }
+
+  public static boolean parallelHeapAvailable() {
+    return usableHeap(Runtime.getRuntime().maxMemory()) > 0;
+  }
+
+  private static long usableHeap(long maxHeap) {
+    return (maxHeap / 5) * 4 + (maxHeap % 5) * 4 / 5 - HEAP_RESERVE;
   }
 
   public long preferredTaskBytes() {

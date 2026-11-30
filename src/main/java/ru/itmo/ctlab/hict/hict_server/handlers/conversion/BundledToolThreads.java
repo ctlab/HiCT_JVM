@@ -12,19 +12,24 @@ public final class BundledToolThreads {
   private BundledToolThreads() {}
 
   public static List<String> hictk(final List<String> command, final Consumer<String> logger) {
-    return prepare(command, "hictk", true, logger);
+    return hictk(command, Integer.MAX_VALUE, logger);
+  }
+
+  static List<String> hictk(final List<String> command, final int maximumThreads, final Consumer<String> logger) {
+    return prepare(command, "hictk", true, maximumThreads, logger);
   }
 
   public static List<String> aligner(final List<String> command, final Consumer<String> logger) {
-    return prepare(command, "minimap2", true, logger);
+    return prepare(command, "minimap2", true, Integer.MAX_VALUE, logger);
   }
 
   public static List<String> toolbox(final List<String> command, final String tool, final Consumer<String> logger) {
-    return prepare(command, tool, false, logger);
+    return prepare(command, tool, false, Integer.MAX_VALUE, logger);
   }
 
   private static List<String> prepare(final List<String> command, final String tool,
-                                      final boolean managed, final Consumer<String> logger) {
+                                      final boolean managed, final int maximumThreads,
+                                      final Consumer<String> logger) {
     if (command.size() < 2) return command;
     final int separator = command.indexOf("--");
     final int optionsEnd = separator < 0 ? command.size() : separator;
@@ -58,7 +63,7 @@ public final class BundledToolThreads {
     final int budget = ProcessingThreads.resolve(requested, key);
     // hictk load/convert require two pipeline threads even on a one-CPU allocation.
     final int minimum = hictk && Set.of("load", "convert").contains(operation) ? 2 : 1;
-    final int selected = Math.max(minimum, budget);
+    final int selected = Math.max(minimum, Math.min(budget, maximumThreads));
     // Keep flags before positional arguments: appending after a variadic
     // --resolutions list changes how CLI11 assigns the input/output filenames.
     final int insertion = hictk ? (operation.equals("balance") ? 3 : 2) : 1;
@@ -74,8 +79,11 @@ public final class BundledToolThreads {
           + " uses one thread for Cooler input; --threads enables parallel work only on supported formats.");
         case "load", "convert" -> logger.accept("HiCT tool limitation: hictk " + operation
           + " uses at most two threads when writing Cooler; its pipeline requires --threads >= 2.");
-        case "balance" -> logger.accept("HiCT tool limitation: balancing can be I/O-bound with disk-backed interactions;"
-          + " --in-memory requires enough RAM for the entire matrix and is not enabled automatically.");
+        case "balance" -> {
+          if (!result.contains("--in-memory")) {
+            logger.accept("HiCT tool limitation: balancing can be I/O-bound with disk-backed interactions.");
+          }
+        }
         default -> { }
       }
     }

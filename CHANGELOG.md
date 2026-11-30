@@ -69,6 +69,7 @@
 
 ### Follow matrix conversions
 
+- Import Cooler resolutions in parallel, with memory-budgeted balancing and parallel pyramid generation for compatible resolution lists. Use `--converter-engine legacy` to select the previous importer.
 - Add a shared conversion engine with bounded memory, parallel worker stages and direct HDF5 chunk codecs.
 - Server conversions run in a separate Java process with their own memory budget, so you can keep browsing the map during an import or export.
 - Time individual conversion stages from CLI progress logs and compare the contents and storage settings of two HDF5 outputs with the converter benchmark tools.

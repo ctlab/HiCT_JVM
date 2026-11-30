@@ -5,6 +5,7 @@ import hdf.hdf5lib.H5;
 import hdf.hdf5lib.HDF5Constants;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -100,6 +101,9 @@ public final class H5ChunkIO {
   public record ChunkInfo(long[] offset, int filterMask, long fileAddress, long storedBytes) {
   }
 
+  public record NumericFormat(int width, ByteOrder order, boolean floatingPoint) {
+  }
+
   public final class Dataset {
     private final long id;
     private final int rank;
@@ -125,6 +129,38 @@ public final class H5ChunkIO {
 
     public Optional<ChunkCodec> codec() {
       return codec;
+    }
+
+    public Optional<NumericFormat> numericFormat() {
+      assertOwner();
+      final long type = H5.H5Dget_type(id);
+      try {
+        final int order = H5.H5Tget_order(type);
+        final boolean bigEndian = order == HDF5Constants.H5T_ORDER_BE;
+        final long width = H5.H5Tget_size(type);
+        final int typeClass = H5.H5Tget_class(type);
+        final long canonical;
+        if (typeClass == HDF5Constants.H5T_INTEGER) {
+          canonical = switch ((int) width) {
+            case 1 -> bigEndian ? HDF5Constants.H5T_STD_I8BE : HDF5Constants.H5T_STD_I8LE;
+            case 2 -> bigEndian ? HDF5Constants.H5T_STD_I16BE : HDF5Constants.H5T_STD_I16LE;
+            case 4 -> bigEndian ? HDF5Constants.H5T_STD_I32BE : HDF5Constants.H5T_STD_I32LE;
+            case 8 -> bigEndian ? HDF5Constants.H5T_STD_I64BE : HDF5Constants.H5T_STD_I64LE;
+            default -> -1;
+          };
+        } else if (typeClass == HDF5Constants.H5T_FLOAT && width == Double.BYTES) {
+          canonical = bigEndian ? HDF5Constants.H5T_IEEE_F64BE : HDF5Constants.H5T_IEEE_F64LE;
+        } else {
+          return Optional.empty();
+        }
+        if (canonical < 0 || !H5.H5Tequal(type, canonical)) {
+          return Optional.empty();
+        }
+        return Optional.of(new NumericFormat((int) width, bigEndian ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN,
+          typeClass == HDF5Constants.H5T_FLOAT));
+      } finally {
+        H5.H5Tclose(type);
+      }
     }
 
     public long numChunks() {

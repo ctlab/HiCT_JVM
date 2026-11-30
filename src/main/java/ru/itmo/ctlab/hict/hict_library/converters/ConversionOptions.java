@@ -4,6 +4,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 
 public record ConversionOptions(
   @NotNull Path inputPath,
@@ -20,9 +21,19 @@ public record ConversionOptions(
   boolean balanceInputCoolers,
   boolean balanceExportedCoolers,
   @NotNull ExportMode exportMode,
-  boolean approximateRebin
+  boolean approximateRebin,
+  @NotNull Engine engine
 ) {
   public static final String NO_AGP = "";
+
+  public ConversionOptions(Path inputPath, Path outputPath, List<Long> resolutions, int chunkSize,
+      int compressionLevel, CompressionAlgorithm compressionAlgorithm, String agpPath, boolean applyAgpBeforeExport,
+      int parallelism, boolean exportAllResolutions, boolean buildResolutionPyramid, boolean balanceInputCoolers,
+      boolean balanceExportedCoolers, ExportMode exportMode, boolean approximateRebin) {
+    this(inputPath, outputPath, resolutions, chunkSize, compressionLevel, compressionAlgorithm, agpPath,
+      applyAgpBeforeExport, parallelism, exportAllResolutions, buildResolutionPyramid, balanceInputCoolers,
+      balanceExportedCoolers, exportMode, approximateRebin, null);
+  }
 
   public ConversionOptions(Path inputPath, Path outputPath, List<Long> resolutions, int chunkSize,
       int compressionLevel, CompressionAlgorithm compressionAlgorithm, String agpPath, boolean applyAgpBeforeExport,
@@ -116,6 +127,10 @@ public record ConversionOptions(
     if (exportMode == null) {
       exportMode = ExportMode.AUTO;
     }
+    if (engine == null) {
+      final var configured = System.getenv("HICT_CONVERTER_ENGINE");
+      engine = configured == null || configured.isBlank() ? Engine.AUTO : Engine.parse(configured);
+    }
     if (approximateRebin && (!applyAgpBeforeExport || agpPath.isBlank()))
       throw new IllegalArgumentException("Approximate rebinning requires an AGP assembly");
     if (approximateRebin && balanceExportedCoolers)
@@ -165,6 +180,19 @@ public record ConversionOptions(
       }
     }
     return null;
+  }
+
+  public enum Engine {
+    AUTO,
+    LEGACY;
+
+    public static Engine parse(String value) {
+      return switch (value.strip().toLowerCase(Locale.ROOT)) {
+        case "auto" -> AUTO;
+        case "legacy" -> LEGACY;
+        default -> throw new IllegalArgumentException("Unknown converter engine: " + value + " (expected auto or legacy)");
+      };
+    }
   }
 
   public enum CompressionAlgorithm {

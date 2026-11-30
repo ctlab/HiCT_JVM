@@ -36,6 +36,7 @@ class BundledToolThreadsTest {
       var command = List.of("hictk", "balance", "ice", "--threads=1", "file");
       assertEquals("1", BundledToolThreads.toolbox(command, "hictk", s -> {}).get(4));
       assertEquals(Integer.toString(Math.min(4, ProcessingThreads.available())), BundledToolThreads.hictk(command, s -> {}).get(4));
+      assertEquals("1", BundledToolThreads.hictk(command, 1, s -> {}).get(4));
     } finally {
       if (previous == null) System.clearProperty("HICT_HICTK_THREADS"); else System.setProperty("HICT_HICTK_THREADS", previous);
     }

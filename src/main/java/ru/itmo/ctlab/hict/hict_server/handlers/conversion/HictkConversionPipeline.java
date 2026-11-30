@@ -2,6 +2,8 @@ package ru.itmo.ctlab.hict.hict_server.handlers.conversion;
 
 import ch.systemsx.cisd.hdf5.HDF5Factory;
 import ch.systemsx.cisd.hdf5.IHDF5Reader;
+import hdf.hdf5lib.H5;
+import hdf.hdf5lib.HDF5Constants;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import org.jetbrains.annotations.NotNull;
@@ -9,6 +11,8 @@ import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionProgress;
 import ru.itmo.ctlab.hict.hict_library.converters.McoolToHictConverter;
+import ru.itmo.ctlab.hict.hict_library.converters.engine.ConversionResources;
+import ru.itmo.ctlab.hict.hict_library.converters.engine.MemoryGovernor;
 
 import ru.itmo.ctlab.hict.hict_server.util.WindowsPaths;
 
@@ -26,6 +30,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -38,6 +50,8 @@ public final class HictkConversionPipeline {
     "\\bcoarsening\\s+cooler\\s+at\\s+.*?\\s+(\\d{1,8})\\s+times?\\s*\\(", Pattern.CASE_INSENSITIVE);
   private static final @NotNull Pattern ZOOMIFY_RESOLUTION_PATTERN = Pattern.compile(
     "\\b(copying|generating)\\s+(\\d+)\\s+resolution\\b", Pattern.CASE_INSENSITIVE);
+  private static final long BALANCE_BYTES_PER_PIXEL = 48;
+  private static final long BALANCE_PROCESS_RESERVE = 32L << 20;
 
   private final @NotNull ExternalToolchainManager toolchainManager;
   private final WindowsPaths windowsPaths = new WindowsPaths(System::getenv);
@@ -269,7 +283,12 @@ public final class HictkConversionPipeline {
           false,
           options.parallelism(),
           true,
-          ConversionOptions.ExportMode.AUTO
+          false,
+          false,
+          false,
+          ConversionOptions.ExportMode.AUTO,
+          false,
+          options.engine()
         ),
         wrappedLogger
       );
@@ -412,7 +431,12 @@ public final class HictkConversionPipeline {
           false,
           options.parallelism(),
           true,
-          ConversionOptions.ExportMode.AUTO
+          false,
+          false,
+          false,
+          ConversionOptions.ExportMode.AUTO,
+          false,
+          options.engine()
         ),
         createWrappedImportLogger(logger, stagePlan, "import_hict")
       );
@@ -420,6 +444,63 @@ public final class HictkConversionPipeline {
     } finally {
       processSink.accept(null);
       deleteRecursively(tmpDirectory);
+    }
+  }
+
+  private static void zoomifyExplicitResolutions(String baseUri, long baseResolution, Path combined, List<Long> resolutions,
+                                                  ConversionOptions options,
+                                                  ExternalToolchainManager.ResolvedToolchain toolchain,
+                                                  Path work, List<StageDefinition> stages, Consumer<String> logger,
+                                                  Consumer<Process> processSink, BooleanSupplier cancelled)
+    throws Exception {
+    final int workers = Math.min(Math.min(options.parallelism(), 4), resolutions.size());
+    final var parts = new ArrayList<Future<Path>>(resolutions.size());
+    final Consumer<String> processLog = line -> {
+      synchronized (logger) {
+        logger.accept(line);
+      }
+    };
+    try (var runners = new ParallelHictk(workers, processSink, cancelled)) {
+      for (int index = 0; index < resolutions.size(); index++) {
+        final long resolution = resolutions.get(index);
+        final boolean first = index == 0;
+        final var path = first ? combined : work.resolve("zoom-" + resolution + ".cool");
+        parts.add(runners.submit(() -> {
+          final var command = new ArrayList<>(List.of(
+            Objects.requireNonNull(toolchain.hictkCommand()).toString(), "zoomify", baseUri, path.toString(),
+            "--force", "--threads", "1", "--compression-lvl", Integer.toString(normalizeHictkCompressionLevel(options.compressionLevel())),
+            first ? "--copy-base-resolution" : "--no-copy-base-resolution",
+            "--resolutions"));
+          if (first) {
+            command.add(Long.toString(baseResolution));
+          }
+          command.add(Long.toString(resolution));
+          runners.run(command, work, processLog, 1);
+          return path;
+        }));
+      }
+      runners.await(parts.getFirst());
+      emitStage(processLog, stages, "zoomify", 1.0d / resolutions.size(), "Generated resolution " + resolutions.getFirst());
+      HDF5LibraryInitializer.initializeHDF5Library();
+      final long output = H5.H5Fopen(combined.toString(), HDF5Constants.H5F_ACC_RDWR, HDF5Constants.H5P_DEFAULT);
+      try {
+        for (int index = 1; index < resolutions.size(); index++) {
+          final var file = runners.await(parts.get(index));
+          final long resolution = resolutions.get(index);
+          final long source = H5.H5Fopen(file.toString(), HDF5Constants.H5F_ACC_RDONLY, HDF5Constants.H5P_DEFAULT);
+          try {
+            // JHDF5's root copy copies only children. The Cooler root attributes belong to the copied resolution.
+            H5.H5Ocopy(source, "/", output, "/resolutions/" + resolution,
+              HDF5Constants.H5P_DEFAULT, HDF5Constants.H5P_DEFAULT);
+          } finally {
+            H5.H5Fclose(source);
+          }
+          Files.delete(file);
+          emitStage(processLog, stages, "zoomify", (index + 1.0d) / resolutions.size(), "Generated resolution " + resolution);
+        }
+      } finally {
+        H5.H5Fclose(output);
+      }
     }
   }
 
@@ -474,7 +555,7 @@ public final class HictkConversionPipeline {
             logger,
             processSink,
             cancellationRequested,
-            options.parallelism()
+            options
           );
         } else {
           emitStage(logger, stagePlan, "balance", 1.0d, "Input Cooler balancing disabled");
@@ -509,24 +590,44 @@ public final class HictkConversionPipeline {
         zoomifyCommand.add("--resolutions");
         requestedPyramidResolutions.stream().map(String::valueOf).forEach(zoomifyCommand::add);
       }
-      runStreamingCommand(
-        zoomifyCommand,
-        tmpDirectory,
-        logger,
-        line -> {
-          logger.accept(line);
-          zoomifyState.onLogLine(line).ifPresent(detail -> emitStage(
-            logger,
-            stagePlan,
-            "zoomify",
-            zoomifyState.progress(),
-            detail
-          ));
-        },
-        processSink,
-        cancellationRequested
-      );
-      final var generatedResolutions = readMetadata(generatedMcoolPath, toolchain, processSink, cancellationRequested).resolutions();
+      final var coarser = requestedPyramidResolutions.stream().filter(value -> value > baseResolution).toList();
+      List<Long> generatedResolutions = null;
+      if (options.engine() == ConversionOptions.Engine.AUTO && !automaticPyramid && options.parallelism() > 1
+        && coarser.size() > 1 && coarser.stream().allMatch(value -> value % baseResolution == 0)) {
+        try {
+          zoomifyExplicitResolutions(baseCoolUri, baseResolution, generatedMcoolPath, coarser, options, toolchain, tmpDirectory,
+            stagePlan, logger, processSink, cancellationRequested);
+          final var available = readMetadata(generatedMcoolPath, toolchain, processSink, cancellationRequested).resolutions();
+          if (!available.equals(requestedPyramidResolutions)) {
+            throw new IllegalStateException("Generated resolutions differ from the requested Cooler pyramid");
+          }
+          generatedResolutions = available;
+        } catch (RuntimeException | IOException failure) {
+          logger.accept("WARNING: Independent Cooler coarsening failed. Retrying with one hictk zoomify command. "
+            + failure.getMessage());
+          Files.deleteIfExists(generatedMcoolPath);
+        }
+      }
+      if (generatedResolutions == null) {
+        runStreamingCommand(
+          zoomifyCommand,
+          tmpDirectory,
+          logger,
+          line -> {
+            logger.accept(line);
+            zoomifyState.onLogLine(line).ifPresent(detail -> emitStage(
+              logger,
+              stagePlan,
+              "zoomify",
+              zoomifyState.progress(),
+              detail
+            ));
+          },
+          processSink,
+          cancellationRequested
+        );
+        generatedResolutions = readMetadata(generatedMcoolPath, toolchain, processSink, cancellationRequested).resolutions();
+      }
       ensureRequestedPyramidWasGenerated(metadata.resolutions(), generatedResolutions, options.inputPath());
       emitStage(logger, stagePlan, "zoomify", 1.0d, "Generated " + generatedResolutions.size() + " resolution(s)");
 
@@ -540,7 +641,7 @@ public final class HictkConversionPipeline {
           logger,
           processSink,
           cancellationRequested,
-          options.parallelism()
+          options
         );
       } else {
         emitStage(logger, stagePlan, "balance", 1.0d, "Generated Cooler balancing disabled");
@@ -562,7 +663,17 @@ public final class HictkConversionPipeline {
                                         final @NotNull Consumer<String> logger,
                                         final @NotNull Consumer<Process> processSink,
                                         final @NotNull BooleanSupplier cancellationRequested,
-                                        final int parallelism) throws Exception {
+                                        final ConversionOptions options) throws Exception {
+    final int parallelism = options.parallelism();
+    if (options.engine() == ConversionOptions.Engine.AUTO && resolutions.size() > 1 && parallelism > 1
+      && ConversionResources.parallelHeapAvailable()) {
+      final var resources = ConversionResources.forImport(parallelism, logger);
+      if (resources.budgetBytes() > BALANCE_PROCESS_RESERVE + BALANCE_BYTES_PER_PIXEL) {
+        balanceCoolersInParallel(coolerPath, resolutions, toolchain, tmpDirectory, stagePlan, logger,
+          processSink, cancellationRequested, resources);
+        return;
+      }
+    }
     emitStage(logger, stagePlan, "balance", 0.0d, "Balancing " + resolutions.size() + " Cooler resolution(s)");
     for (int i = 0; i < resolutions.size(); i++) {
       checkCancelled(cancellationRequested);
@@ -596,6 +707,162 @@ public final class HictkConversionPipeline {
     }
   }
 
+  private static void balanceCoolersInParallel(Path coolerPath, List<Long> resolutions,
+                                                ExternalToolchainManager.ResolvedToolchain toolchain, Path work,
+                                                List<StageDefinition> stages, Consumer<String> logConsumer,
+                                                Consumer<Process> processSink, BooleanSupplier cancelled,
+                                                ConversionResources resources) throws Exception {
+    final Consumer<String> logger = line -> {
+      synchronized (logConsumer) {
+        logConsumer.accept(line);
+      }
+    };
+    final int memorySlots = (int) Math.clamp(resources.budgetBytes() / (2 * BALANCE_PROCESS_RESERVE), 1, 24);
+    final int workers = Math.min(Math.min(resources.threads(), memorySlots), resolutions.size());
+    final int threadsPerProcess = Math.max(1, Math.min(resources.threads(), 24) / workers);
+    final var jobs = new ArrayList<BalanceJob>(resolutions.size());
+    HDF5LibraryInitializer.initializeHDF5Library();
+    emitStage(logger, stages, "balance", 0.0d, "Preparing " + resolutions.size() + " independent resolutions for balancing");
+    // The original Cooler stays closed while hictk writes to the independent files.
+    // Copy groups at the same paths so existing absolute links still resolve.
+    try (final var input = HDF5Factory.openForReading(coolerPath.toFile())) {
+      for (final long resolution : resolutions) {
+        checkCancelled(cancelled);
+        final var group = "/resolutions/" + resolution;
+        final long pixels = input.object().getDataSetInformation(group + "/pixels/count").getDimensions()[0];
+        final var directory = Files.createDirectory(work.resolve("balance-" + resolution));
+        final var file = directory.resolve("input.mcool");
+        try (final var staged = HDF5Factory.open(file.toFile())) {
+          staged.object().createGroup("/resolutions");
+          input.object().copy(group, staged, group);
+        }
+        jobs.add(new BalanceJob(resolution, group, file, pixels));
+      }
+    }
+
+    final var results = new ArrayList<Future<Boolean>>(jobs.size());
+    try (var memory = new MemoryGovernor(resources, logger);
+         var runners = new ParallelHictk(workers, processSink, cancelled)) {
+      for (final var job : jobs) {
+        results.add(runners.submit(() -> {
+          final long requested = Math.multiplyExact(job.pixels(), BALANCE_BYTES_PER_PIXEL);
+          final long available = resources.budgetBytes() - BALANCE_PROCESS_RESERVE;
+          final boolean inMemory = requested <= available;
+          final long pixelsPerChunk = Math.max(1, Math.min(10_000_000L, (available / workers) / BALANCE_BYTES_PER_PIXEL));
+          final long admitted = BALANCE_PROCESS_RESERVE + (inMemory ? requested : pixelsPerChunk * BALANCE_BYTES_PER_PIXEL);
+          try (var lease = memory.acquire(Math.max(1, admitted), runners::stopped)) {
+            final var command = new ArrayList<String>(List.of(
+              Objects.requireNonNull(toolchain.hictkCommand()).toString(), "balance", "ice", "--force",
+              "--threads", Integer.toString(threadsPerProcess), "--tmpdir", job.file().getParent().toString(),
+              "--ignore-diags", "2"));
+            if (inMemory) {
+              command.add("--in-memory");
+            } else {
+              command.add("--chunk-size");
+              command.add(Long.toString(pixelsPerChunk));
+            }
+            command.add(job.file() + "::" + job.group());
+            try {
+              runners.run(command, job.file().getParent(), logger, threadsPerProcess);
+              return true;
+            } catch (IllegalStateException failure) {
+              logger.accept("WARNING: hictk balance failed for resolution " + job.resolution()
+                + "; keeping unbalanced pixels. " + failure.getMessage());
+              return false;
+            }
+          }
+        }));
+      }
+      try (final var output = HDF5Factory.open(coolerPath.toFile())) {
+        for (int index = 0; index < jobs.size(); index++) {
+          final var job = jobs.get(index);
+          if (runners.await(results.get(index))) {
+            final var bins = job.group() + "/bins";
+            try (final var balanced = HDF5Factory.openForReading(job.file().toFile())) {
+              output.object().delete(bins);
+              balanced.object().copy(bins, output, bins);
+            }
+          }
+          deleteRecursively(job.file().getParent());
+          emitStage(logger, stages, "balance", (index + 1.0d) / jobs.size(),
+            "Processed balance for resolution " + job.resolution());
+        }
+      }
+    }
+  }
+
+  private static final class ParallelHictk implements AutoCloseable {
+    private final ExecutorService workers;
+    private final ConcurrentHashMap<Thread, Process> live = new ConcurrentHashMap<>();
+    private final Consumer<Process> processSink;
+    private final BooleanSupplier cancelled;
+
+    private ParallelHictk(int workers, Consumer<Process> processSink, BooleanSupplier cancelled) {
+      this.workers = Executors.newFixedThreadPool(workers);
+      this.processSink = processSink;
+      this.cancelled = cancelled;
+    }
+
+    private boolean stopped() {
+      return cancelled.getAsBoolean() || Thread.currentThread().isInterrupted();
+    }
+
+    private <T> Future<T> submit(Callable<T> job) {
+      return workers.submit(job);
+    }
+
+    private void run(List<String> command, Path work, Consumer<String> logger, int maximumThreads)
+      throws Exception {
+      runStreamingCommand(command, work, logger, logger, process -> {
+        if (process == null) {
+          live.remove(Thread.currentThread());
+        } else {
+          live.put(Thread.currentThread(), process);
+        }
+        processSink.accept(live.values().stream().findFirst().orElse(null));
+      }, this::stopped, maximumThreads);
+    }
+
+    private <T> T await(Future<T> result) throws Exception {
+      while (true) {
+        checkCancelled(this::stopped);
+        try {
+          return result.get(100, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException ignored) {
+          // Keep cancellation responsive even when an external tool is silent.
+        } catch (ExecutionException failure) {
+          if (failure.getCause() instanceof Exception exception) {
+            throw exception;
+          }
+          throw new IllegalStateException("Parallel hictk command failed", failure.getCause());
+        }
+      }
+    }
+
+    @Override
+    public void close() {
+      workers.shutdownNow();
+      // Interrupting a worker does not wake a blocked process stream reader.
+      live.values().forEach(Process::destroyForcibly);
+      boolean interrupted = Thread.interrupted();
+      while (!workers.isTerminated()) {
+        try {
+          workers.awaitTermination(100, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+          interrupted = true;
+        }
+        live.values().forEach(Process::destroyForcibly);
+      }
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+      processSink.accept(null);
+    }
+  }
+
+  private record BalanceJob(long resolution, String group, Path file, long pixels) {
+  }
+
   private void importPreparedCoolerToHict(final @NotNull ConversionOptions options,
                                           final @NotNull Path coolerPath,
                                           final @NotNull List<Long> resolutions,
@@ -617,7 +884,9 @@ public final class HictkConversionPipeline {
         false,
         false,
         false,
-        ConversionOptions.ExportMode.AUTO
+        ConversionOptions.ExportMode.AUTO,
+        false,
+        options.engine()
       ),
       createWrappedImportLogger(logger, stagePlan, "import_hict")
     );
@@ -1116,6 +1385,10 @@ public final class HictkConversionPipeline {
                                                               final @NotNull List<StageDefinition> stagePlan,
                                                               final @NotNull String stageId) {
     return message -> {
+      if (message.startsWith("HICT_ENGINE ")) {
+        logger.accept(message);
+        return;
+      }
       final var parsedProgress = tryParseOverallProgress(message);
       if (parsedProgress.isPresent()) {
         emitStage(logger, stagePlan, stageId, parsedProgress.getAsLong() / 100.0d, "Importing .mcool into HiCT");
@@ -1140,9 +1413,16 @@ public final class HictkConversionPipeline {
                                           final @NotNull Consumer<String> lineObserver,
                                           final @NotNull Consumer<Process> processSink,
                                           final @NotNull BooleanSupplier cancellationRequested) throws Exception {
+    runStreamingCommand(command, workingDirectory, logger, lineObserver, processSink,
+      cancellationRequested, Integer.MAX_VALUE);
+  }
+
+  private static void runStreamingCommand(List<String> command, Path workingDirectory, Consumer<String> logger,
+                                          Consumer<String> lineObserver, Consumer<Process> processSink,
+                                          BooleanSupplier cancellationRequested, int maximumThreads) throws Exception {
     checkCancelled(cancellationRequested);
     logger.accept("Executing external command: " + String.join(" ", command));
-    final var process = new ProcessBuilder(BundledToolThreads.hictk(command, logger))
+    final var process = new ProcessBuilder(BundledToolThreads.hictk(command, maximumThreads, logger))
       .directory(workingDirectory.toFile())
       .redirectErrorStream(true)
       .start();
