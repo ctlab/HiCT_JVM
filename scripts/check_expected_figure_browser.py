@@ -76,7 +76,9 @@ def main():
                             "body": response.text(),
                         }
                     )
-                    if response.status >= 400
+                    if response.status >= 400 and not (
+                        response.status == 404 and urlparse(response.url).path == "/update/status"
+                    )
                     else None
                 ),
             )
@@ -242,6 +244,10 @@ def main():
                     attached["attached"]
                     and attached["compatibility"]["sharedReference"]
                 )
+                sources = page.request.post(f"{api.url}/sources/list", data={})
+                assert sources.ok, sources.text()
+                secondary_id = next(source["id"] for source in sources.json()["sources"]
+                                    if source["path"] == "mixed-fine.hict.hdf5")
                 check.settle()
                 # Force the native sequence -> projected grid transition that
                 # previously left a second fine-grid raster visible underneath.
@@ -298,12 +304,11 @@ def main():
                             "bpResolution"
                         ] in (4, 10)
                         assert camera() == before
-                        visible_secondary = page.evaluate("""()=>{
-                            const l=window.__hictBenchmark.manager().viewAndLayersManager;
-                            return l.layersHolder.secondaryHiCDataLayers
-                                .filter(x=>x.getVisible())
+                        visible_secondary = page.evaluate("""id=>{
+                            return window.__hictBenchmark.manager().getMap().getLayers().getArray()
+                                .filter(x=>x.get('layerId')===id && x.getVisible())
                                 .map(x=>({projection:x.get('projectionKey')??null}));
-                        }""")
+                        }""", secondary_id)
                         assert len(visible_secondary) == 1, visible_secondary
                         assert visible_secondary[0]["projection"], visible_secondary
                         record(mode.lower() + "-mixed-native-grids-" + scope)

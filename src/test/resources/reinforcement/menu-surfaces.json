@@ -107,14 +107,15 @@
   {
     "id": "menu-19",
     "menu": "View",
-    "action": "Sources and layers…",
-    "heading": "Sources and layers",
-    "source": "src/app/ui/components/upper_ribbon/TrackManager.vue",
+    "action": "Layers…",
+    "heading": "Layers",
+    "listbox": "Layer stack, top layer first",
+    "source": "src/app/ui/components/sidebar/LayerStack.vue",
     "prerequisites": [
       "Disposable server data",
       "Open map via benchmark setup; FASTA intentionally not linked"
     ],
-    "surfaceExpected": "Visible heading: Sources and layers",
+    "surfaceExpected": "Sidebar layer list receives keyboard focus",
     "functionalExpected": "Select an overlay source and verify its display mode and opacity.",
     "coverage": "pending",
     "scope": "Surface check only; functionalExpected requires separate evidence"

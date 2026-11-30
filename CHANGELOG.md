@@ -4,6 +4,8 @@
 
 ### Install and update
 
+- Reject stale Linux runfile unpackers that cannot verify release signatures.
+
 - Compute Development and Stable versions from release tags and prevent older packages from replacing newer releases.
 
 - Show a one-time WebUI notice and About message when the Launcher finds a signed HiCT update.
@@ -41,6 +43,8 @@
 - Pin the JHDF5 build with direct HDF5 chunk access and report its version and features at startup.
 
 ### Layers
+
+- Keep approximation provenance visible on its layer and apply sequence overlay presets to the selected result kind without replacing other maps.
 
 - Preserve layer appearance in saved sessions and add an optional layer legend to exported figures.
 

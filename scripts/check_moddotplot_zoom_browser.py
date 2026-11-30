@@ -9,8 +9,8 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from playwright.sync_api import sync_playwright
-from browser_review_helpers import expand_signal_advanced, link_fasta, select_visualization_source
+from playwright.sync_api import expect, sync_playwright
+from browser_review_helpers import link_fasta, select_visualization_source
 
 
 def main():
@@ -48,7 +48,7 @@ def main():
         def snapshot(name):
             settled()
             raw = page.locator("#hic-contact-map").screenshot(style="""
-                .dotplot-region-outlines, [data-sonner-toaster] { visibility: hidden !important; }
+                .dotplot-region-outlines, .hict-legend, [data-sonner-toaster] { visibility: hidden !important; }
             """)
             (output / f"{name}.png").write_bytes(raw)
             return np.array(Image.open(io.BytesIO(raw)).convert("RGB"))
@@ -125,51 +125,68 @@ def main():
                 results.append({"test": "real 5K generation preserves primary pixels", "iteration": iteration + 1,
                                 "seconds": time.monotonic() - start, "comparedPixels": int(upper.sum())})
             select_visualization_source(page, "SECONDARY")
-            expand_signal_advanced(page)
-            page.wait_for_function("document.querySelector('[data-testid=exact-range-status]')?.textContent.includes('Percentage scale')")
-            assert float(page.get_by_label("Histogram view from", exact=True).input_value()) == 0
-            assert float(page.get_by_label("Histogram view to", exact=True).input_value()) == 100
-            page.locator(".threshold-number-input").first.fill("90")
-            page.locator(".threshold-number-input").first.press("Enter")
-            page.wait_for_timeout(500)
+            layer_settings = page.locator(".layer-settings").filter(has_text="Identity range (%)")
+            expect(layer_settings.get_by_label("Upper", exact=True)).to_have_value("100")
+            sources = page.request.post(f"{args.api}/sources/list", data={})
+            assert sources.ok, sources.text()
+            identity_layers = [layer for layer in sources.json()["sources"] if layer["kind"] == "MODDOTPLOT"]
+            assert len(identity_layers) == 1, identity_layers
+            identity_id = identity_layers[0]["id"]
+            with page.expect_response("**/set_visualization_options?source=*") as updated:
+                threshold = layer_settings.get_by_label("Lower", exact=True)
+                threshold.fill("90")
+                threshold.press("Tab")
+            assert updated.value.ok, updated.value.text()
             changed = snapshot("secondary-threshold-90")
             config = graph()
             assert config["upperExpression"] == original_primary
-            assert config["lowerExpression"]["minSignal"] == 90, config
-            assert config["lowerExpression"]["input"]["op"] == "DIV", config
+            layer_options = page.request.post(f"{args.api}/get_visualization_options?source={identity_id}", data={})
+            assert layer_options.ok and layer_options.json()["colormap"]["minSignal"] == 90, layer_options.text()
             assert np.array_equal(baseline[upper], changed[upper]), "Secondary contrast changed primary pixels"
             results.append({"test": "secondary percentage threshold preserves primary pixels and numeric scale"})
             for iteration in range(3):
                 set_view(10000)
-                missing = snapshot(f"missing-10K-{iteration}")
-                visible = page.evaluate("""() => window.__hictBenchmark.manager().viewAndLayersManager.layersHolder
-                    .secondaryHiCDataLayers.filter(l=>l.getVisible()).map(l=>l.get('bpResolution'))""")
-                assert visible, "Missing 10K level must use the available 5K identity layer (W8), not hide it"
+                snapshot(f"native-10K-{iteration}")
+                visible = page.evaluate("""id => window.__hictBenchmark.manager()
+                    .viewAndLayersManager.getDisplayedLayerResolution(id)""", identity_id)
+                assert visible == 10000, visible
                 assert graph() == config
                 set_view(5000, 16)
                 returned = snapshot(f"returned-5K-{iteration}")
                 assert np.array_equal(changed[interior], returned[interior]), "Zoom return changed map pixels"
                 assert graph() == config
                 results.append({"test": "5K/10K zoom roundtrip", "iteration": iteration + 1,
-                                "missingResolutionVisibleSecondaryLayers": visible})
+                                "displayedIdentityResolution": visible})
+            page.evaluate("""() => window.__hictBenchmark.manager().viewAndLayersManager
+                .setEnabledBpResolutions([1000, 5000, 10000])""")
+            set_view(1000)
+            assert page.evaluate("""id => window.__hictBenchmark.manager()
+                .viewAndLayersManager.getDisplayedLayerResolution(id)""", identity_id) == 5000
+            results.append({"test": "missing identity level falls back to an available resolution"})
+            page.evaluate("""() => window.__hictBenchmark.manager().viewAndLayersManager
+                .setEnabledBpResolutions([5000, 10000])""")
+            set_view(5000, 16)
+            secondary = page.request.post(f"{args.api}/secondary/status", data={})
+            assert secondary.ok and secondary.json()["filename"] == identity_layers[0]["path"], secondary.text()
             identity = page.evaluate("""async () => {const m=window.__hictBenchmark.manager();
                 const result=await m.networkManager.requestManager.queryMatrixFloat32({bpResolution:5000,
                     startRowPx:200,endRowPx:216,startColPx:200,endColPx:216,source:'SECONDARY',signalMode:'RAW_COUNTS'});
                 return Array.from(result.values);}""")
             assert max(identity) == 1000000 and sum(value > 0 for value in identity) >= 8, identity
+            select_visualization_source(page, "PRIMARY")
             for preset, mode in (("ModDotPlot: multicolor overlay", "overlay"),
                                  ("ModDotPlot: Hi-C above, identity below", "below")):
-                page.get_by_role("combobox", name="Visualization preset", exact=True).select_option(label=preset)
-                page.wait_for_function("""mode=>window.__hictBenchmark.manager().networkManager.requestManager
-                    .getRenderPipelineConfig().then(p=>mode==='overlay'?p.upperExpression.type==='pixel_blend':p.upperExpression.type==='colormap')""", arg=mode)
+                with page.expect_response("**/sources/update") as placement:
+                    page.get_by_role("combobox", name="Visualization preset", exact=True).select_option(label=preset)
+                assert placement.value.ok, placement.value.text()
+                assert placement.value.request.post_data_json["id"] == identity_id
+                assert placement.value.request.post_data_json["half"] == ("FULL" if mode == "overlay" else "LOWER")
                 rendered = snapshot(f"preset-{mode}")
-                current_graph = graph()
+                assert graph() == config
                 if mode == "overlay":
-                    assert current_graph["upperExpression"]["bottom"] == original_primary
                     changed_pixels = int(np.any(rendered != changed, axis=2)[interior].sum())
                     assert changed_pixels > 100, "Generated identities did not appear when applying overlay preset"
                 else:
-                    assert current_graph["upperExpression"] == original_primary
                     assert np.array_equal(baseline[upper], rendered[upper])
                 results.append({"test": "ordinary preset row applies generated identities", "mode": mode})
             gaps = page.evaluate("clearInterval(window.frameTimer);window.frameGaps")

@@ -6,6 +6,7 @@ import hashlib
 import http.server
 import json
 from pathlib import Path
+import re
 import subprocess
 import shutil
 import threading
@@ -170,9 +171,13 @@ def main():
             shutil.copyfile(data/imported_name,data/secondary_name)
             app.http('/secondary/open',{'filename':secondary_name})
             page.reload(); check.menu('File','Join running session'); check.settle()
-            secondary_chip = page.locator('.file-chip--static').filter(has_text='Secondary (estimated):')
-            secondary_chip.wait_for()
-            assert 'uniform-independent-endpoints-v1' in secondary_chip.get_attribute('title')
+            secondary_layer = page.get_by_role('option').filter(has_text=secondary_name)
+
+            def verify_secondary_label():
+                secondary_layer.get_by_text(re.compile(r'\bEstimated\b')).wait_for()
+                assert 'uniform-independent-endpoints-v1' in secondary_layer.locator('b').get_attribute('title')
+
+            verify_secondary_label()
             with page.expect_download() as downloaded_session:
                 check.menu('File','Save session…')
             imported_session = output/'reopened-session.json'; downloaded_session.value.save_as(imported_session)
@@ -185,7 +190,7 @@ def main():
             chooser.value.set_files(imported_session)
             page.get_by_text('Session restored. Undo history starts from the restored assembly.',exact=True).last.wait_for()
             estimated_chip.wait_for(); check.settle()
-            secondary_chip.wait_for()
+            verify_secondary_label()
             assert json.loads(app.http('/attach',{}))['openFileResponse']['capabilities']['approximation']==caps['approximation']
             page.screenshot(path=str(output/'reopened-estimated-session.png'))
             # Ordinary export preserves these stored estimates without applying another model.

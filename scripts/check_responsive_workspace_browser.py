@@ -294,6 +294,7 @@ def main():
                     ).to_be_visible()
                     dialog.get_by_role("button", name="Close", exact=True).click()
                     dialog.wait_for(state="hidden")
+                    check.layer_row(primary).locator(".thumb").click()
                     check.settle()
                     page.locator("#normalization-mode").select_option("none")
                     page.locator("#signal-transform-linear").click()

@@ -46,6 +46,7 @@ def check_layout(page, check, args):
 
     def normalization_field():
         select = page.get_by_role("combobox", name="Normalization", exact=True)
+        select.scroll_into_view_if_needed()
         expect(select).to_be_in_viewport(ratio=1)
         assert select.evaluate("""select => {
             const label = select.labels[0].getBoundingClientRect();
@@ -54,7 +55,8 @@ def check_layout(page, check, args):
             return control.top >= label.bottom
                 && control.top - label.bottom <= 4
                 && Math.abs(control.left - label.left) <= 1
-                && Math.abs(control.width - field.width) <= 1;
+                && Math.abs(control.width - field.width) <= 1
+                && document.elementFromPoint(control.x + control.width / 2, control.y + control.height / 2) === select;
         }""")
         expect(page.locator("#gradient-apply-button")).to_be_in_viewport(ratio=1)
 
@@ -276,11 +278,19 @@ def check_layout(page, check, args):
 
     check.step("multi-entity-submenus-and-restore-whole-map", multi_entity_context)
 
+    def layers_panel_fits():
+        check.menu("View", "Layers…")
+        layers = page.get_by_role("listbox", name="Layer stack, top layer first")
+        expect(layers).to_be_focused()
+        assert_dialog_fits(layers)
+
+    check.step("layers-menu-focuses-the-sidebar", layers_panel_fits)
+
     def dialogs_fit():
         for menu, action in (
             ("File", "Open with options…"), ("File", "Convert matrices…"),
             ("File", "Export matrix…"), ("View", "1D tracks…"),
-            ("View", "Layers…"), ("View", "Info settings…"),
+            ("View", "Info settings…"),
             ("View", "Rendering pipeline…"), ("Tools", "Dotplot from FASTA files…"),
             ("Tools", "Find sequences in linked FASTA…"),
             ("Help", "User guide and shortcuts…"), ("Help", "About HiCT…"),

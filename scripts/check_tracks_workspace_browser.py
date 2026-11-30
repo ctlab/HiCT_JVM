@@ -182,6 +182,7 @@ with h5py.File(sys.argv[1],'r+') as f:
                         expect(control).to_have_attribute('aria-expanded','true');expect(control).to_be_focused()
                         control.click();check.settle()
                     check.step('map-layer-action-opens-and-focuses-the-existing-sidebar',layers)
+                    check.layer_row('tiny-weighted.hict.hdf5').locator('.thumb').click()
                     page.get_by_role('combobox',name='Visualization preset',exact=True).select_option(label='Red on black');check.settle()
                     def geometry_matches():
                         page.wait_for_function("""()=>{const m=window.__hictBenchmark.manager(),t=m.getMap().getTargetElement(),s=m.getMap().getSize();return s[0]===t.clientWidth&&s[1]===t.clientHeight&&['horizontal','vertical'].every(a=>{const h=document.querySelector('#'+a+'-igv-track-div'),c=h?.querySelector('canvas');return c&&c.width===h.clientWidth&&c.height===h.clientHeight;});}""")

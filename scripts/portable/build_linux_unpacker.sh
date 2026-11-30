@@ -9,7 +9,7 @@ trap 'rm -f "$temporary"' EXIT
 
 check_unpacker() {
   local binary="$1"
-  local size dynamic program
+  local size dynamic program verify_status=0
   size="$(wc -c < "$binary")" || return 1
   dynamic="$(readelf -d "$binary")" || return 1
   program="$(readelf -l "$binary")" || return 1
@@ -18,6 +18,11 @@ check_unpacker() {
     return 1
   fi
   chmod 0755 "$binary" && "$binary" --self-test || return 1
+  "$binary" --verify >/dev/null 2>&1 || verify_status=$?
+  if [[ "$verify_status" != 3 ]]; then
+    printf 'Static hict-unpack does not provide release signature verification.\n' >&2
+    return 1
+  fi
   printf 'Verified static hict-unpack (%s bytes).\n' "$size"
 }
 

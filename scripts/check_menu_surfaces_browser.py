@@ -6,8 +6,18 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
+
+
+def standalone_status_404(url, detail):
+    return urlsplit(url).path == '/update/status' and '404' in str(detail)
+
+
+def record_console_error(message, errors):
+    if message.type == 'error' and not standalone_status_404(message.location.get('url', ''), message.text):
+        errors.append(message.text)
 
 
 def main():
@@ -33,7 +43,7 @@ def main():
             page.set_default_timeout(15000)
             errors = []
             page.on('pageerror', lambda error: errors.append(str(error)))
-            page.on('console', lambda message: errors.append(message.text) if message.type=='error' else None)
+            page.on('console', lambda message: record_console_error(message, errors))
             try:
                 assert context.request.post(args.api + '/close', data={}).ok
                 page.goto(args.url + ("&" if "?" in args.url else "?") + "dev=1")
@@ -60,16 +70,14 @@ def main():
                     const map = manager.getMap();
                     const view = map.getView();
                     const [left, bottom, right, top] = view.getProjection().getExtent();
-                    const layers = manager.viewAndLayersManager.layersHolder.primaryHiCDataLayers;
+                    const layer = manager.viewAndLayersManager.getActiveHiCDataLayer();
+                    if (!layer.getVisible()) return false;
                     return Array.from({length: 31}, (_, i) => (i + 1) / 32).some(fraction => {
                         const pixel = map.getPixelFromCoordinate([
                             left + (right - left) * fraction, top + (bottom - top) * fraction
                         ]);
-                        return layers.some(layer => {
-                            if (!layer.getVisible()) return false;
-                            const rgba = layer.getData(pixel);
-                            return rgba?.length >= 4 && rgba[3] > 0 && Math.min(...rgba.slice(0, 3)) < 220;
-                        });
+                        const rgba = layer.getData(pixel);
+                        return rgba?.length >= 4 && rgba[3] > 0 && Math.min(...rgba.slice(0, 3)) < 220;
                     });
                 }''', timeout=60000)
                 page.locator('.open-progress-modal').wait_for(state='hidden', timeout=60000)
@@ -106,10 +114,10 @@ def main():
             context.add_init_script("window.addEventListener('unhandledrejection', e=>console.error('Unhandled menu-audit promise',e.reason))")
             configure_test_api(context, args.api)
             errors, http_errors = [], []
-            context.on('console', lambda message: errors.append(message.text) if message.type=='error' else None)
+            context.on('console', lambda message: record_console_error(message, errors))
             context.on('page', lambda page: page.on('pageerror', lambda error: errors.append(str(error))))
             context.on('response', lambda response: http_errors.append({'url': response.url, 'status': response.status})
-                       if response.status >= 400 else None)
+                       if response.status >= 400 and not standalone_status_404(response.url, response.status) else None)
             page = context.new_page()
             page.set_default_timeout(10000)
             result = {'id': case['id'], 'setup': 'benchmark map open, actual menu clicks',
@@ -134,7 +142,14 @@ def main():
                 action = page.get_by_role('link', name=case['action'], exact=True)
                 if not action.count():
                     action = page.get_by_role('button', name=case['action'], exact=True)
-                if case['heading'] is None:
+                is_dialog = case['heading'] is not None and 'listbox' not in case
+                if 'listbox' in case:
+                    action.click()
+                    target = page
+                    layer_list = page.get_by_role('listbox', name=case['listbox'], exact=True)
+                    expect(layer_list).to_be_focused()
+                    result['layerListFocused'] = True
+                elif case['heading'] is None:
                     with context.expect_page() as popup:
                         action.click()
                     target = popup.value
@@ -158,7 +173,7 @@ def main():
                         submit_name = 'Search' if case['id'] == 'menu-12' else 'Generate'
                         assert target.get_by_role('button', name=submit_name, exact=True).is_disabled()
                         result['missingFastaGuidance'] = 'visible with computation disabled'
-                if case['heading'] is not None:
+                if is_dialog:
                     dialog = target.get_by_role('dialog').filter(has=target.get_by_role('heading', name=case['heading'], exact=True))
                     assert dialog.count() == 1, (case['id'], dialog.count())
                     target.wait_for_function("heading => {const root=Array.from(document.querySelectorAll('[role=dialog]')).find(n=>Array.from(n.querySelectorAll('h1,h2,h3,h4,h5,h6')).some(h=>h.textContent.trim()===heading));return root && getComputedStyle(root).opacity==='1';}", arg=case['heading'])
@@ -229,7 +244,7 @@ def main():
                     action.click()
                     target.get_by_role('heading', name=case['heading'], exact=True).wait_for()
 
-                if case['heading'] is not None:
+                if is_dialog:
                     header_buttons = dialog.locator('button.btn-close:visible')
                     named_header_buttons = header_buttons.and_(
                         dialog.get_by_role('button', name=re.compile(r'\S'))
