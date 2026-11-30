@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve layer appearance in saved sessions and add an optional layer legend to exported figures.
+
 - Keep generated dotplot results in separate layers and compare two Hi-C maps using their own normalization.
 
 - Manage map and dotplot layers from one panel with ordering, individual colors and settings, an on-map legend and Undo for removal.

@@ -17,7 +17,7 @@ from check_secondary_layer_controls_browser import fixtures, QuietFiles
 from sequence_browser_harness import BrowserCheck, HictTestServer, configure_test_api
 
 
-def run_checks(page, url, api, output, primary, secondary, identity, dotplot):
+def run_checks(page, url, api, output, primary, secondary, identity, dotplot, legacy_session):
     check = BrowserCheck(page, output)
     page.goto(url)
     page.wait_for_function("window.__hictBenchmark")
@@ -98,20 +98,61 @@ def run_checks(page, url, api, output, primary, secondary, identity, dotplot):
     row(primary).click()
     expect(page.get_by_role("textbox", name="Upper signal threshold")).to_be_visible()
     expect(page.get_by_text("Displayed signal", exact=True)).to_be_visible()
+    row(identity).get_by_role("button", name=f"Hide {identity}", exact=True).click()
+    with page.expect_download() as download:
+        check.menu("File", "Save session…")
+    session_file = output / "layer-stack-session.json"
+    download.value.save_as(session_file)
+    saved = json.loads(session_file.read_text())
+    assert len(saved["snapshot"]["layers"]) == 4
+    layout = saved["client"]["workspace"]["layerLayout"]
+    saved_identity = next(layer for layer in saved["snapshot"]["layers"] if layer["displayName"] == identity)
+    assert saved_identity["visualizationOptions"]["colormap"]["palette"] == "viridis"
+    assert not next(layer for layer in layout["layers"] if layer["id"] == saved_identity["id"])["visible"]
+
+    def restore(filename):
+        with page.expect_file_chooser() as chooser:
+            check.menu("File", "Open session…")
+        chooser.value.set_files(filename)
+        page.get_by_text("Session restored. Undo history starts from the restored assembly.").wait_for()
+        check.settle()
+
+    check.menu("File", "Close map")
+    page.get_by_role("heading", name="No contact map open").wait_for()
+    restore(session_file)
+    expect(rows).to_have_count(4)
+    expect(rows.nth(1)).to_contain_text(secondary)
+    expect(row(secondary)).to_contain_text("70%")
+    expect(row(identity)).to_contain_text("Hidden · no tiles are loaded")
+    row(identity).click()
+    expect(page.locator(".layer-settings").get_by_role("combobox", name="Palette", exact=True)).to_have_value("Viridis")
+    if legacy_session:
+        check.menu("File", "Close map")
+        page.get_by_role("heading", name="No contact map open").wait_for()
+        restore(legacy_session)
+        expect(rows).to_have_count(2)
+        expect(row("legacy-primary.hict.hdf5")).to_be_visible()
+        expect(row("legacy-secondary.hict.hdf5")).to_be_visible()
+        page.screenshot(path=str(output / "24-legacy-session.png"))
     assert not check.errors, check.errors
     return {"visibleLayers": 4, "hideShow": True, "reorder": True, "previewCancel": True,
             "placementOpacityBlend": True, "removeUndo": True, "resumedLayout": True,
-            "assemblyControls": True}
+            "assemblyControls": True, "savedStackRestored": True,
+            "legacySession": "passed" if legacy_session else "NOT RUN"}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("jar", "webui", "data-dir", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--legacy-session", type=Path, help="Session saved by HiCT 2.0.543 with its adjacent input maps")
     args = parser.parse_args()
     args.data_dir.mkdir(parents=True, exist_ok=True)
     args.output.mkdir(parents=True, exist_ok=True)
     primary, secondary, identity = fixtures(args.jar, args.data_dir)
+    if args.legacy_session:
+        for name in ("legacy-primary.hict.hdf5", "legacy-secondary.hict.hdf5"):
+            shutil.copyfile(args.legacy_session.parent / name, args.data_dir / name)
     dotplot = "alignment-fixture.hict.hdf5"
     shutil.copyfile(args.data_dir / "tiny-primary.hict.hdf5", args.data_dir / dotplot)
     with h5py.File(args.data_dir / dotplot, "r+") as file:
@@ -131,7 +172,7 @@ def main():
                 configure_test_api(page, app.url)
                 try:
                     result = run_checks(page, f"http://127.0.0.1:{web.server_port}/", app.url,
-                                        args.output, primary, secondary, identity, dotplot)
+                                        args.output, primary, secondary, identity, dotplot, args.legacy_session)
                 except Exception:
                     page.screenshot(path=str(args.output / "failed.png"))
                     raise

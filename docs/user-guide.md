@@ -110,7 +110,7 @@ untouched. Closing or replacing the WebUI cancels unfinished native saves and
 clears their temporary files. A download-only browser uses its download
 settings to choose the destination.
 
-## Signal and layers
+## Signal
 
 Use the Visualization sidebar to change the color range, Displayed signal and
 normalization, then Apply. Slider scale below the histogram changes the spacing
@@ -133,10 +133,9 @@ In Advanced, use **Ignore values near the diagonal** to hide nearby contacts
 and exclude them from displayed signal statistics. Enter the distance in bp,
 kb or Mb. Figures preserve the mask and record its distance in their metadata.
 Data exports retain the original contacts.
-When two sources are open, choose **Primary** or **Secondary** in Visualization
-before setting Normalization. For example, use square-root coverage for the
-Hi-C contacts while a ModDotPlot keeps its sequence scores. Sessions remember
-each source's choice.
+Select a layer before changing its Visualization settings. Square-root coverage
+is available in the assembly map's normalization controls. Dotplot and ModDotPlot
+layers use their sequence scores and offer a palette and region outlines.
 Show O/E uses a diverging log-ratio range centered at one. It compares each
 contact with the fitted mean of positive finite signals at the same distance
 within its scaffold or unscaffolded contig. A measured zero with a positive
@@ -157,10 +156,32 @@ options to construct its selected presentation. The Rendering pipeline editor
 supports custom signal expressions and complete graph export. A custom graph
 remains explicitly identified when ordinary sidebar controls cannot rewrite it.
 
-Tracks and layers manages annotations, signal tracks and secondary matrices.
-Compatible matrix references may have different resolution pyramids. Each layer
-chooses its nearest usable level while the primary assembly grid supplies
-coordinates. Reorder tracks, hide either axis, or remove a track in that dialog.
+## Layers
+
+Open **View → Layers…** or click the **Layers** chip. Use **Add** to open a
+contact map, choose processed data, open a dotplot or compare two Hi-C layers.
+HiCT supports up to eight layers. Use the eye to hide a layer, drag its handle
+to change the order, or double-click to open **Layer properties**. There you
+can rename it and change its placement, opacity and blend mode. Cancel restores
+the previous appearance. The × removes the layer and offers Undo. The file stays
+in the data folder.
+
+The pinned assembly layer supplies the editing coordinates. The other maps can
+have different resolution levels and use the closest one for the current view.
+**Borders & labels** stays above the map layers. Open **View → 1D tracks…** to
+reorder annotation and signal tracks or change which axes show them.
+
+**Tools → Dotplot results…** lists the result sets for the open map. A finished
+result joins the Layers panel unless you chose to save it without displaying it.
+**Add as layer** loads a saved result and **Show layer** selects it in the panel.
+Extending a result updates that layer in place. **Comparison of two Hi-C layers…**
+uses each map's own normalization before computing the log ratio or difference.
+
+Alt+1 through Alt+8 toggles the layers from the top. Alt+0 toggles borders and
+labels. Alt+Up or Alt+Down selects a layer. Add Shift to move it. Delete removes
+the selected layer when the list has focus. **Save session…** keeps the file
+references and layer settings. Use **Include layer legend** in Export figure to
+include the visible layers in the saved figure.
 
 ## Sequence and analysis
 
@@ -293,7 +314,7 @@ retains background messages. Job failures remain in Jobs. A failed session save
 keeps the assembly marked unsaved. Before opening another map or closing an edited
 one, respond to the unsaved-edits dialog. Keep a copy of your source data.
 
-## Installation and security
+## Install and update
 
 Install HiCT for this user to add a system shortcut and browse installed
 versions. The application is installed separately from the folder you choose
@@ -310,6 +331,13 @@ detached `.sig` alongside it. If the signature is missing, pass
 Use `hict install-status --json` to view the current version and data folder.
 Use `hict list-versions`, `hict use-version <version>`, and
 `hict uninstall --keep-portable <new-folder> --yes` to manage the installation.
+
+On first start, choose **Install for this user** or **Portable**. In the Launcher,
+open **Settings → Installation** to choose an installed version, manage shortcuts,
+switch to a portable copy or uninstall. **Settings → Updates** selects Stable or
+Development. When a signed update is available, the Launcher can save the open
+session and install the update beside the current version. **Go back** switches
+to the previous installation. The Launcher reports when updates are not set up.
 
 The portable Launcher uses loopback by default. If you run `start-server`
 directly, it binds to `0.0.0.0`. Set `HICT_BIND_HOST=127.0.0.1` to accept

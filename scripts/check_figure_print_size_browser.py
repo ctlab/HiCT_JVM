@@ -8,6 +8,7 @@ import http.server
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import threading
@@ -48,6 +49,7 @@ def main():
         "tiny\t0\t5\tFirst feature\ntiny\t8\t15\tSecond feature\n"
     )
     native = data / "tiny-primary.hict.hdf5"
+    shutil.copyfile(native, data / "replicate.hict.hdf5")
     digest = hashlib.sha256(native.read_bytes()).hexdigest()
 
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -396,6 +398,30 @@ def main():
                     "portrait-comparison-physical-page-and-captured-snapshot-independence",
                     outputSize=info,
                 )
+                dialog.get_by_role("button", name="Close", exact=True).last.click()
+                attached = check.add_layer("replicate.hict.hdf5")
+                assert attached.ok, attached.text()
+                check.settle()
+                page.locator("#export-dropdown-toggle").click()
+                legend_toggle = dialog.get_by_role("checkbox", name="Include layer legend", exact=True)
+                expect(legend_toggle).to_be_checked()
+                expect(dialog.locator("#export-svg-button")).to_be_enabled()
+                legend_svg = save("figure-layer-legend", "svg")
+                legend_png = save("figure-layer-legend", "png")
+                legend_group = ET.parse(legend_svg).getroot().find(".//*[@id='hict-layer-legend']")
+                assert legend_group is not None and "replicate.hict.hdf5" in "".join(legend_group.itertext())
+                assert metadata(legend_svg)["composition"]["layerLegend"]
+                assert metadata(legend_png)["layerLegend"] == metadata(legend_svg)["layerLegend"]
+                legend_toggle.uncheck()
+                dialog.get_by_role("button", name="Update preview", exact=True).click()
+                expect(dialog.locator("#export-svg-button")).to_be_enabled()
+                no_legend_svg = save("figure-without-layer-legend", "svg")
+                no_legend_png = save("figure-without-layer-legend", "png")
+                assert ET.parse(no_legend_svg).getroot().find(".//*[@id='hict-layer-legend']") is None
+                assert not metadata(no_legend_svg)["composition"]["layerLegend"]
+                with Image.open(legend_png) as shown, Image.open(no_legend_png) as hidden:
+                    assert shown.size == hidden.size and shown.tobytes() != hidden.tobytes()
+                record("layer-legend-is-in-the-frozen-png-and-vector-figure-and-can-be-excluded")
                 assert not check.errors, check.errors
                 (out / "results.json").write_text(
                     json.dumps(
