@@ -8,6 +8,8 @@
 
 - Qualify browser responsiveness on standalone HiCT servers, where the Launcher update status is unavailable.
 
+- Check the four-layer tile request budget after the viewport has settled.
+
 ### Install and update
 
 - Trust the first recovery-signed keyring in the Launcher and terminal installers.

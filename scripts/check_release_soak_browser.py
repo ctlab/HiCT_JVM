@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 from playwright.sync_api import expect, sync_playwright
-from check_reinforcement_baseline_browser import percentile
+from check_reinforcement_baseline_browser import percentile, settle
 from sequence_browser_harness import install_download_picker, configure_test_api
 
 
@@ -86,7 +86,7 @@ def check_layer_view(page, args, errors, output):
             requestAnimationFrame(tick);
         })""", duration * 1000)
         assert frames, "The browser did not produce animation frames"
-        page.wait_for_timeout(500)
+        settle(page)
         requests.clear()
         visible = page.evaluate("""() => new Promise((resolve, reject) => {
             const manager = window.__hictBenchmark.manager();
@@ -112,6 +112,7 @@ def check_layer_view(page, args, errors, output):
         result.update(frames=len(frames), frameP95Ms=percentile(frames, 0.95),
                       visibleTiles=visible, requestsPerSource=counts,
                       tileRequests=sum(counts.values()), tileRequestBudget=sum(visible.values()))
+        result["tileQueries"] = requests.copy()
         assert set(visible) == set(sources), result
         assert 0 < result["tileRequests"] <= result["tileRequestBudget"], result
         assert all(counts[source] <= visible[source] for source in sources), result
