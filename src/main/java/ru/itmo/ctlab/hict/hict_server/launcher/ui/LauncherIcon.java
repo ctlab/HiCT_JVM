@@ -1,0 +1,56 @@
+package ru.itmo.ctlab.hict.hict_server.launcher.ui;
+
+import java.awt.BasicStroke;
+import java.awt.Component;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import javax.swing.Icon;
+
+public enum LauncherIcon implements Icon {
+  LOG, SETTINGS, ABOUT, OPEN_FOLDER, COPY;
+
+  @Override public int getIconWidth() { return 16; }
+  @Override public int getIconHeight() { return 16; }
+
+  @Override public void paintIcon(Component component, Graphics graphics, int x, int y) {
+    Graphics2D icon = (Graphics2D) graphics.create();
+    try {
+      icon.translate(x, y);
+      icon.setColor(component.getForeground());
+      icon.setStroke(new BasicStroke(1.25f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+      icon.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+      switch (this) {
+        case LOG -> {
+          icon.drawRoundRect(1, 2, 14, 12, 3, 3);
+          icon.drawPolyline(new int[]{4, 7, 4}, new int[]{5, 8, 11}, 3);
+          icon.drawLine(9, 11, 12, 11);
+        }
+        case SETTINGS -> {
+          icon.drawLine(2, 4, 14, 4);
+          icon.drawLine(2, 8, 14, 8);
+          icon.drawLine(2, 12, 14, 12);
+          icon.fillOval(4, 2, 4, 4);
+          icon.fillOval(9, 6, 4, 4);
+          icon.fillOval(5, 10, 4, 4);
+        }
+        case ABOUT -> {
+          icon.drawOval(1, 1, 14, 14);
+          icon.fillOval(7, 4, 2, 2);
+          icon.drawLine(8, 8, 8, 12);
+        }
+        case OPEN_FOLDER -> {
+          icon.drawPolyline(new int[]{13, 13, 2, 2, 7}, new int[]{8, 14, 14, 3, 3}, 5);
+          icon.drawPolyline(new int[]{9, 14, 14}, new int[]{1, 1, 6}, 3);
+          icon.drawLine(14, 1, 7, 8);
+        }
+        case COPY -> {
+          icon.drawRoundRect(5, 5, 9, 10, 2, 2);
+          icon.drawPolyline(new int[]{3, 1, 1, 9, 9}, new int[]{11, 11, 1, 1, 3}, 5);
+        }
+      }
+    } finally {
+      icon.dispose();
+    }
+  }
+}

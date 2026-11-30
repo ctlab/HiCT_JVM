@@ -632,6 +632,7 @@ application {
 val lombokVersion = "1.18.34"
 
 dependencies {
+  implementation("com.formdev:flatlaf:3.7.2")
   runtimeOnly("org.webjars:swagger-ui:5.30.2") { isTransitive = false }
 //  implementation(fileTree("src/main/resources/libs"))
 //  runtimeOnly(fileTree("src/main/resources/libs/natives"))
@@ -733,6 +734,7 @@ tasks.withType<ShadowJar> {
     attributes(
       mapOf(
         "Main-Verticle" to mainVerticleName,
+        "Multi-Release" to "true",
         "Main-Class" to "ru.itmo.ctlab.hict.hict_server.tools.HictCli"
       )
     )

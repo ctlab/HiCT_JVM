@@ -163,6 +163,12 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
   }
 
   @Override public void addHandlersToRouter(Router router) {
+    router.get("/launcher/session").handler(ctx -> scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY,
+      null, () -> new JsonObject()
+        .put("filename", map.get("openedFilename"))
+        .put("pendingEdits", journals.values().stream().anyMatch(history -> history.summary().canUndo()))
+        .put("heapUsedBytes", java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed()),
+      result -> ctx.response().putHeader("content-type", "application/json").end(result.encode())));
     router.post("/assembly/history").handler(ctx -> scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY,
       null, () -> {
         var body = RequestJson.requireObject(ctx);

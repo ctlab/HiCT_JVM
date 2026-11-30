@@ -6,6 +6,8 @@
 
 ### Start HiCT and connect
 
+- Give the Launcher one Start or Open action, a collapsible log, a copyable address, and a layout that follows system scaling.
+
 - Serve the map viewer and API on one port, with a single Port field in the Launcher and a prefilled server address when joining a running session. Set distinct `VXPORT` and `WEBUI_PORT` values to keep the legacy two-port layout.
 - Show the single-port SSH forwarding example in the portable release notes.
 - Keep Launcher console logs available after a manual stop or startup failure.

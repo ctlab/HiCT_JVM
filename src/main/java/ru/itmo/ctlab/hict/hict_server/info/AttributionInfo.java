@@ -33,6 +33,7 @@ public final class AttributionInfo {
   private static final @NotNull String LICENSE_LINE = "MIT License";
   private static final @NotNull List<String> USED_SOFTWARE_LINES = List.of(
     "Eclipse Vert.x - HTTP API, routing and WebUI serving - https://vertx.io/",
+    "FlatLaf - Apache-2.0 desktop Launcher theme - https://www.formdev.com/flatlaf/",
     "HDF5 and JHDF5 - matrix storage and native HDF5 access - https://www.hdfgroup.org/solutions/hdf5/ and https://unlimited.ethz.ch/spaces/JHDF/overview",
     "hictk - optional .hic conversion path - https://github.com/paulsengroup/hictk",
     "minimap2 and mm2-plus - optional FASTA self-alignment for dotplot generation - https://github.com/lh3/minimap2 and https://github.com/at-cg/mm2-plus",

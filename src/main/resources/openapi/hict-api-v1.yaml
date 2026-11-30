@@ -524,6 +524,24 @@ paths:
           description: Unsupported or oversized state
         '409':
           description: Active map session changed or another client saved newer workspace settings; attach again before saving.
+  /launcher/session:
+    get:
+      tags: [Info]
+      summary: Read the current session status for the Launcher
+      operationId: getLauncherSessionStatus
+      responses:
+        '200':
+          description: Active map filename, whether a journal contains pending edits, and JVM heap usage.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pendingEdits, heapUsedBytes]
+                properties:
+                  filename: { type: string, nullable: true }
+                  pendingEdits: { type: boolean }
+                  heapUsedBytes: { type: integer, format: int64 }
+
   /session/availability:
     get:
       tags: [Files]

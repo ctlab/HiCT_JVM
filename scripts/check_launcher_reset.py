@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--xvfb", default=shutil.which("Xvfb") or "/tmp/hict-desktop-test/runtime/usr/bin/Xvfb")
     parser.add_argument("--jar", required=True)
     parser.add_argument("--java", default="java", help="Java runtime used to launch the acceptance test")
+    parser.add_argument("--ui-scale", default="1", choices=("1", "2"))
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     out = Path(tempfile.mkdtemp(prefix="hict-launcher-reset-"))
@@ -87,6 +88,7 @@ def main():
             process = subprocess.Popen(
                 [
                     args.java,
+                    "-Dsun.java2d.uiScale=" + args.ui_scale,
                     "-Duser.home=" + env["HOME"],
                     "-Djava.io.tmpdir=" + str(out),
                     "--class-path",

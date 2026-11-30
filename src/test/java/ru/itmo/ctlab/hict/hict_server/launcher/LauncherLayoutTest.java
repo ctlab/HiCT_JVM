@@ -1,0 +1,140 @@
+package ru.itmo.ctlab.hict.hict_server.launcher;
+
+import com.formdev.flatlaf.util.UIScale;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.Theme;
+
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.FontMetrics;
+import java.awt.image.BufferedImage;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashSet;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import javax.imageio.ImageIO;
+import javax.swing.JLabel;
+import javax.swing.JScrollPane;
+import javax.swing.SwingUtilities;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class LauncherLayoutTest {
+  @TempDir Path home;
+
+  @Test
+  void mainAndConfigurationFitInEveryScaledWindow() throws Exception {
+    var report = Files.createDirectories(Path.of("build/reports/launcher-layout")).toAbsolutePath();
+    var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+    var classpath = runtimeClasspath();
+    for (String scale : new String[]{"1", "1.5", "2"}) {
+      var output = report.resolve("scale-" + scale + ".txt");
+      var process = new ProcessBuilder(java, "-Duser.home=" + home, "-Djava.awt.headless=true",
+        "-Dflatlaf.uiScale=" + scale, "-cp", classpath, LauncherLayoutTest.class.getName(), report.toString(), scale)
+        .redirectErrorStream(true).redirectOutput(output.toFile());
+      process.environment().keySet().removeIf(key -> key.startsWith("HICT_") || key.equals("DATA_DIR"));
+      process.environment().put("HICT_APP_HOME", home.toString());
+      process.environment().put("HICT_LAUNCHER_CONFIG", home.resolve("launcher.properties").toString());
+      var child = process.start();
+      try {
+        assertTrue(child.waitFor(30, TimeUnit.SECONDS), "Headless layout pass exceeded 30 seconds");
+        assertEquals(0, child.exitValue(), Files.readString(output, StandardCharsets.UTF_8));
+      } finally {
+        if (child.isAlive()) {
+          child.destroyForcibly();
+        }
+      }
+    }
+  }
+
+  public static void main(String[] args) throws Exception {
+    try {
+      SwingUtilities.invokeAndWait(() -> {
+        Theme.LIGHT.apply();
+        for (int width : new int[]{480, 640, 860}) {
+          var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
+          var main = launcher.createMainPanel();
+          var name = "-" + args[1] + "-" + width + ".png";
+          checkAndCapture(main, width, Path.of(args[0], "home" + name));
+          launcher.toggleConfiguration();
+          checkAndCapture(main, width, Path.of(args[0], "configuration" + name));
+        }
+      });
+    } catch (Throwable error) {
+      error.printStackTrace();
+      System.exit(1);
+    }
+  }
+
+  private static void checkAndCapture(Container root, int logicalWidth, Path output) {
+    int width = UIScale.scale(logicalWidth);
+    int height = UIScale.scale(480);
+    root.setSize(width, height);
+    layOut(root);
+    verify(root);
+    var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+    var graphics = image.createGraphics();
+    try {
+      root.printAll(graphics);
+      ImageIO.write(image, "png", output.toFile());
+      System.out.println(output.getFileName() + " at " + width + " × " + height);
+    } catch (java.io.IOException ex) {
+      throw new java.io.UncheckedIOException(ex);
+    } finally {
+      graphics.dispose();
+    }
+  }
+
+  private static void layOut(Container parent) {
+    parent.doLayout();
+    for (Component child : parent.getComponents()) {
+      if (child instanceof Container container) {
+        layOut(container);
+      }
+    }
+  }
+
+  private static void verify(Container parent) {
+    for (Component child : parent.getComponents()) {
+      if (!child.isVisible()) {
+        continue;
+      }
+      if (child instanceof JScrollPane scroll && (scroll.getHorizontalScrollBarPolicy()
+        != JScrollPane.HORIZONTAL_SCROLLBAR_NEVER || scroll.getHorizontalScrollBar().isVisible())) {
+        throw new AssertionError("Unexpected horizontal scrollbar");
+      }
+      if (child instanceof JLabel label && label.getText() != null && !label.getText().startsWith("<html>")) {
+        FontMetrics metrics = label.getFontMetrics(label.getFont());
+        int contentWidth = label.getWidth() - label.getInsets().left - label.getInsets().right;
+        int iconWidth = label.getIcon() == null ? 0 : label.getIcon().getIconWidth() + label.getIconTextGap();
+        if (metrics.stringWidth(label.getText()) + iconWidth > contentWidth && label.getHeight() > 0) {
+          throw new AssertionError("Label clipped at width " + contentWidth + " · " + label.getText());
+        }
+      }
+      if (child instanceof Container container) {
+        verify(container);
+      }
+    }
+  }
+
+  private static String runtimeClasspath() throws Exception {
+    var paths = new LinkedHashSet<String>();
+    ClassLoader loader = LauncherLayoutTest.class.getClassLoader();
+    for (ClassLoader current = loader; current != null; current = current.getParent()) {
+      if (current instanceof URLClassLoader urls) {
+        for (var url : urls.getURLs()) {
+          if ("file".equals(url.getProtocol())) {
+            paths.add(Path.of(url.toURI()).toString());
+          }
+        }
+      }
+    }
+    paths.add(System.getProperty("java.class.path"));
+    return String.join(java.io.File.pathSeparator, paths);
+  }
+}

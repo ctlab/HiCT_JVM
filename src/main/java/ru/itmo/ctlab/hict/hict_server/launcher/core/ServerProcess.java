@@ -1,5 +1,7 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.core;
 
+import io.vertx.core.json.JsonObject;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -16,6 +18,27 @@ import java.util.function.Consumer;
 
 public final class ServerProcess {
   private ServerProcess() {}
+
+  public record SessionStatus(String filename, boolean pendingEdits, long heapUsedBytes) {
+    public static final SessionStatus EMPTY = new SessionStatus(null, false, 0);
+  }
+
+  public static SessionStatus sessionStatus(HttpClient client, String address) {
+    try {
+      var request = HttpRequest.newBuilder(URI.create(address)).timeout(Duration.ofMillis(750)).GET().build();
+      var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+      if (response.statusCode() == 200) {
+        var session = new JsonObject(response.body());
+        return new SessionStatus(session.getString("filename"), session.getBoolean("pendingEdits", false),
+          session.getLong("heapUsedBytes", 0L));
+      }
+    } catch (IOException | IllegalArgumentException | io.vertx.core.json.DecodeException ignored) {
+      // Startup and shutdown can interrupt a status poll.
+    } catch (InterruptedException cancelled) {
+      Thread.currentThread().interrupt();
+    }
+    return SessionStatus.EMPTY;
+  }
 
   public static ProcessBuilder builder(List<String> command, Path directory) {
     return new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true);

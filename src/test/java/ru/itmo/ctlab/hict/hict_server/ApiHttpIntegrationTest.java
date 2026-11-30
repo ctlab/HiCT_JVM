@@ -1418,8 +1418,13 @@ class ApiHttpIntegrationTest {
     }
     startValidationServer();
     assertEquals(200, post("/open", "{\"filename\":\"primary.hict.hdf5\"}").statusCode());
+    var clean = new JsonObject(get("/launcher/session").body());
+    assertEquals("primary.hict.hdf5", clean.getString("filename"));
+    assertTrue(clean.getLong("heapUsedBytes") >= 0);
+    assertEquals(false, clean.getBoolean("pendingEdits"));
     final var original = post("/get_agp_for_assembly", "{}").body();
     assertEquals(200, post("/reverse_selection_range", "{\"startBP\":0,\"endBP\":5}").statusCode());
+    assertEquals(true, new JsonObject(get("/launcher/session").body()).getBoolean("pendingEdits"));
     final var edited = post("/get_agp_for_assembly", "{}").body();
     assertTrue(!original.equals(edited));
     final var history = new JsonObject(post("/assembly/history", "{}").body()).getJsonObject("summary");
@@ -1431,6 +1436,7 @@ class ApiHttpIntegrationTest {
       .put("session", history.getString("session")).put("revision", history.getLong("revision"))
       .put("action", "undo").encode());
     assertEquals(200, undo.statusCode(), undo.body());
+    assertEquals(false, new JsonObject(get("/launcher/session").body()).getBoolean("pendingEdits"));
     assertEquals(original, post("/get_agp_for_assembly", "{}").body());
   }
 

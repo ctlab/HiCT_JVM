@@ -88,6 +88,18 @@ class LauncherResetAcceptance {
     return result;
   }
 
+  static void awaitButton(String label) throws Exception {
+    long timeout = System.nanoTime() + 10_000_000_000L;
+    while (System.nanoTime() < timeout) {
+      if (edt(() -> {
+        var button = (JButton) field("startButton");
+        return label.equals(button.getText()) && button.isShowing() && button.isEnabled();
+      })) return;
+      Thread.sleep(20);
+    }
+    throw new AssertionError("Primary action did not become " + label);
+  }
+
   static boolean launchBrowserFixture(String script) throws Exception {
     var type = Class.forName("ru.itmo.ctlab.hict.hict_server.launcher.HictLauncherGui$BrowserBundle");
     var constructor = type.getDeclaredConstructor(String.class, String.class, int.class, Path.class, Path.class, List.class);
@@ -142,7 +154,7 @@ class LauncherResetAcceptance {
         invoke("showWindow");
         frame = (JFrame) field("frame");
         ((Timer) field("statusTimer")).stop();
-        button(frame, "Show Configuration").doClick();
+        ((JButton) field("configureButton")).doClick();
         return null;
       });
       var fields = (Map<String, JTextField>) field("fields");
@@ -209,9 +221,9 @@ class LauncherResetAcceptance {
           require(frame.getBounds().contains(new java.awt.Rectangle(b.getLocationOnScreen(), b.getSize())),
             "Minimum-size window hides action: " + text);
         }
-        button(frame, "Hide Configuration").doClick();
+        ((JButton) field("configureButton")).doClick();
         require(!((Container) field("configurationPanel")).isVisible(), "Configuration did not close");
-        button(frame, "Show Configuration").doClick();
+        ((JButton) field("configureButton")).doClick();
         require(expectedData.equals(fields.get("DATA_DIR").getText()), "Toggling configuration lost fields");
         return null;
       });
@@ -261,6 +273,7 @@ class LauncherResetAcceptance {
         ((javax.swing.JCheckBox) field("openAfterStartCheckbox")).setSelected(false);
         fields.get("HICT_JAVA_OPTS").setText("-Xmx2g");
         fields.get("HICT_BIND_HOST").setText("127.0.0.1");
+        ((Timer) field("statusTimer")).start();
         invoke("startHiCT");
         return null;
       });
@@ -276,60 +289,43 @@ class LauncherResetAcceptance {
       var owned = (Process) field("serverProcess");
       require(owned != null && owned.isAlive(), "Launcher lost ownership of its real server");
       var serverChildren = owned.descendants().toList();
-      edt(() -> { invoke("toggleConfiguration"); return null; });
+      awaitButton("Open HiCT");
+      ImageIO.write(new Robot().createScreenCapture(edt(() -> frame.getBounds())),
+        "png", output.resolve("running.png").toFile());
+      edt(() -> {
+        ((JButton) field("logButton")).doClick();
+        return null;
+      });
+      ImageIO.write(new Robot().createScreenCapture(edt(() -> frame.getBounds())),
+        "png", output.resolve("running-log.png").toFile());
       SwingUtilities.invokeLater(() -> {
         try { ((JButton) field("stopButton")).doClick(); }
         catch (Exception ex) { throw new RuntimeException(ex); }
       });
-      deadline = System.nanoTime() + 10_000_000_000L;
-      JDialog stopDialog = null;
-      while (stopDialog == null && System.nanoTime() < deadline) {
-        stopDialog = edt(() -> {
-          for (var window : Window.getWindows()) {
-            if (window instanceof JDialog dialog && dialog.isShowing() && "Stop HiCT".equals(dialog.getTitle())) return dialog;
-          }
-          return null;
-        });
-        if (stopDialog == null) Thread.sleep(20);
-      }
-      require(stopDialog != null, "Stop confirmation did not appear");
-      final var confirmedStop = stopDialog;
-      edt(() -> { button(confirmedStop, "Yes").doClick(); return null; });
       require(owned.waitFor(15, java.util.concurrent.TimeUnit.SECONDS), "Launcher Stop left the server alive");
       require(serverChildren.stream().noneMatch(ProcessHandle::isAlive), "Launcher Stop left server descendants alive");
       results.add("Launcher starts the real packaged server, serves its version, and Stop terminates the owned process tree");
       deadline = System.nanoTime() + 10_000_000_000L;
-      while (!edt(() -> ((javax.swing.JPanel) field("logCardsPanel")).getComponent(0).isShowing()) && System.nanoTime() < deadline) Thread.sleep(20);
+      awaitButton("Start HiCT");
       require(edt(() -> !((javax.swing.JPanel) field("configurationPanel")).isVisible()), "Stop left configuration open");
-      require(edt(() -> ((javax.swing.JPanel) field("logCardsPanel")).getComponent(0).isShowing()), "Stop did not restore the simple start card");
-      require(edt(() -> !((javax.swing.JTextArea) field("logArea")).isShowing()), "Stop left the log card visible");
-      require(edt(() -> ((JButton) field("configureButton")).getText().equals("Show Configuration")), "Stop left the configuration toggle stale");
+      require(edt(() -> !((javax.swing.JTextArea) field("logArea")).isShowing()), "Stop left the log drawer visible");
       require(edt(() -> {
         var start = (JButton) field("startButton");
-        return start.isShowing() && start.isEnabled();
-      }), "Stop did not restore the Start action");
-      ImageIO.write(new Robot().createScreenCapture(edt(() -> frame.getBounds())), "png", output.resolve("after-stop.png").toFile());
+        return start.isShowing() && start.isEnabled() && frame.getRootPane().getDefaultButton() == start;
+      }), "Stop did not restore the primary Start action");
+      ImageIO.write(new Robot().createScreenCapture(edt(() -> frame.getBounds())), "png", output.resolve("stopped.png").toFile());
       edt(() -> {
-        var card = (Container) ((Container) field("logCardsPanel")).getComponent(0);
-        var hero = button(card, "Start HiCT");
+        var hero = (JButton) field("startButton");
         require(hero.isShowing() && frame.getBounds().contains(
-          new java.awt.Rectangle(hero.getLocationOnScreen(), hero.getSize())), "Large Start button is clipped");
-        var scale = field("uiScale");
-        var scaled = scale.getClass().getDeclaredMethod("scaled", int.class);
-        scaled.setAccessible(true);
-        int width = 2 * (int) scaled.invoke(scale, 260);
-        int height = 2 * (int) scaled.invoke(scale, 72);
-        require(hero.getWidth() >= width && hero.getHeight() >= height,
-          "Stopped Start button is smaller than twice the original design size: " + hero.getSize());
-        results.add("Stopped Start button meets its doubled design size: "
-          + hero.getWidth() + " × " + hero.getHeight() + " px");
-        var logs = button(card, "View console log");
+          new java.awt.Rectangle(hero.getLocationOnScreen(), hero.getSize())), "Start button is clipped");
+        var logs = (JButton) field("logButton");
         require(logs.isShowing() && logs.getVisibleRect().getSize().equals(logs.getSize()), "Stopped launcher clips console access");
         logs.doClick();
         var console = (javax.swing.JTextArea) field("logArea");
         require(console.isShowing() && console.getText().contains("Stopping HiCT server process"), "Stop log missing");
-        button(frame, "Back to start").doClick();
-        require(hero.isShowing(), "Cannot return to Start after viewing logs");
+        require(hero.isShowing(), "The log drawer replaced the primary action");
+        logs.doClick();
+        require(!console.isShowing(), "Closing the drawer did not hide the console");
         ((Timer) field("statusTimer")).start();
         hero.doClick();
         return null;
@@ -350,24 +346,12 @@ class LauncherResetAcceptance {
       int crashCode = crashingServer.exitValue();
       require(crashCode != 0, "Test child reported a successful exit");
       deadline = System.nanoTime() + 15_000_000_000L;
-      JButton dismissCrash = null;
-      while (dismissCrash == null && System.nanoTime() < deadline) {
-        dismissCrash = edt(() -> {
-          for (var window : Window.getWindows()) {
-            if (window instanceof JDialog dialog && dialog.isShowing() && "HiCT Launcher".equals(dialog.getTitle())) {
-              return button(dialog, "OK");
-            }
-          }
-          return null;
-        });
-        if (dismissCrash == null) Thread.sleep(20);
+      while (!edt(() -> ((JButton) field("viewLogButton")).isShowing()) && System.nanoTime() < deadline) {
+        Thread.sleep(20);
       }
-      require(dismissCrash != null, "Launcher did not report the unexpected server exit");
-      var dismiss = dismissCrash;
       edt(() -> {
-        dismiss.doClick();
         require(field("lastExitCode") instanceof Integer code && code == crashCode, "Unexpected exit code was lost");
-        var logs = button(frame, "View console log");
+        var logs = (JButton) field("viewLogButton");
         require(logs != null && logs.isShowing(), "Unexpected exit hides console access");
         logs.doClick();
         var console = (javax.swing.JTextArea) field("logArea");
@@ -380,10 +364,9 @@ class LauncherResetAcceptance {
       results.add("Unexpected exit of a running server leaves its exit code and prior console output available");
       edt(() -> {
         ((Timer) field("statusTimer")).stop();
-        button(frame, "Back to start").doClick();
+        ((JButton) field("logButton")).doClick();
         fields.get("HICT_JAVA_OPTS").setText("-XX:HictInvalidOptionForTest");
-        var card = (Container) ((Container) field("logCardsPanel")).getComponent(0);
-        button(card, "Start HiCT").doClick();
+        ((JButton) field("startButton")).doClick();
         return null;
       });
       deadline = System.nanoTime() + 15_000_000_000L;
