@@ -48,6 +48,11 @@ plugins {
 
 group = "ru.itmo.ctlab.hict"
 
+// Packaged tests on the host use their own outputs, away from the container build.
+providers.gradleProperty("hictPackagedCodecBuildDirectory").orNull?.let {
+  layout.buildDirectory.set(file(it))
+}
+
 repositories {
   mavenCentral()
   maven {
@@ -689,6 +694,7 @@ dependencies {
 
   // https://mvnrepository.com/artifact/org.apache.commons/commons-lang3
   implementation("org.apache.commons:commons-lang3:3.22.0")
+  implementation("org.apache.commons:commons-compress:1.28.0")
 
   // Keep transitive runtime parsers/codecs on reviewed patched releases.
   // See docs/runtime-dependency-audit.md for advisories and validation scope.

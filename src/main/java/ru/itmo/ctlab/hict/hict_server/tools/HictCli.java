@@ -25,6 +25,7 @@ import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkConversionPipelin
 import ru.itmo.ctlab.hict.hict_server.MainVerticle;
 import ru.itmo.ctlab.hict.hict_server.launcher.HictLauncherGui;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.VerifySignatureCommand;
+import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallationCommands;
 import ru.itmo.ctlab.hict.hict_server.util.BuildVersion;
 
 import java.awt.GraphicsEnvironment;
@@ -57,6 +58,11 @@ import java.util.regex.Pattern;
     HictCli.Convert.class,
     HictCli.CheckToolchains.class,
     VerifySignatureCommand.class,
+    InstallationCommands.Install.class,
+    InstallationCommands.Uninstall.class,
+    InstallationCommands.UseVersion.class,
+    InstallationCommands.ListVersions.class,
+    InstallationCommands.InstallStatus.class,
     HictCli.Toolbox.class
   }
 )
@@ -101,12 +107,34 @@ public class HictCli implements Runnable {
     CommandLine.usage(this, System.out);
   }
 
+  private static String[] portableArguments(String[] args) {
+    if (args.length == 0) return args;
+    return switch (args[0]) {
+      case "--install" -> {
+        String[] install = Arrays.copyOf(args, args.length + 1);
+        install[0] = "install";
+        install[args.length] = "--yes";
+        yield install;
+      }
+      case "--portable" -> {
+        System.setProperty("hict.launcher.explicitPortable", "true");
+        yield args.length == 1 ? new String[]{"launcher"} : Arrays.copyOfRange(args, 1, args.length);
+      }
+      case "--uninstall" -> {
+        String[] uninstall = args.clone();
+        uninstall[0] = "uninstall";
+        yield uninstall;
+      }
+      default -> args;
+    };
+  }
+
   public static void main(final String[] javaArgs) {
     final String[] args;
     try {
-      args = Boolean.getBoolean("hict.windows.launcher.argv")
+      args = portableArguments(Boolean.getBoolean("hict.windows.launcher.argv")
         ? decodeWindowsLauncherArguments(System.getenv("HICT_WINDOWS_LAUNCHER_ARGV"))
-        : javaArgs;
+        : javaArgs);
     } catch (final IllegalArgumentException ex) {
       System.err.println(ex.getMessage());
       System.exit(CommandLine.ExitCode.USAGE);

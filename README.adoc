@@ -46,8 +46,8 @@ The portable ZIP can also be extracted into a writable folder and started with
 
 === macOS
 
-Choose `darwin-arm64` for Apple Silicon or `darwin-x86_64` for Intel. The `.run`
-asset extracts its portable application. In Terminal, run the matching file.
+Choose `darwin-arm64` for Apple Silicon or `darwin-x86_64` for Intel. Extract
+the `-app.zip` download and open `HiCT.app`, or run the matching `.run` in Terminal.
 Review any macOS security prompt using your organization's software policy.
 
 [source,bash]
@@ -55,6 +55,21 @@ Review any macOS security prompt using your organization's software policy.
 chmod +x HiCT-<version>-darwin-arm64.run
 ./HiCT-<version>-darwin-arm64.run
 ----
+
+=== Install HiCT for this user
+
+Installation keeps the application and shortcuts in your account. It keeps
+your maps, sessions and processed data in the data folder you choose. On
+Linux and macOS, pass `--install --data /path/to/maps` to the `.run` file.
+On Windows, pass `--install --data "C:\path\to\maps"` to the `.exe`.
+To install from an extracted package, use `bin/hict install` or
+`bin\hict.cmd install` on Windows. Run `hict install --help` for options.
+
+`hict list-versions` lists installed versions. `hict use-version VERSION`
+changes the version the starter opens. `hict uninstall --yes` removes the
+installation and keeps your data folder. Use `--keep-portable DIR` to keep
+a portable copy of the current version. On Linux and macOS, `--portable`
+on the downloaded `.run` opens the Launcher in portable mode.
 
 === Start with your own data folder
 

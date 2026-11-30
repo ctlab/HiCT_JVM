@@ -249,6 +249,13 @@ if [ -z "${DATA_DIR:-}" ]; then
   fi
   export DATA_DIR
 fi
+case "${1:-}" in
+  install|--install|uninstall|--uninstall|use-version|list-versions|install-status)
+    export HICT_APP_HOME="${APP_HOME}"
+    exec "${LOADER}" --library-path "${LIB_PATH}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
+      "${JAVA_BIN}" -jar "${APP_HOME}/lib/hict.jar" "$@"
+    ;;
+esac
 mkdir -p "${DATA_DIR}"
 cd "${DATA_DIR}"
 DATA_DIR="$(pwd -P)"
@@ -527,6 +534,7 @@ if [[ -n "${APPIMAGE_RUNTIME_FILE}" ]]; then
   APPIMAGETOOL_ARGS+=(--runtime-file "${APPIMAGE_RUNTIME_FILE}")
 fi
 
+python3 "${SCRIPT_DIR}/write_install_inventory.py" --root "${APPDIR}/usr/lib/hict" --version "${VERSION}"
 ARCH="${APPIMAGE_ARCH}" APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL_BIN}" "${APPIMAGETOOL_ARGS[@]}" "${APPDIR}" "${APPIMAGE_PATH}"
 
 APPIMAGE_SMOKE_TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hict-appimage-smoke-test.XXXXXX")"

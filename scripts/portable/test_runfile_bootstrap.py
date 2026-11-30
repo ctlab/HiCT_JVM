@@ -297,6 +297,34 @@ class RunfileBootstrap(unittest.TestCase):
         """)
         self.assertEqual(json.loads(result.stdout)["version"], config.version)
 
+    def test_user_install_and_uninstall(self):
+        if not config.version:
+            self.skipTest("Pass the release package and version to test installation")
+        for image in ("ubuntu:24.04", MANYLINUX):
+            with self.subTest(image=image):
+                self.in_container(image, self.runfile, """
+                    export HOME=/tmp/hict-home TMPDIR=/tmp/hict-temp DATA_DIR=/tmp/hict-data
+                    unset XDG_DATA_HOME XDG_CONFIG_HOME
+                    mkdir -p "$HOME/Desktop" "$TMPDIR" "$DATA_DIR"
+                    if [ "$HICT_REQUIRE_NO_XDG_UTILS" = 1 ]; then ! command -v xdg-user-dir; fi
+                    printf 'keep this map\\n' > "$DATA_DIR/map.hict.hdf5"
+                    sh /input/HiCT.run --install --data "$DATA_DIR"
+                    sh /input/HiCT.run --install --data "$DATA_DIR"
+                    root="$HOME/.local/share/hict"
+                    test "$(cat "$root/current")" = "$HICT_TEST_VERSION"
+                    test "$("$HOME/.local/bin/hict" --dry-run)" = "$root/versions/$HICT_TEST_VERSION/bin/hict"
+                    test -x "$HOME/Desktop/HiCT.desktop"
+                    test -f "$HOME/.local/share/applications/hict.desktop"
+                    "$HOME/.local/bin/hict" install-status --json | grep -F "$HICT_TEST_VERSION"
+                    sh /input/HiCT.run --uninstall --yes
+                    test ! -e "$root/current"
+                    test ! -e "$HOME/.local/bin/hict"
+                    test ! -e "$HOME/Desktop/HiCT.desktop"
+                    test "$(ls -A "$DATA_DIR")" = map.hict.hdf5
+                    test "$(cat "$DATA_DIR/map.hict.hdf5")" = 'keep this map'
+                """, "--env", f"HICT_TEST_VERSION={config.version}",
+                    "--env", f"HICT_REQUIRE_NO_XDG_UTILS={int(image == 'ubuntu:24.04')}")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

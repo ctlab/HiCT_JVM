@@ -1,0 +1,405 @@
+package ru.itmo.ctlab.hict.hict_server.launcher.install;
+
+import io.vertx.core.json.JsonArray;
+import io.vertx.core.json.JsonObject;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+import static ru.itmo.ctlab.hict.hict_server.launcher.install.InstallManager.State;
+
+final class ShortcutService {
+  @FunctionalInterface
+  interface Action { Path run() throws IOException; }
+
+  private final InstallPaths paths;
+
+  ShortcutService(InstallPaths paths) { this.paths = paths; }
+
+  List<String> create(Path root, Path versionDir, String version, Path data, InstallManager.Options options,
+                      Consumer<InstallManager.StepResult> progress) {
+    var pathsCreated = new ArrayList<String>();
+    switch (paths.platform()) {
+      case LINUX -> linux(root, data, options, progress, pathsCreated);
+      case MAC -> mac(root, versionDir, data, options, progress, pathsCreated);
+      case WINDOWS -> windows(root, versionDir, version, data, options, progress, pathsCreated);
+    }
+    return List.copyOf(pathsCreated);
+  }
+
+  private void linux(Path root, Path data, InstallManager.Options options, Consumer<InstallManager.StepResult> progress,
+                     List<String> recorded) {
+    attempt("HiCT command", recorded, progress, () -> {
+      Path launcher = root.resolve("hict");
+      InstallManager.writeAtomic(launcher, linuxStarter());
+      makeExecutable(launcher);
+      if (intersectsData(paths.bin().resolve("hict"), data)) return null;
+      Files.createDirectories(paths.bin());
+      return link(paths.bin().resolve("hict"), launcher);
+    });
+    String desktopEntry = "[Desktop Entry]\nType=Application\nName=HiCT\nExec="
+      + desktopQuote(root.resolve("hict")) + "\nIcon=hict\nTerminal=false\nCategories=Science;Education;\n";
+    if (options.menu()) {
+      attempt("Applications menu", recorded, progress, () -> {
+        Path menu = paths.menu().resolve("hict.desktop");
+        if (intersectsData(menu, data)) return null;
+        Files.createDirectories(menu.getParent());
+        writeDesktop(menu, desktopEntry);
+        runOptional(List.of("update-desktop-database", menu.getParent().toString()), Map.of());
+        return menu;
+      });
+      for (int size : new int[]{256, 512}) {
+        attempt("Icon " + size + " px", recorded, progress, () -> writeIcon(size, false, data));
+      }
+      attempt("Scalable icon", recorded, progress, () -> writeIcon(0, true, data));
+    }
+    if (options.desktop()) {
+      attempt("Desktop shortcut", recorded, progress, () -> {
+        Path desktop = linuxDesktop();
+        if (!isWritableDirectory(desktop) || InstallManager.absoluteThroughExistingParents(desktop).startsWith(data)) return null;
+        Path entry = desktop.resolve("HiCT.desktop");
+        writeDesktop(entry, desktopEntry);
+        makeExecutable(entry);
+        runOptional(List.of("gio", "set", entry.toString(), "metadata::trusted", "true"), Map.of());
+        return entry;
+      });
+    }
+  }
+
+  private Path writeIcon(int size, boolean scalable, Path data) throws IOException {
+    String resource = scalable ? "/icons/hict-icon.svg" : size == 512
+      ? "/webui/hict-logo-512.png" : "/icons/hict-icon-256.png";
+    try (var source = ShortcutService.class.getResourceAsStream(resource)) {
+      if (source == null) return null;
+      Path directory = paths.icons().resolve(scalable ? "scalable/apps" : size + "x" + size + "/apps");
+      Path icon = directory.resolve(scalable ? "hict.svg" : "hict.png");
+      if (Files.isSymbolicLink(icon) || intersectsData(icon, data)) return null;
+      Files.createDirectories(directory);
+      Files.copy(source, icon, StandardCopyOption.REPLACE_EXISTING);
+      return icon;
+    }
+  }
+
+  private Path linuxDesktop() {
+    if (paths.home().equals(Path.of(System.getProperty("user.home")).toAbsolutePath().normalize())) {
+      String result = runOptional(List.of("xdg-user-dir", "DESKTOP"), Map.of());
+      if (result != null && !result.isBlank()) {
+        var candidate = Path.of(result.strip());
+        if (candidate.isAbsolute() && !candidate.normalize().equals(paths.home())) return candidate.normalize();
+      }
+    }
+    return paths.desktop();
+  }
+
+  private void mac(Path root, Path versionDir, Path data, InstallManager.Options options,
+                   Consumer<InstallManager.StepResult> progress, List<String> recorded) {
+    Path app = paths.applications().resolve("HiCT.app");
+    Path owner = root.resolve(".mac-app-installed");
+    attempt("Applications shortcut", recorded, progress, () -> {
+      Path source = versionDir.resolve("HiCT.app");
+      if (!Files.isDirectory(source) || intersectsData(app, data)) return null;
+      Files.createDirectories(paths.applications());
+      if (Files.exists(app, LinkOption.NOFOLLOW_LINKS)) {
+        if (!Files.isRegularFile(owner) || !Files.readString(owner).strip().equals(app.toString())) return null;
+        return app;
+      }
+      // ditto preserves executable modes, bundle structure and the ad-hoc signature.
+      if (runOptional(List.of("/usr/bin/ditto", source.toString(), app.toString()), Map.of()) == null) {
+        return null;
+      }
+      InstallManager.writeAtomic(owner, app + "\n");
+      return app;
+    });
+    if (options.desktop() && Files.isDirectory(app)) {
+      attempt("Desktop shortcut", recorded, progress, () -> isWritableDirectory(paths.desktop())
+        && !InstallManager.absoluteThroughExistingParents(paths.desktop()).startsWith(data)
+        ? link(paths.desktop().resolve("HiCT"), app) : null);
+    }
+    if (options.dock() && Files.isDirectory(app)) {
+      String domain = dockDomain();
+      String managed = runOptional(List.of("defaults", "read", domain, "contents-immutable"), Map.of());
+      if (managed != null && managed.strip().equals("1")) {
+        progress.accept(new InstallManager.StepResult(State.SKIPPED, "Dock is managed by your organisation."));
+      } else {
+        String current = runOptional(List.of("defaults", "read", domain, "persistent-apps"), Map.of());
+        String uri = app.toUri().toASCIIString();
+        if (current != null && current.contains(uri)) {
+          progress.accept(new InstallManager.StepResult(State.SKIPPED, "HiCT is already in the Dock."));
+        } else if (runOptional(List.of("defaults", "write", domain, "persistent-apps", "-array-add",
+          "<dict><key>tile-data</key><dict><key>file-data</key><dict><key>_CFURLString</key><string>"
+            + uri.replace("&", "&amp;") + "</string><key>_CFURLStringType</key><integer>15</integer>"
+            + "</dict></dict></dict>"), Map.of()) != null) {
+          recorded.add("dock:" + uri);
+          restartDock();
+          progress.accept(new InstallManager.StepResult(State.OK, "HiCT was added to the Dock."));
+        } else {
+          progress.accept(new InstallManager.StepResult(State.SKIPPED, "Dock shortcut could not be added."));
+        }
+      }
+    }
+  }
+
+  private void windows(Path root, Path versionDir, String version, Path data, InstallManager.Options options,
+                       Consumer<InstallManager.StepResult> progress, List<String> recorded) {
+    Path launcher = root.resolve("HiCT.exe");
+    attempt("Windows starter", recorded, progress, () -> {
+      Path source = versionDir.resolve("bin/HiCT-starter.exe");
+      if (!Files.isRegularFile(source) || Files.isSymbolicLink(launcher)) return null;
+      if (!Files.exists(launcher)) Files.copy(source, launcher);
+      return launcher;
+    });
+    if (Files.isRegularFile(launcher)) {
+      if (options.menu()) createWindowsLink("Start menu shortcut", "Programs", paths.menu(), launcher, data, recorded, progress);
+      if (options.desktop()) createWindowsLink("Desktop shortcut", "DesktopDirectory", paths.desktop(), launcher, data, recorded, progress);
+      Path marker = root.resolve(".windows-uninstall");
+      attempt("Windows Apps entry", recorded, progress, () -> {
+        String key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiCT";
+        for (var item : Map.of("DisplayName", "HiCT", "DisplayVersion", version, "Publisher", "HiCT developers",
+          "InstallLocation", root.toString(), "UninstallString", "\"" + launcher + "\" --uninstall").entrySet()) {
+          if (runOptional(List.of("reg", "add", key, "/v", item.getKey(), "/t", "REG_SZ", "/d", item.getValue(), "/f"),
+            Map.of()) == null) return null;
+        }
+        long sizeKiB = Math.min((InstallManager.packageSize(versionDir) + 1023) / 1024, 0xffffffffL);
+        for (var item : Map.of("NoModify", "1", "NoRepair", "1", "EstimatedSize", Long.toString(sizeKiB)).entrySet()) {
+          if (runOptional(List.of("reg", "add", key, "/v", item.getKey(), "/t", "REG_DWORD", "/d", item.getValue(), "/f"),
+            Map.of()) == null) return null;
+        }
+        Files.writeString(marker, root + "\n");
+        return marker;
+      });
+    }
+  }
+
+  private void createWindowsLink(String label, String folder, Path fallback, Path launcher, Path data, List<String> recorded,
+                                 Consumer<InstallManager.StepResult> progress) {
+    attempt(label, recorded, progress, () -> {
+      String result = runOptional(List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+        "$ErrorActionPreference='Stop'; $dir=[Environment]::GetFolderPath($env:HICT_SHORTCUT_FOLDER);"
+          + "if (!$dir) { $dir=$env:HICT_SHORTCUT_FALLBACK };"
+          + "if (!(Test-Path -LiteralPath $dir -PathType Container)) { exit 3 };"
+          + "if ([IO.Path]::GetFullPath($dir).StartsWith($env:HICT_SHORTCUT_DATA+[IO.Path]::DirectorySeparatorChar,"
+          + "[StringComparison]::OrdinalIgnoreCase) -or $dir -eq $env:HICT_SHORTCUT_DATA) { exit 3 };"
+          + "$file=Join-Path $dir 'HiCT.lnk';"
+          + "$shell=New-Object -ComObject WScript.Shell;"
+          + "$link=$shell.CreateShortcut($file); $link.TargetPath=$env:HICT_SHORTCUT_TARGET;"
+          + "$link.WorkingDirectory=(Split-Path $env:HICT_SHORTCUT_TARGET); $link.Save(); $file"),
+        Map.of("HICT_SHORTCUT_FOLDER", folder, "HICT_SHORTCUT_TARGET", launcher.toString(),
+          "HICT_SHORTCUT_FALLBACK", fallback.toString(), "HICT_SHORTCUT_DATA", data.toString()));
+      if (result == null || result.isBlank()) return null;
+      return Path.of(result.strip());
+    });
+  }
+
+  static JsonArray mergeRecords(JsonObject first, JsonObject second) {
+    var records = new LinkedHashSet<>();
+    first.getJsonArray("shortcuts", new JsonArray()).forEach(records::add);
+    second.getJsonArray("shortcuts", new JsonArray()).forEach(records::add);
+    return new JsonArray(new ArrayList<>(records));
+  }
+
+  void remove(Path root, JsonObject registry, boolean deferred, Consumer<InstallManager.StepResult> progress) {
+    var records = new LinkedHashSet<String>();
+    var dataDirectories = new LinkedHashSet<Path>();
+    for (String version : registry.fieldNames()) {
+      var entry = registry.getJsonObject(version);
+      if (entry == null) continue;
+      String data = entry.getString("dataDir");
+      if (data != null) dataDirectories.add(Path.of(data));
+      for (Object path : entry.getJsonArray("shortcuts", new JsonArray())) {
+        if (path instanceof String text) records.add(text);
+      }
+    }
+    for (String record : records.stream().sorted(java.util.Comparator.reverseOrder()).toList()) {
+      try {
+        if (record.startsWith("dock:")) {
+          removeDock(record.substring(5));
+          continue;
+        }
+        Path target = Path.of(record).toAbsolutePath().normalize();
+        if (deferred && target.equals(root.resolve("HiCT.exe"))) continue;
+        Path resolved = InstallManager.absoluteThroughExistingParents(target);
+        if (dataDirectories.stream().anyMatch(data -> resolved.startsWith(data) || data.startsWith(resolved))) continue;
+        if (!isOwnedShortcut(root, target)) continue;
+        if (target.equals(root.resolve(".windows-uninstall"))) {
+          removeWindowsRegistration(root);
+          Files.deleteIfExists(target);
+        } else if (target.equals(paths.applications() == null ? null : paths.applications().resolve("HiCT.app"))) {
+          InstallManager.removeTree(target);
+          Files.deleteIfExists(root.resolve(".mac-app-installed"));
+        } else {
+          Files.deleteIfExists(target);
+        }
+      } catch (IOException | RuntimeException failure) {
+        progress.accept(new InstallManager.StepResult(State.FAILED, "Could not remove a HiCT shortcut: " + failure.getMessage()));
+      }
+    }
+  }
+
+  private static boolean intersectsData(Path path, Path data) throws IOException {
+    Path resolved = InstallManager.absoluteThroughExistingParents(path);
+    return resolved.startsWith(data) || data.startsWith(resolved);
+  }
+
+  private boolean isOwnedShortcut(Path root, Path file) throws IOException {
+    if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return false;
+    if (file.equals(root.resolve("hict")) || file.equals(root.resolve("HiCT.exe"))
+      || file.equals(root.resolve(".windows-uninstall"))) return true;
+    String name = file.getFileName().toString();
+    if (paths.platform() == InstallPaths.Platform.LINUX) {
+      if (Files.isSymbolicLink(file) && file.equals(paths.bin().resolve("hict"))) {
+        return Files.readSymbolicLink(file).equals(root.resolve("hict"));
+      }
+      if (file.startsWith(paths.icons()) && (name.equals("hict.png") || name.equals("hict.svg"))) return true;
+      return (file.equals(paths.menu().resolve("hict.desktop")) || file.equals(linuxDesktop().resolve("HiCT.desktop")))
+        && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) < 8192
+        && Files.readString(file).contains("Exec=" + desktopQuote(root.resolve("hict")));
+    }
+    if (paths.platform() == InstallPaths.Platform.MAC) {
+      Path app = paths.applications().resolve("HiCT.app");
+      if (Files.isSymbolicLink(file) && file.equals(paths.desktop().resolve("HiCT"))) {
+        return Files.readSymbolicLink(file).equals(app);
+      }
+      Path owner = root.resolve(".mac-app-installed");
+      return file.equals(app) && Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(owner)
+        && Files.size(owner) < 4096 && Files.readString(owner).strip().equals(app.toString());
+    }
+    if (name.equals("HiCT.lnk") && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+      String resolved = runOptional(List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+        "(New-Object -ComObject WScript.Shell).CreateShortcut($env:HICT_SHORTCUT).TargetPath"),
+        Map.of("HICT_SHORTCUT", file.toString()));
+      return resolved != null && Path.of(resolved.strip()).equals(root.resolve("HiCT.exe"));
+    }
+    return false;
+  }
+
+  private void removeDock(String uri) {
+    if (paths.platform() != InstallPaths.Platform.MAC || !uri.equals(paths.applications().resolve("HiCT.app").toUri().toASCIIString())) return;
+    String script = "ObjC.import('Foundation'); const env=$.NSProcessInfo.processInfo.environment;"
+      + "const path=$.NSUserDefaults.alloc.initWithSuiteName(env.objectForKey('HICT_DOCK_DOMAIN'));"
+      + "const old=path.objectForKey('persistent-apps'); if(old.isNil()) { 0 } else {"
+      + "const uri=env.objectForKey('HICT_DOCK_URI').js;"
+      + "const revised=$.NSMutableArray.alloc.init; for(let i=0;i<old.count;i++){"
+      + "const item=old.objectAtIndex(i); const tile=item.objectForKey('tile-data');"
+      + "const file=tile.isNil() ? tile : tile.objectForKey('file-data');"
+      + "if(file.isNil() || ObjC.unwrap(file.objectForKey('_CFURLString'))!==uri) revised.addObject(item); }"
+      + "if(revised.count!==old.count){path.setObjectForKey(revised,'persistent-apps');path.synchronize;} }";
+    if (runOptional(List.of("osascript", "-l", "JavaScript", "-e", script),
+      Map.of("HICT_DOCK_URI", uri, "HICT_DOCK_DOMAIN", dockDomain())) != null) {
+      restartDock();
+    }
+  }
+
+  private static String dockDomain() {
+    return System.getProperty("hict.install.dockDomain", "com.apple.dock");
+  }
+
+  private static void restartDock() {
+    if (dockDomain().equals("com.apple.dock")) runOptional(List.of("killall", "Dock"), Map.of());
+  }
+
+  private static void removeWindowsRegistration(Path root) {
+    String key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiCT";
+    String registered = runOptional(List.of("reg", "query", key, "/v", "InstallLocation"), Map.of());
+    if (registered != null && registered.lines().map(line -> line.strip().split("\\s+", 3))
+      .anyMatch(parts -> parts.length == 3 && parts[0].equals("InstallLocation") && parts[1].equals("REG_SZ")
+        && Path.of(parts[2]).equals(root))) {
+      runOptional(List.of("reg", "delete", key, "/f"), Map.of());
+    }
+  }
+
+  private static void attempt(String name, List<String> recorded, Consumer<InstallManager.StepResult> progress, Action action) {
+    try {
+      Path path = action.run();
+      if (path != null) recorded.add(path.toString());
+      progress.accept(new InstallManager.StepResult(path == null ? State.SKIPPED : State.OK,
+        path == null ? name + " unavailable." : name + " created."));
+    } catch (IOException | RuntimeException failure) {
+      progress.accept(new InstallManager.StepResult(State.SKIPPED, name + ": " + failure.getMessage()));
+    }
+  }
+
+  private static Path link(Path file, Path target) throws IOException {
+    if (Files.isSymbolicLink(file) && Files.readSymbolicLink(file).equals(target)) return file;
+    if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return null;
+    return Files.createSymbolicLink(file, target);
+  }
+
+  private static void makeExecutable(Path file) throws IOException {
+    Files.setPosixFilePermissions(file, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
+      PosixFilePermission.OWNER_EXECUTE, PosixFilePermission.GROUP_READ, PosixFilePermission.GROUP_EXECUTE,
+      PosixFilePermission.OTHERS_READ, PosixFilePermission.OTHERS_EXECUTE));
+  }
+
+  private static void writeDesktop(Path entry, String contents) throws IOException {
+    if (Files.exists(entry, LinkOption.NOFOLLOW_LINKS)
+      && (!Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS) || Files.size(entry) > 8192
+      || !Files.readString(entry).equals(contents))) throw new IOException("An existing shortcut was kept");
+    InstallManager.writeAtomic(entry, contents);
+  }
+
+  private static boolean isWritableDirectory(Path directory) {
+    return Files.isDirectory(directory) && Files.isWritable(directory);
+  }
+
+  private static String desktopQuote(Path path) {
+    return "\"" + path.toString().replace("\\", "\\\\").replace("\"", "\\\"")
+      .replace("$", "\\$").replace("`", "\\`").replace("%", "%%") + "\"";
+  }
+
+  private static String runOptional(List<String> command, Map<String, String> environment) {
+    Process process = null;
+    try {
+      var builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
+      builder.environment().putAll(environment);
+      process = builder.start();
+      if (!process.waitFor(4, TimeUnit.SECONDS) || process.exitValue() != 0) return null;
+      return new String(process.getInputStream().readNBytes(8192), StandardCharsets.UTF_8);
+    } catch (IOException ignored) {
+      return null;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return null;
+    } finally {
+      if (process != null && process.isAlive()) process.destroyForcibly();
+    }
+  }
+
+  private static String linuxStarter() {
+    return """
+      #!/bin/sh
+      set -eu
+      root=${XDG_DATA_HOME:-"$HOME/.local/share"}/hict
+      if ! IFS= read -r version < "$root/current"; then
+          printf '%s\\n' 'HiCT is not installed. Run the downloaded file again.' >&2
+          exit 8
+      fi
+      case $version in
+          ''|.*|*[!A-Za-z0-9._+-]*) exit 8 ;;
+      esac
+      launcher="$root/versions/$version/bin/hict"
+      if [ "${1:-}" = '--dry-run' ]; then
+          printf '%s\\n' "$launcher"
+          exit 0
+      fi
+      if [ -z "${DATA_DIR:-}" ] && [ -f "$root/data/$version" ]; then
+          IFS= read -r DATA_DIR < "$root/data/$version"
+          export DATA_DIR
+      fi
+      HICT_LAUNCHER_CONFIG=${HICT_LAUNCHER_CONFIG:-"${XDG_CONFIG_HOME:-"$HOME/.config"}/HiCT/launcher.properties"}
+      export HICT_LAUNCHER_CONFIG
+      exec "$launcher" "$@"
+      """;
+  }
+}

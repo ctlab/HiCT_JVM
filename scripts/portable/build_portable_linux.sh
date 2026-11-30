@@ -353,6 +353,12 @@ if [[ "$#" -eq 0 ]]; then
   export HICT_LAUNCHER_MODE="${HICT_LAUNCHER_MODE:-gui}"
 fi
 
+case "${1:-}" in
+  install|--install|uninstall|--uninstall|use-version|list-versions|install-status)
+    exec "${APP_HOME}/runtime/bin/java" -jar "${APP_HOME}/lib/hict.jar" "$@"
+    ;;
+esac
+
 mkdir -p "${DATA_DIR}"
 cd "${DATA_DIR}"
 export DATA_DIR="$(pwd -P)"
@@ -385,6 +391,13 @@ Run:
   ./bin/hict --help
   ./bin/hict start-server
   ./bin/hict convert --help
+  ./bin/hict install --data /path/to/maps
+  ./bin/hict install-status --json
+  ./bin/hict uninstall --yes
+
+The .run file also accepts --install, --portable, and --uninstall.
+Installation keeps your maps and processed data separate from the application.
+Uninstall keeps your data folder.
 
 The package includes:
   - HiCT_JVM fat JAR, including the built HiCT_WebUI resources
@@ -425,6 +438,7 @@ RUN_PATH="${ARTIFACT_DIR}/${APP_NAME}-${VERSION}${ABI_SUFFIX}-${PLATFORM}.run"
 SHA_PATH="${ARTIFACT_DIR}/${APP_NAME}-${VERSION}${ABI_SUFFIX}-${PLATFORM}.sha256"
 PAYLOAD_PATH="${DIST_ROOT}/${APP_NAME}-${VERSION}${ABI_SUFFIX}-${PLATFORM}.payload.tar.xz"
 
+python3 "${SCRIPT_DIR}/write_install_inventory.py" --root "${APP_DIR}" --version "${VERSION}"
 tar -C "${DIST_ROOT}" -cf - "${PACKAGE_NAME}" | gzip -9 > "${TAR_PATH}"
 echo "Compressing .run payload with ${RUN_PAYLOAD_XZ_THREADS} xz threads"
 tar -C "${DIST_ROOT}" -cf - "${PACKAGE_NAME}" | xz -9e --check=crc64 -T"${RUN_PAYLOAD_XZ_THREADS}" > "${PAYLOAD_PATH}"

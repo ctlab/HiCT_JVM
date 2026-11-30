@@ -88,6 +88,47 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $reopened)) { throw "Cannot reopen the converted matrix." }
     if ((Get-FileHash -LiteralPath $inputMap -Algorithm SHA256).Hash -ne $startHash) { throw "Input matrix changed." }
   }
+
+  $env:LOCALAPPDATA = Join-Path $config.Work "installed local app data"
+  $env:APPDATA = Join-Path $config.Work "installed roaming app data"
+  $env:TEMP = $env:TMP = Join-Path $config.Work "installed temp"
+  New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+  Remove-Item Env:HICT_TEMP_DIR -ErrorAction SilentlyContinue
+  $desktop = Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "HiCT.lnk"
+  $startMenu = Join-Path ([Environment]::GetFolderPath("Programs")) "HiCT.lnk"
+  New-Item -ItemType Directory -Force -Path (Split-Path $desktop), (Split-Path $startMenu) | Out-Null
+  $dataFilesBefore = @(Get-ChildItem -LiteralPath $config.Data -Recurse -Force | Select-Object -ExpandProperty FullName)
+  & $config.Exe --install --data $config.Data
+  if ($LASTEXITCODE -ne 0) { throw "Standard-user installation failed." }
+  $root = Join-Path $env:LOCALAPPDATA "Programs\HiCT"
+  $starter = Join-Path $root "HiCT.exe"
+  $registry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HiCT"
+  $entry = Get-ItemProperty -LiteralPath $registry
+  if ($entry.InstallLocation -ne $root -or $entry.DisplayVersion -ne $config.Version -or $entry.EstimatedSize -le 0) {
+    throw "The Windows Apps entry does not identify the installed package."
+  }
+  $shell = New-Object -ComObject WScript.Shell
+  foreach ($shortcut in @($desktop, $startMenu)) {
+    if (!(Test-Path -LiteralPath $shortcut -PathType Leaf) -or $shell.CreateShortcut($shortcut).TargetPath -ne $starter) {
+      throw "The expected shortcut does not resolve to the installed starter at $shortcut."
+    }
+  }
+  $resolved = & $starter --dry-run
+  if ($LASTEXITCODE -ne 0 -or $resolved -ne (Join-Path $root "versions\$($config.Version)\bin\hict-cli.exe")) {
+    throw "The installed starter did not resolve the current version."
+  }
+  & $starter uninstall --yes
+  if ($LASTEXITCODE -ne 0) { throw "Standard-user uninstall failed." }
+  $deadline = [DateTime]::UtcNow.AddSeconds(20)
+  while ((Test-Path -LiteralPath $root) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
+  foreach ($item in @($root, $registry, $desktop, $startMenu)) {
+    if (Test-Path -LiteralPath $item) { throw "Uninstall left $item behind." }
+  }
+  if ((Get-FileHash -LiteralPath $inputMap -Algorithm SHA256).Hash -ne $startHash -or
+      (Compare-Object $dataFilesBefore @(Get-ChildItem -LiteralPath $config.Data -Recurse -Force | Select-Object -ExpandProperty FullName))) {
+    throw "Installation or uninstall changed the data directory."
+  }
+  Write-Host "Standard-user installation, starter, shortcuts, HKCU and data preservation passed."
 }
 finally {
   Stop-Transcript

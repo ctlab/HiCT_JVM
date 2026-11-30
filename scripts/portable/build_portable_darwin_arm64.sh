@@ -362,8 +362,12 @@ int main(int argc, char* argv[]) {
 
   const std::string bin_dir = parent_dir(exe_path);
   const std::string app_home = parent_dir(bin_dir);
+  const std::string command = argc > 1 ? argv[1] : "";
+  const bool managing = command == "install" || command == "--install" || command == "uninstall"
+    || command == "--uninstall" || command == "use-version"
+    || command == "list-versions" || command == "install-status";
   const std::string data_dir = selected_data_dir(app_home);
-  const std::string temp_dir = selected_temp_dir(data_dir);
+  const std::string temp_dir = managing ? "" : selected_temp_dir(data_dir);
 
   if (const char* configured = std::getenv("DATA_DIR"); configured == nullptr || *configured == '\0') {
     setenv("HICT_LAUNCHER_DEFAULT_DATA_DIR", "1", 1);
@@ -392,10 +396,12 @@ int main(int argc, char* argv[]) {
     app_home + "/browsers/darwin_arm64",
     app_home + "/browsers/darwin_x86_64"
   });
-  set_env_if_unset("HICT_TEMP_DIR", temp_dir);
-  set_env_if_unset("TMPDIR", temp_dir);
-  set_env_if_unset("TMP", temp_dir);
-  set_env_if_unset("TEMP", temp_dir);
+  if (!managing) {
+    set_env_if_unset("HICT_TEMP_DIR", temp_dir);
+    set_env_if_unset("TMPDIR", temp_dir);
+    set_env_if_unset("TMP", temp_dir);
+    set_env_if_unset("TEMP", temp_dir);
+  }
   set_env_if_unset("HICT_BIND_HOST", "127.0.0.1");
   if (argc == 1) {
     set_env_if_unset("HICT_LAUNCHER_MODE", "gui");
@@ -407,12 +413,10 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  std::vector<std::string> args = {
-    "-XX:MaxRAMPercentage=50.0",
-    "-Djava.io.tmpdir=" + temp_dir,
-    "-jar",
-    app_home + "/lib/hict.jar",
-  };
+  std::vector<std::string> args = {"-XX:MaxRAMPercentage=50.0"};
+  if (!managing) args.push_back("-Djava.io.tmpdir=" + temp_dir);
+  args.push_back("-jar");
+  args.push_back(app_home + "/lib/hict.jar");
   for (int i = 1; i < argc; ++i) {
     args.emplace_back(argv[i]);
   }
@@ -479,6 +483,12 @@ Run:
   ./bin/hict --help
   ./bin/hict start-server
   ./bin/hict convert --help
+  ./bin/hict install --data /path/to/maps
+  ./bin/hict install-status --json
+  ./bin/hict uninstall --yes
+
+Open HiCT.app from the separate app ZIP, or use the .run file with
+--install, --portable, or --uninstall. Uninstall keeps your data folder.
 
 The package includes:
   - HiCT_JVM fat JAR, including the built HiCT_WebUI resources
@@ -514,18 +524,13 @@ RUN_PATH="${ARTIFACT_DIR}/${APP_NAME}-${VERSION}-${PLATFORM}.run"
 SHA_PATH="${ARTIFACT_DIR}/${APP_NAME}-${VERSION}-${PLATFORM}.sha256"
 PAYLOAD_PATH="${DIST_ROOT}/${APP_NAME}-${VERSION}-${PLATFORM}.payload.tar.xz"
 
+bash "${SCRIPT_DIR}/build_macos_app.sh" "${APP_DIR}/HiCT.app" "${DARWIN_ARCH}" "${VERSION}" \
+  "${APP_DIR}/webui/hict-logo-512.png"
+
 # Audit the staged runtime, Tauri, tools, and JNI/HDF5 inside JARs/sidecars.
 # Never advertise an older OS by just rewriting a binary's deployment header.
 bash "${SCRIPT_DIR}/verify_macos_portable.sh" "${APP_DIR}" "${DARWIN_ARCH}" \
   "${APP_DIR}/share/doc/macos-compatibility.json" "${MACOS_DEPLOYMENT_TARGET}"
-
-tar -C "${DIST_ROOT}" -cf - "${APP_NAME}-${VERSION}-${PLATFORM}" | gzip -9 > "${TAR_PATH}"
-echo "Compressing .run payload with ${RUN_PAYLOAD_XZ_THREADS} xz threads"
-tar -C "${DIST_ROOT}" -cf - "${APP_NAME}-${VERSION}-${PLATFORM}" | xz -9e --check=crc64 -T"${RUN_PAYLOAD_XZ_THREADS}" > "${PAYLOAD_PATH}"
-PAYLOAD_EXPANDED="$(xz --robot --list "${PAYLOAD_PATH}" | awk '$1 == "totals" {print $5}')"
-python3 "${SCRIPT_DIR}/build_runfile.py" --platform "${PLATFORM}" --version "${VERSION}" \
-  --package-name "${APP_NAME}-${VERSION}-${PLATFORM}" --payload "${PAYLOAD_PATH}" \
-  --expanded-bytes "${PAYLOAD_EXPANDED}" --output "${RUN_PATH}"
 
 {
   echo "project=HiCT"
@@ -539,6 +544,30 @@ python3 "${SCRIPT_DIR}/build_runfile.py" --platform "${PLATFORM}" --version "${V
   echo "[codesign]"
   codesign -dv --verbose=2 "${LAUNCHER_BINARY}" 2>&1 || true
 } > "${APP_DIR}/share/doc/macos-build-info.txt"
+
+python3 "${SCRIPT_DIR}/write_install_inventory.py" --root "${APP_DIR}" --version "${VERSION}"
+tar -C "${DIST_ROOT}" -cf - "${APP_NAME}-${VERSION}-${PLATFORM}" | gzip -9 > "${TAR_PATH}"
+
+APP_ZIP_PATH="${ARTIFACT_DIR}/${APP_NAME}-${VERSION}-${PLATFORM}-app.zip"
+APP_ZIP_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/hict-app-zip.XXXXXX")"
+trap 'rm -rf "${APP_ZIP_STAGE}"' EXIT
+ditto "${APP_DIR}/HiCT.app" "${APP_ZIP_STAGE}/HiCT.app"
+APP_ZIP_RESOURCES="${APP_ZIP_STAGE}/HiCT.app/Contents/Resources"
+cp "${TAR_PATH}" "${APP_ZIP_RESOURCES}/portable-payload.tar.gz"
+printf '%s\n' "${VERSION}" > "${APP_ZIP_RESOURCES}/portable-version"
+printf '%s\n' "${APP_NAME}-${VERSION}-${PLATFORM}" > "${APP_ZIP_RESOURCES}/portable-package"
+codesign --force -s - "${APP_ZIP_STAGE}/HiCT.app"
+codesign -v "${APP_ZIP_STAGE}/HiCT.app"
+ditto -c -k --sequesterRsrc --keepParent "${APP_ZIP_STAGE}/HiCT.app" "${APP_ZIP_PATH}"
+rm -rf "${APP_ZIP_STAGE}"
+trap - EXIT
+echo "Compressing .run payload with ${RUN_PAYLOAD_XZ_THREADS} xz threads"
+tar -C "${DIST_ROOT}" -cf - "${APP_NAME}-${VERSION}-${PLATFORM}" | xz -9e --check=crc64 -T"${RUN_PAYLOAD_XZ_THREADS}" > "${PAYLOAD_PATH}"
+PAYLOAD_EXPANDED="$(xz --robot --list "${PAYLOAD_PATH}" | awk '$1 == "totals" {print $5}')"
+python3 "${SCRIPT_DIR}/build_runfile.py" --platform "${PLATFORM}" --version "${VERSION}" \
+  --package-name "${APP_NAME}-${VERSION}-${PLATFORM}" --payload "${PAYLOAD_PATH}" \
+  --expanded-bytes "${PAYLOAD_EXPANDED}" --output "${RUN_PATH}"
+
 
 if [[ -x "${LAUNCHER_BINARY}" ]]; then
   "${LAUNCHER_BINARY}" --help >/dev/null
@@ -574,6 +603,7 @@ trap - EXIT
 {
   echo "$(shasum -a 256 "${TAR_PATH}" | awk '{print $1}')  $(basename "${TAR_PATH}")"
   echo "$(shasum -a 256 "${RUN_PATH}" | awk '{print $1}')  $(basename "${RUN_PATH}")"
+  echo "$(shasum -a 256 "${APP_ZIP_PATH}" | awk '{print $1}')  $(basename "${APP_ZIP_PATH}")"
 } > "${SHA_PATH}"
 
 echo "Built ${TAR_PATH}"

@@ -295,6 +295,22 @@ one, respond to the unsaved-edits dialog. Keep a copy of your source data.
 
 ## Installation and security
 
+Install HiCT for this user to add a system shortcut and browse installed
+versions. The application is installed separately from the folder you choose
+for maps, sessions and processed data. Uninstall keeps that data folder.
+
+On macOS, open `HiCT.app` from the ZIP for your processor. On Linux, run the
+downloaded `.run`, and on Windows, open the portable `.exe`. For a terminal
+installation, pass `--install --data <folder>` to the `.run` or `.exe`, or run
+`hict install --from <extracted-folder> --data <folder>` from an existing
+package. When installing a release file with `hict install --from`, place its
+detached `.sig` alongside it. If the signature is missing, pass
+`--download-signature <release-tag>` to fetch it from GitHub.
+
+Use `hict install-status --json` to view the current version and data folder.
+Use `hict list-versions`, `hict use-version <version>`, and
+`hict uninstall --keep-portable <new-folder> --yes` to manage the installation.
+
 The portable Launcher uses loopback by default. If you run `start-server`
 directly, it binds to `0.0.0.0`. Set `HICT_BIND_HOST=127.0.0.1` to accept
 connections from this computer only.

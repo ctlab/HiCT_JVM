@@ -846,12 +846,25 @@ int extractPayload(const std::wstring &selfPath,
   return 0;
 }
 
+bool managesInstallation(const std::vector<std::wstring> &args) {
+  if (args.empty()) return false;
+  const auto &command = args.front();
+  return command == L"install" || command == L"--install" || command == L"uninstall" || command == L"--uninstall"
+      || command == L"use-version"
+      || command == L"list-versions" || command == L"install-status";
+}
+
 int startJava(const std::wstring &appHome, const std::wstring &dataDir,
               const std::vector<std::wstring> &args, bool chooseFallback) {
   const auto java = joinPath(appHome, L"runtime\\bin\\java.exe");
   const auto jar = joinPath(appHome, L"lib\\hict.jar");
   const auto configuredOptions = getEnvironmentVariableValue(L"HICT_JAVA_OPTS");
   const auto command = quoteArg(java) + L" -XX:MaxRAMPercentage=50.0";
+  SetEnvironmentVariableW(L"HICT_APP_HOME", appHome.c_str());
+  SetEnvironmentVariableW(L"HICT_JAR_PATH", jar.c_str());
+  if (managesInstallation(args)) {
+    return runProcess(command + L" " + configuredOptions + javaJarWithArguments(jar, args), L"");
+  }
   if (args.size() == 1 && args.front() == L"--version") {
     return runProcess(command + L" " + configuredOptions + javaJarWithArguments(jar, args), appHome);
   }
@@ -888,6 +901,8 @@ int run() {
 #ifdef HICT_EXTRACTED_LAUNCHER
   const auto appHome = dirnameOf(dirnameOf(selfPath));
   const auto configuredData = getEnvironmentVariableValue(L"DATA_DIR");
+  if (configuredData.empty()) SetEnvironmentVariableW(L"HICT_LAUNCHER_DEFAULT_DATA_DIR", L"1");
+  if (args.empty()) defaultEnvironment(L"HICT_LAUNCHER_MODE", L"gui");
   return startJava(appHome, configuredData.empty() ? appHome : configuredData, args, false);
 #else
   const auto manifest = readManifest(selfPath);
@@ -928,7 +943,7 @@ int run() {
   }
 
   const auto appHome = joinPath(cacheRoot, utf8ToWide(manifest.appDirName));
-  if (versionOnly) return startJava(appHome, appHome, args, false);
+  if (versionOnly || managesInstallation(args)) return startJava(appHome, appHome, args, false);
   const auto jar = joinPath(appHome, L"lib\\hict.jar");
 
   const auto dataDir = getDataDirectory(selfPath);

@@ -32,6 +32,9 @@ usage() {
     "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run toolbox minimap2 <minimap2 arguments...>" \
     "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run toolbox mm2-plus <mm2-plus arguments...>" \
     "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run --help" \
+    "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run --install [options...]" \
+    "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run --portable [HiCT CLI args...]" \
+    "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run --uninstall [options...]" \
     "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run --hict-extract-only <directory>" \
     '' \
     'DATA_DIR defaults to the directory containing this .run file. Set DATA_DIR' \
@@ -40,8 +43,31 @@ usage() {
 }
 
 extract_only=0
+install_mode=0
 case ${1:-} in
   --help|--hict-run-help) usage; exit 0 ;;
+  --install) install_mode=1; shift ;;
+  --portable) HICT_EXPLICIT_PORTABLE=1; export HICT_EXPLICIT_PORTABLE; shift ;;
+  --uninstall)
+    shift
+    case $RUN_PLATFORM in
+      darwin-*)
+        root="$HOME/Library/Application Support/HiCT"
+        if ! IFS= read -r version < "$root/current"; then
+          printf '%s\n' 'HiCT is not installed for this user.' >&2; exit 8
+        fi
+        case $version in ''|.*|*[!A-Za-z0-9._+-]*) exit 8 ;; esac
+        exec "$root/versions/$version/bin/hict" uninstall "$@"
+        ;;
+      *)
+        launcher="${XDG_DATA_HOME:-$HOME/.local/share}/hict/hict"
+        if [ ! -x "$launcher" ]; then
+          printf '%s\n' 'HiCT is not installed for this user.' >&2; exit 8
+        fi
+        exec "$launcher" uninstall "$@"
+        ;;
+    esac
+    ;;
   --hict-extract-only)
     if [ "$#" != 2 ] || [ -z "$2" ]; then
       printf '%s\n' '--hict-extract-only requires a target directory.' >&2
@@ -173,6 +199,14 @@ if [ "$extract_only" = 1 ]; then
   extract_payload "$extract_to"
   printf 'Extracted HiCT to %s/%s\n' "$extract_to" "$APP_PACKAGE_NAME"
   exit 0
+fi
+
+if [ "$install_mode" = 1 ]; then
+  extract_to="$bootstrap_dir/install"
+  printf '%s\n' 'Extracting HiCT for installation. Please wait...' >&2
+  extract_payload "$extract_to"
+  "$extract_to/$APP_PACKAGE_NAME/bin/hict" install --from "$extract_to/$APP_PACKAGE_NAME" --yes "$@"
+  exit $?
 fi
 
 case $RUN_PLATFORM in

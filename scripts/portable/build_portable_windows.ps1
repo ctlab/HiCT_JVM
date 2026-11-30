@@ -190,13 +190,16 @@ function Get-LittleEndianUInt64Bytes {
 function Build-WindowsLauncher {
   param(
     [Parameter(Mandatory = $true)][string]$Output,
-    [switch]$Extracted
+    [switch]$Extracted,
+    [switch]$InstalledStarter
   )
   $clExe = Get-Command "cl.exe" -ErrorAction SilentlyContinue
   if (-not $clExe) {
     throw "cl.exe is required for Windows portable packaging. Run from a Visual Studio Developer shell or configure MSVC in CI."
   }
-  $launcherSource = Join-Path $PSScriptRoot "windows_launcher\HiCTPortableLauncher.cpp"
+  $launcherSource = Join-Path $PSScriptRoot $(if ($InstalledStarter) {
+    "windows_launcher\HiCTInstalledStarter.cpp"
+  } else { "windows_launcher\HiCTPortableLauncher.cpp" })
   $defines = @("/DUNICODE", "/D_UNICODE", "/D_WIN32_WINNT=0x0601")
   if ($Extracted) {
     $defines += "/DHICT_EXTRACTED_LAUNCHER"
@@ -234,6 +237,9 @@ function Build-CustomPortableExe {
   }
   $extractorPath = $extractorCandidates[0]
 
+  Invoke-Native -FilePath "python" -Arguments @(
+    (Join-Path $PSScriptRoot "write_install_inventory.py"), "--root", $AppDirectory, "--version", $version
+  )
   Push-Location $DistDirectory
   try {
     Invoke-Native -FilePath $SevenZipExe -Arguments @("a", "-t7z", "-mx=9", "-mmt=on", "-ms=off", $archivePath, ".\$AppDirectoryName")
@@ -533,6 +539,7 @@ if (-not (Test-Path -LiteralPath $crt)) {
 }
 
 Build-WindowsLauncher -Output (Join-Path $appDir "bin\hict-cli.exe") -Extracted
+Build-WindowsLauncher -Output (Join-Path $appDir "bin\HiCT-starter.exe") -InstalledStarter
 
 @'
 @echo off
@@ -542,6 +549,7 @@ for %%I in ("%SCRIPT_DIR%..") do set "APP_HOME=%%~fI"
 
 if not defined DATA_DIR (
   set "DATA_DIR=%APP_HOME%"
+  set "HICT_LAUNCHER_DEFAULT_DATA_DIR=1"
 )
 set "HICT_APP_HOME=%APP_HOME%"
 set "HICT_JAR_PATH=%APP_HOME%\lib\hict.jar"
@@ -562,6 +570,7 @@ if not defined HICT_BIND_HOST (
 )
 
 if "%~1"=="--version" goto :Version
+for %%G in (install --install uninstall --uninstall use-version list-versions install-status) do if "%~1"=="%%G" goto :Version
 call :WarnWebView2IfNeeded
 
 if not exist "%DATA_DIR%" mkdir "%DATA_DIR%" >nul 2>nul
@@ -636,7 +645,9 @@ exit /b %HICT_EXIT_CODE%
 setlocal
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%.") do set "APP_HOME=%%~fI"
+for %%G in (install --install uninstall --uninstall use-version list-versions install-status) do if "%~1"=="%%G" goto :Launch
 if not defined DATA_DIR (
+  set "HICT_LAUNCHER_DEFAULT_DATA_DIR=1"
   for /f "usebackq delims=" %%I in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$skip = @('cmd.exe','powershell.exe','pwsh.exe','conhost.exe'); $current = $PID; for ($i = 0; $i -lt 10; $i++) { $self = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $current); if (-not $self -or -not $self.ParentProcessId) { break }; $parent = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $self.ParentProcessId); if (-not $parent) { break }; $path = $parent.ExecutablePath; if ($path) { $name = [IO.Path]::GetFileName($path).ToLowerInvariant(); if (($skip -notcontains $name) -and $name.StartsWith('hict') -and $name.EndsWith('.exe')) { Split-Path -Parent $path; break } }; $current = $parent.ProcessId }" 2^>nul`) do set "DATA_DIR=%%I"
 )
 if defined DATA_DIR (
@@ -645,6 +656,7 @@ if defined DATA_DIR (
 if not defined DATA_DIR (
   set "DATA_DIR=%APP_HOME%"
 )
+:Launch
 if not exist "%APP_HOME%\HiCT.cmd" (
   echo HiCT portable payload is incomplete: "%APP_HOME%\HiCT.cmd" was not found.
   exit /b 1
@@ -662,6 +674,12 @@ Run:
   HiCT.cmd --help
   HiCT.cmd start-server
   HiCT.cmd convert --help
+  HiCT.cmd install --data "C:\path\to\maps"
+  HiCT.cmd install-status --json
+  HiCT.cmd uninstall --yes
+
+The portable EXE also accepts --install. A per-user install can add Start
+menu and Desktop shortcuts. Uninstall keeps your data folder.
 
 The package includes:
   - HiCT_JVM fat JAR, including the built HiCT_WebUI resources
@@ -705,7 +723,14 @@ $zipPath = Join-Path $artifactDir "$appName-$version-$platform-portable.zip"
 if (Test-Path $zipPath) {
   Remove-Item -Force $zipPath
 }
-Compress-Archive -Path $appDir -DestinationPath $zipPath -CompressionLevel Optimal
+Invoke-Native -FilePath "python" -Arguments @(
+  (Join-Path $PSScriptRoot "write_install_inventory.py"), "--root", $appDir, "--version", $version
+)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+# Include hidden files so the ZIP contains the entire checked inventory.
+[IO.Compression.ZipFile]::CreateFromDirectory(
+  $appDir, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $true
+)
 
 Invoke-PortableSmoke `
   -Label "portable ZIP run.cmd" `
@@ -773,6 +798,9 @@ if ($CreateSelfExtractingExe) {
     $archivePath = Join-Path $sfxBuildDir "payload.7z"
     $configPath = Join-Path $sfxBuildDir "config.txt"
 
+    Invoke-Native -FilePath "python" -Arguments @(
+      (Join-Path $PSScriptRoot "write_install_inventory.py"), "--root", $appDir, "--version", $version
+    )
     Push-Location $appDir
     try {
       Invoke-Native -FilePath $sevenZipExe -Arguments @("a", "-t7z", "-mx=9", "-mmt=on", "-ms=off", $archivePath, ".\*")

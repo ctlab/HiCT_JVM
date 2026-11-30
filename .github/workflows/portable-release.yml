@@ -605,7 +605,10 @@ jobs:
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           if [[ "${HICT_LINUX_ABI_MODE:-glibc217}" == "musl-static" ]]; then version+="-musl"; fi
           jar="${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-linux-x86_64/lib/hict.jar"
-          ./gradlew testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
+          ./gradlew testPackagedChunkCodec -x copyWebUI \
+            --project-cache-dir "$RUNNER_TEMP/packaged-codec-cache" \
+            "-PhictPackagedCodecBuildDirectory=$RUNNER_TEMP/packaged-codec-build" \
+            "-PhictPackagedCodecJar=$jar"
 
       - name: Build Linux AppImage on Ubuntu
         if: ${{ github.event_name == 'release' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_linux_appimage == 'true') }}
@@ -1622,6 +1625,12 @@ jobs:
           jar="${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-arm64/lib/hict.jar"
           ./gradlew testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
 
+      - name: Verify Apple Silicon per-user installation and app bundle
+        run: |
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          release="build/distributions/HiCT-${version}-darwin-arm64"
+          bash scripts/portable/check_macos_install.sh "$release.run" "$release-app.zip" "$version" darwin-arm64
+
       - name: Preserve macOS Apple Silicon compatibility audit
         if: always()
         uses: actions/upload-artifact@v6
@@ -1693,6 +1702,7 @@ jobs:
           name: hict-darwin-arm64-portable
           path: |
             build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}-darwin-arm64.run
+            build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}-darwin-arm64-app.zip
             build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}-darwin-arm64.tar.gz
             build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}-darwin-arm64.sha256
       - name: Validate macOS Apple Silicon artifacts (post-upload)
@@ -1894,6 +1904,12 @@ jobs:
           jar="${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-x86_64/lib/hict.jar"
           ./gradlew testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
 
+      - name: Verify Intel per-user installation and app bundle
+        run: |
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          release="build/distributions/HiCT-${version}-darwin-x86_64"
+          bash scripts/portable/check_macos_install.sh "$release.run" "$release-app.zip" "$version" darwin-x86_64
+
       - name: Preserve macOS Intel compatibility audit
         if: always()
         uses: actions/upload-artifact@v6
@@ -1965,6 +1981,7 @@ jobs:
           name: hict-darwin-x86_64-portable
           path: |
             build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}-darwin-x86_64.run
+            build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}-darwin-x86_64-app.zip
             build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}-darwin-x86_64.tar.gz
             build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}-darwin-x86_64.sha256
       - name: Validate macOS Intel artifacts (post-upload)
@@ -2168,9 +2185,11 @@ jobs:
             "HiCT-${version}-windows-x86_64-portable.zip"
             "HiCT-${version}-windows-x86_64.sha256"
             "HiCT-${version}-darwin-arm64.run"
+            "HiCT-${version}-darwin-arm64-app.zip"
             "HiCT-${version}-darwin-arm64.tar.gz"
             "HiCT-${version}-darwin-arm64.sha256"
             "HiCT-${version}-darwin-x86_64.run"
+            "HiCT-${version}-darwin-x86_64-app.zip"
             "HiCT-${version}-darwin-x86_64.tar.gz"
             "HiCT-${version}-darwin-x86_64.sha256"
           )
