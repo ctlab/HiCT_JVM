@@ -163,6 +163,7 @@
 ### Portable packages
 
 - Extract Linux runfiles with a built-in static unpacker that checks the download without system archive tools.
+- Extract macOS runfiles with system tar and support macOS 12.0. ModDotPlot requires macOS 12.3 when the package uses the fallback SciPy build.
 - Retry interrupted toolchain downloads and use checksum-verified backup sources when building portable packages.
 - Verify the JHDF5 library and native files against the selected release’s SHA-256 hashes before packaging. Builds recover a damaged cached download automatically.
 - Put exact operating-system downloads, startup guidance, and a short changelog in each portable release.

@@ -34,7 +34,7 @@ Environment overrides:
   WORK_DIR=/tmp/hict-toolchains-${PLATFORM_DIR}
   HICTK_CONAN_HOME=/path/to/conan-cache
   BUILD_JOBS=8
-  MACOSX_DEPLOYMENT_TARGET=12.3 (MACOS_DEPLOYMENT_TARGET is also accepted)
+  MACOSX_DEPLOYMENT_TARGET=12.0 (MACOS_DEPLOYMENT_TARGET is also accepted)
 EOF
 }
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then usage; exit 0; fi

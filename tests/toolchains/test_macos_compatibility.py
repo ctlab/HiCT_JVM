@@ -73,6 +73,18 @@ class MacosCompatibilityTest(unittest.TestCase):
         self.assertEqual(command.call_count, 1)
         self.assertEqual(auditor.errors, [])
 
+    def test_only_the_two_moddotplot_payloads_can_use_the_12_3_exception(self):
+        auditor = audit.Auditor('12.0', 'arm64', allow_moddotplot=True)
+        for path, minimum in (('bin/hict-moddotplot/_internal/scipy.so', '12.3'),
+                              ('app.jar!toolchains/sequence/bin/moddotplot/libgfortran.dylib', '12.3'),
+                              ('bin/hict-moddotplot/incompatible.dylib', '13.0'),
+                              ('lib/bin/seqkit', '12.3')):
+            commands = f'Load command 1\ncmd LC_BUILD_VERSION\nplatform MACOS\nminos {minimum}'
+            with patch.object(audit.subprocess, 'check_output', side_effect=['arm64', commands]):
+                auditor.inspect_binary(Path('library'), path)
+        self.assertEqual(len(auditor.exceptions), 2)
+        self.assertEqual(len(auditor.errors), 2)
+
     def test_scans_nested_native_tar_inside_jar_without_extracting_paths(self):
         native = bytes.fromhex('cffaedfe') + b'fixture'
         tar = io.BytesIO()
@@ -109,20 +121,22 @@ class MacosCompatibilityTest(unittest.TestCase):
 
     def test_python_wheels_are_selected_for_target_not_host_os(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(build.sys, 'platform', 'darwin'), \
-             patch.object(build.platform, 'machine', return_value='arm64'), patch.object(build, 'run') as run:
-            build.install_requirements('python', Path('/work'), Path('/docs'), Path('/notices'), manylinux=False)
+             patch.object(build.platform, 'machine', return_value='arm64'), patch.object(build, 'run') as run, \
+             patch.object(build, 'build_macos_scipy', return_value=None):
+            minimum = build.install_requirements('python', Path('/work'), Path('/docs'), Path('/notices'), manylinux=False)
             download, install = (call.args[0] for call in run.call_args_list)
-            self.assertIn('macosx_12_3_arm64', download)
+            self.assertIn('macosx_12_0_arm64', download)
             self.assertIn('--only-binary=:all:', download)
             self.assertIn('--no-index', install)
-            self.assertEqual(os.environ['MACOSX_DEPLOYMENT_TARGET'], '12.3')
+            self.assertEqual(os.environ['MACOSX_DEPLOYMENT_TARGET'], '12.0')
+            self.assertEqual(minimum, '12.3')
 
     @unittest.skipUnless(os.name == 'posix', 'POSIX shell entrypoints')
     def test_shell_default_alias_override_and_conflicts(self):
         script = ROOT / 'scripts/portable/macos_target.sh'
-        for variables, expected in (({}, '12.3'), ({'MACOS_DEPLOYMENT_TARGET': '13.0'}, '13.0'),
+        for variables, expected in (({}, '12.0'), ({'MACOS_DEPLOYMENT_TARGET': '13.0'}, '13.0'),
                 ({'MACOSX_DEPLOYMENT_TARGET': '12.3'}, '12.3'),
-                ({'MACOSX_DEPLOYMENT_TARGET': '12.0'}, None),
+                ({'MACOSX_DEPLOYMENT_TARGET': '12.0'}, '12.0'),
                 ({'MACOSX_DEPLOYMENT_TARGET': '11.0'}, None),
                 ({'MACOSX_DEPLOYMENT_TARGET': 'bad'}, None),
                 ({'MACOSX_DEPLOYMENT_TARGET': '12.0', 'MACOS_DEPLOYMENT_TARGET': '13.0'}, None)):

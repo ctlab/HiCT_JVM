@@ -38,9 +38,9 @@ def digest(path):
 
 
 def macos_target():
-    target = os.environ.get('MACOSX_DEPLOYMENT_TARGET', os.environ.get('MACOS_DEPLOYMENT_TARGET', '12.3'))
-    if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', target) or tuple(map(int, target.split('.')[:2])) < (12, 3):
-        raise ValueError('The complete macOS sequence payload requires macOS 12.3 or newer')
+    target = os.environ.get('MACOSX_DEPLOYMENT_TARGET', os.environ.get('MACOS_DEPLOYMENT_TARGET', '12.0'))
+    if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?', target) or int(target.split('.')[0]) < 12:
+        raise ValueError('HiCT requires a macOS deployment target of 12.0 or newer')
     if os.environ.get('MACOS_DEPLOYMENT_TARGET', target) != target:
         raise ValueError('Conflicting macOS deployment targets')
     return target
@@ -96,9 +96,56 @@ def build_manylinux_pillow(py, work, docs, notices, requirements):
     return wheels[0]
 
 
+def build_macos_scipy(py, work, docs, target):
+    """Try a source wheel that links the Fortran and OpenBLAS libraries statically."""
+    try:
+        fortran = next((path for name in ('gfortran', 'gfortran-15', 'gfortran-14', 'gfortran-13')
+                        if (path := shutil.which(name))), None)
+        if not fortran or not shutil.which('pkg-config'):
+            raise RuntimeError('A Fortran compiler and pkg-config are required for the source build')
+        libs = run(['pkg-config', '--variable=libdir', 'openblas'], text=True, capture_output=True).stdout.strip()
+        openblas = Path(libs) / 'libopenblas.a'
+        fortran_runtime = Path(run([fortran, '-print-file-name=libgfortran.a'],
+                                   text=True, capture_output=True).stdout.strip())
+        if not libs or not openblas.is_file() or not fortran_runtime.is_absolute() or not fortran_runtime.is_file():
+            raise RuntimeError('Static OpenBLAS and libgfortran are required for the source build')
+        build = work / 'scipy-source'
+        build.mkdir()
+        archives = [openblas, fortran_runtime]
+        quadmath = Path(run([fortran, '-print-file-name=libquadmath.a'],
+                            text=True, capture_output=True).stdout.strip())
+        if quadmath.is_absolute() and quadmath.is_file():
+            archives.append(quadmath)
+        (build / 'openblas.pc').write_text(
+            'Name: OpenBLAS\nDescription: Static OpenBLAS for the HiCT SciPy wheel\nVersion: 0.3\n'
+            f'Cflags: -I{Path(libs).parent / "include"}\n'
+            f'Libs: {" ".join(map(str, archives))}\n', encoding='utf-8')
+        env = dict(os.environ, FC=fortran, MACOSX_DEPLOYMENT_TARGET=target,
+                   PKG_CONFIG_PATH=str(build) + os.pathsep + os.environ.get('PKG_CONFIG_PATH', ''))
+        run([py, '-m', 'pip', 'wheel', '--no-deps', '--no-binary=scipy', '--wheel-dir', build,
+             '--config-settings=setup-args=-Dblas=openblas',
+             '--config-settings=setup-args=-Dlapack=openblas',
+             '--config-settings=setup-args=-Dfortran_link_args=-static-libgfortran',
+             'scipy==1.14.1'], env=env, timeout=900)
+        wheels = list(build.glob('scipy-*.whl'))
+        if len(wheels) != 1:
+            raise RuntimeError('Expected one SciPy wheel from the source build')
+        run([sys.executable, ROOT / 'scripts/ci/check_macos_compatibility.py', build,
+             '--target', target, '--arch', platform.machine(),
+             '--report', docs / 'scipy-source-audit.json'])
+        return wheels[0]
+    except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+        # The macOS release still passes the full bundle audit with only
+        # the explicitly scoped ModDotPlot exception when no wheel qualifies.
+        (docs / 'scipy-source-build-unavailable.txt').write_text(str(error) + '\n', encoding='utf-8')
+        print(f'SciPy 12.0 source build unavailable: {error}', flush=True)
+        return None
+
+
 def install_requirements(py, work, docs, notices, manylinux):
     requirements = ROOT / 'scripts/sequence_analysis/requirements-build.txt'
     options = []
+    moddotplot_minimum = None
     if manylinux:
         options = [build_manylinux_pillow(py, work, docs, notices, requirements)]
     elif sys.platform == 'darwin':
@@ -108,12 +155,22 @@ def install_requirements(py, work, docs, notices, manylinux):
         # Download first: direct host installation can select macOS 14+ wheels
         # even when the native compiler's deployment target is set to 12.
         wheelhouse = work / 'macos-wheels'
-        platform_tag = 'macosx_' + '_'.join(target.split('.')[:2]) + '_' + platform.machine()
+        machine = platform.machine()
+        platform_tag = 'macosx_' + '_'.join(target.split('.')[:2]) + '_' + machine
         run([py, '-m', 'pip', 'download', '--only-binary=:all:', '--platform', platform_tag,
              '--dest', wheelhouse, '-r', requirements])
         options = ['--no-index', '--find-links', wheelhouse]
+        if machine == 'arm64' and tuple(map(int, target.split('.')[:2])) < (12, 3):
+            source_wheel = build_macos_scipy(py, work, docs, target)
+            if source_wheel:
+                for wheel in wheelhouse.glob('scipy-*.whl'):
+                    wheel.unlink()
+                options.append(source_wheel)
+            else:
+                moddotplot_minimum = '12.3'
     run([py, '-m', 'pip', 'install', *options, '--report', docs / 'python-install.json',
          '-r', requirements])
+    return moddotplot_minimum
 
 
 def checkout(url, commit, target, local=None):
@@ -160,11 +217,12 @@ def copy_go_notices(source, dest, env):
     return records
 
 
-def audit_payload(payload, docs, manylinux, suffix=''):
+def audit_payload(payload, docs, manylinux, suffix='', moddotplot_minimum=None):
     if sys.platform == 'darwin':
         run([sys.executable, ROOT / 'scripts/ci/check_macos_compatibility.py', payload,
              '--target', macos_target(), '--arch', platform.machine(),
-             '--report', docs / ('macos-compatibility' + suffix + '.json')])
+             '--report', docs / ('macos-compatibility' + suffix + '.json'),
+             *(['--allow-moddotplot-macos-12-3'] if moddotplot_minimum == '12.3' else [])])
     if manylinux:
         abi = {}
         for file in payload.rglob('*'):
@@ -256,7 +314,7 @@ def main():
     run([sys.executable, '-m', 'venv', work / 'venv'])
     py = work / ('venv/Scripts/python.exe' if os.name == 'nt' else 'venv/bin/python')
     # pip records archive hashes and exact origins for every resolved wheel.
-    install_requirements(py, work, docs, notices, args.manylinux2014)
+    moddotplot_minimum = install_requirements(py, work, docs, notices, args.manylinux2014)
     run([py, '-m', 'pip', 'install', '--no-deps', '--no-build-isolation',
          '--report', docs / 'moddotplot-install.json', mod])
     # Capture installed distribution notices, including bundled native libraries.
@@ -307,7 +365,7 @@ for dist in im.distributions():
          '--output', docs / 'smoke-test.json'])
     from add_blast import add_blast
     blast_command = add_blast(payload, work, args.manylinux2014) if args.component == 'all' else None
-    audit_payload(payload, docs, args.manylinux2014)
+    audit_payload(payload, docs, args.manylinux2014, moddotplot_minimum=moddotplot_minimum)
     info = dict(schema='hict-sequence-tools-v1', seqkitCommit=SEQ, moddotplotCommit=MOD,
                 python=platform.python_version(), go=go_version, platform=platform.platform(),
                 linuxAbi='manylinux2014' if args.manylinux2014 else 'host-development' if sys.platform == 'linux' else None,
@@ -320,6 +378,8 @@ for dist in im.distributions():
                              'Includes the upstream ModDotPlot plotting CLI and HiCT computational adapter as distinct commands.'],
                     citations=['Sweeten AP et al. Bioinformatics 2024;40(8):btae493. doi:10.1093/bioinformatics/btae493.',
                                'Shen W et al. iMeta 2024:e191. doi:10.1002/imt2.191.'])
+    if moddotplot_minimum:
+        manifest['macosModDotPlotMinimum'] = moddotplot_minimum
     if blast_command:
         manifest['commands']['blastn'] = blast_command
         manifest['notices'].append('NCBI BLAST+ 2.16.0: public-domain NCBI code with bundled third-party notices; local searches only. Native payload for this platform.')

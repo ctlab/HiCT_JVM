@@ -841,7 +841,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     } catch (ArithmeticException overflow) {
       throw new HttpException(413, "This analysis is too large. Select a smaller region or fewer resolutions.");
     } catch (IllegalArgumentException | ClassCastException e) { throw new HttpException(400, e.getMessage()); }
-    var executable = SequenceToolAvailability.require("hict-moddotplot");
+    var executable = SequenceToolAvailability.requireOverlay(alignment);
     Path aligner = alignment ? SequenceToolAvailability.requireAligner() : null;
     try { validateOutputRequest(request, data, ".hict.hdf5"); }
     catch (FileAlreadyExistsException e) { throw new HttpException(409, e.getMessage()); }
@@ -865,7 +865,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     boolean sameKind = DotplotResultRegistry.entries(data, root, data.relativize(template).toString().replace('\\', '/'))
       .stream().anyMatch(entry -> kind.equals(entry.metadata().getString("kind")));
     if (!sameKind) return response;
-    var tool = SequenceToolAvailability.require("hict-moddotplot");
+    var tool = SequenceToolAvailability.requireOverlay(alignment);
     var aligner = alignment ? SequenceToolAvailability.requireAligner() : null;
     var key = DotplotResultRegistry.key(template, Stamp.read(template), fasta + "|" + fastaStamp, kind, settings,
       "preserve-agp;separator=" + gapLength, sha256(tool), aligner == null ? "" : sha256(aligner));
@@ -972,7 +972,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     } catch (IllegalArgumentException invalid) {
       throw new HttpException(400, invalid.getMessage());
     }
-    var executable = SequenceToolAvailability.require("hict-moddotplot");
+    var executable = SequenceToolAvailability.requireOverlay(false);
     var options = request.copy().put("gapLengthBp", 0L).put("displayMode", "none").put("overviewLevels", new JsonArray());
     try { validateOutputRequest(options, data, ".hict.hdf5"); }
     catch (FileAlreadyExistsException e) { throw new HttpException(409, e.getMessage()); }

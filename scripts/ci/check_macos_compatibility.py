@@ -66,11 +66,13 @@ def library_references(load_commands):
 
 
 class Auditor:
-    def __init__(self, target, arch):
+    def __init__(self, target, arch, allow_moddotplot=False):
         self.target = version(target)
         self.arch = arch
+        self.allow_moddotplot = allow_moddotplot
         self.binaries = []
         self.errors = []
+        self.exceptions = []
 
     def inspect_binary(self, path, label):
         try:
@@ -81,8 +83,18 @@ class Auditor:
                 ['otool', '-arch', self.arch, '-l', str(path)], text=True)
             minima = minimum_versions(commands)
             self.binaries.append(dict(path=label, architecture=self.arch, minimumVersions=minima))
-            if any(version(v) > self.target for v in minima):
-                self.errors.append(f'{label}: requires macOS {max(minima, key=version)}')
+            maximum = max(minima, key=version)
+            if version(maximum) > self.target:
+                components = label.replace('!', '/').split('/')
+                is_moddotplot = any(
+                    first == 'bin' and second in {'moddotplot', 'hict-moddotplot'}
+                    for first, second in zip(components, components[1:])
+                )
+                message = f'{label}: requires macOS {maximum}'
+                if self.allow_moddotplot and is_moddotplot and version(maximum) <= (12, 3, 0):
+                    self.exceptions.append(message)
+                else:
+                    self.errors.append(message)
             for kind, name in library_references(commands):
                 if name.startswith('/') and not name.startswith(('/usr/lib/', '/System/Library/')):
                     self.errors.append(f'{label}: non-system absolute {kind} {name}')
@@ -93,7 +105,7 @@ class Auditor:
         prefix = stream.read(4)
         # Java class files share the 32-bit universal Mach-O magic.
         native = prefix in MACHO and not label.endswith('.class')
-        archive = label.endswith(('.jar', '.zip', '.tar.gz', '.tgz', '.tar.xz'))
+        archive = label.endswith(('.jar', '.whl', '.zip', '.tar.gz', '.tgz', '.tar.xz'))
         if not native and not archive:
             return
         if depth > 8:
@@ -107,7 +119,7 @@ class Auditor:
                 shutil.copyfileobj(stream, output)
             if native:
                 self.inspect_binary(temporary, label)
-            elif label.endswith(('.jar', '.zip')):
+            elif label.endswith(('.jar', '.whl', '.zip')):
                 with zipfile.ZipFile(temporary) as archive_file:
                     for member in archive_file.infolist():
                         if not member.is_dir():
@@ -132,20 +144,22 @@ class Auditor:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
-    parser.add_argument('--target', default='12.3', type=version)
+    parser.add_argument('--target', default=version('12.0'), type=version)
     parser.add_argument('--arch', required=True, choices=('arm64', 'x86_64'))
     parser.add_argument('--report', required=True, type=Path)
+    parser.add_argument('--allow-moddotplot-macos-12-3', action='store_true')
     args = parser.parse_args()
     target = '.'.join(map(str, args.target))
     for tool in ('lipo', 'otool'):
         if not shutil.which(tool):
             parser.error(f'{tool} is required; run this audit on macOS')
-    auditor = Auditor(target, args.arch)
+    auditor = Auditor(target, args.arch, args.allow_moddotplot_macos_12_3)
     auditor.check_tree(args.root)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(dict(target=target, architecture=args.arch,
-        binaries=auditor.binaries, errors=auditor.errors), indent=2) + '\n')
-    print(f'macOS {target} audit: {len(auditor.binaries)} binaries; {len(auditor.errors)} errors')
+        binaries=auditor.binaries, errors=auditor.errors, exceptions=auditor.exceptions), indent=2) + '\n')
+    print(f'macOS {target} audit: {len(auditor.binaries)} binaries, {len(auditor.errors)} errors, '
+          f'{len(auditor.exceptions)} ModDotPlot exceptions')
     if auditor.errors:
         raise SystemExit('\n'.join(auditor.errors))
 

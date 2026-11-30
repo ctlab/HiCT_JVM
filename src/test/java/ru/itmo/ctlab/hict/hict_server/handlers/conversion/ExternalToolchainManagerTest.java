@@ -45,6 +45,38 @@ class ExternalToolchainManagerTest {
   }
 
   @Test
+  void macosExceptionOnlyBlocksModDotPlotWithADeclaredMinimum() throws Exception {
+    final var adapter = writeExecutable(tempDir.resolve("hict-moddotplot"));
+    final var manifest = new io.vertx.core.json.JsonObject()
+      .put("commands", new io.vertx.core.json.JsonObject().put("hict-moddotplot", "hict-moddotplot"))
+      .put("macosModDotPlotMinimum", "12.3");
+    Files.writeString(tempDir.resolve("manifest.json"), manifest.encode());
+    System.setProperty("HICT_TOOLCHAIN_DIR", tempDir.toString());
+    final var oldName = System.getProperty("os.name");
+    final var oldVersion = System.getProperty("os.version");
+    final var manager = new ExternalToolchainManager(key -> null);
+    try {
+      System.setProperty("os.name", "Mac OS X");
+      for (String version : java.util.List.of("12.0", "12.1.1", "12.2.1")) {
+        System.setProperty("os.version", version);
+        final var error = org.junit.jupiter.api.Assertions.assertThrows(
+          ExternalToolchainManager.ModDotPlotMacOSVersionException.class, manager::requireModDotPlotAdapter);
+        assertEquals("ModDotPlot needs macOS 12.3 or newer. Everything else works on this Mac.", error.getMessage());
+        assertEquals(adapter, manager.requireSequenceCommand("hict-moddotplot"));
+      }
+      System.setProperty("os.version", "12.3");
+      assertEquals(adapter, manager.requireModDotPlotAdapter());
+      System.setProperty("os.version", "12.0");
+      manifest.remove("macosModDotPlotMinimum");
+      Files.writeString(tempDir.resolve("manifest.json"), manifest.encode());
+      assertEquals(adapter, manager.requireModDotPlotAdapter());
+    } finally {
+      restoreSystemProperty("os.name", oldName);
+      restoreSystemProperty("os.version", oldVersion);
+    }
+  }
+
+  @Test
   void nestedPayloadCommandsBecomeExecutableAndPathsCannotEscape() throws Exception {
     var oldTemp = System.getProperty("java.io.tmpdir");
     try {

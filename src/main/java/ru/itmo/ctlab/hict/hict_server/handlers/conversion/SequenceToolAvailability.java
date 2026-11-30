@@ -9,7 +9,17 @@ public final class SequenceToolAvailability {
   private SequenceToolAvailability() { }
   public static Path require(String command) {
     try { return new ExternalToolchainManager().requireSequenceCommand(command); }
-    catch (java.io.IOException | IllegalStateException e) { throw new HttpException(409, explanation(command), e); }
+    catch (java.io.IOException | IllegalStateException e) { throw missingTool(command, e); }
+  }
+  public static Path requireOverlay(boolean alignment) {
+    if (alignment) return require("hict-moddotplot");
+    try { return new ExternalToolchainManager().requireModDotPlotAdapter(); }
+    catch (java.io.IOException | IllegalStateException e) { throw missingTool("hict-moddotplot", e); }
+  }
+  private static HttpException missingTool(String command, Exception cause) {
+    var message = cause instanceof ExternalToolchainManager.ModDotPlotMacOSVersionException
+      ? cause.getMessage() : explanation(command);
+    return new HttpException(409, message, cause);
   }
   public static Path requireAligner() {
     try { return new ExternalToolchainManager().requireSequenceAligner(); }
@@ -18,16 +28,21 @@ public final class SequenceToolAvailability {
   }
   public static JsonObject inspect() {
     var tools = new JsonObject();
-    for (String command : new String[]{"seqkit", "moddotplot", "hict-moddotplot", "blastn"}) {
+    for (String command : new String[]{"seqkit", "moddotplot", "blastn"}) {
       try { require(command); tools.put(command, new JsonObject().put("available", true)); }
       catch (HttpException e) { tools.put(command, new JsonObject().put("available", false).put("reason", e.getPayload())); }
     }
-    var alignment = tools.getJsonObject("hict-moddotplot").copy();
-    if (alignment.getBoolean("available")) {
-      try { requireAligner(); }
-      catch (HttpException e) { alignment = new JsonObject().put("available", false).put("reason", e.getPayload()); }
+    for (boolean alignment : new boolean[]{false, true}) {
+      var status = new JsonObject();
+      try {
+        requireOverlay(alignment);
+        if (alignment) requireAligner();
+        status.put("available", true);
+      } catch (HttpException e) {
+        status.put("available", false).put("reason", e.getPayload());
+      }
+      tools.put(alignment ? "dotplot" : "hict-moddotplot", status);
     }
-    tools.put("dotplot", alignment);
     return tools;
   }
   private static String explanation(String command) {

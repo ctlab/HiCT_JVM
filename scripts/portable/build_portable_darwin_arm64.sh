@@ -63,7 +63,7 @@ require_cmd xz
 require_cmd shasum
 require_cmd awk
 require_cmd grep
-require_cmd tail
+require_cmd python3
 require_cmd clang++
 require_cmd codesign
 
@@ -513,196 +513,16 @@ PAYLOAD_PATH="${DIST_ROOT}/${APP_NAME}-${VERSION}-${PLATFORM}.payload.tar.xz"
 
 # Audit the staged runtime, Tauri, tools, and JNI/HDF5 inside JARs/sidecars.
 # Never advertise an older OS by just rewriting a binary's deployment header.
-python3 "${PROJECT_DIR}/scripts/ci/check_macos_compatibility.py" "${APP_DIR}" \
-  --arch "${DARWIN_ARCH}" --target "${MACOS_DEPLOYMENT_TARGET}" \
-  --report "${APP_DIR}/share/doc/macos-compatibility.json"
+bash "${SCRIPT_DIR}/verify_macos_portable.sh" "${APP_DIR}" "${DARWIN_ARCH}" \
+  "${APP_DIR}/share/doc/macos-compatibility.json" "${MACOS_DEPLOYMENT_TARGET}"
 
 tar -C "${DIST_ROOT}" -cf - "${APP_NAME}-${VERSION}-${PLATFORM}" | gzip -9 > "${TAR_PATH}"
 echo "Compressing .run payload with ${RUN_PAYLOAD_XZ_THREADS} xz threads"
-tar -C "${DIST_ROOT}" -cf - "${APP_NAME}-${VERSION}-${PLATFORM}" | xz -9e -T"${RUN_PAYLOAD_XZ_THREADS}" > "${PAYLOAD_PATH}"
-PAYLOAD_SHA="$(shasum -a 256 "${PAYLOAD_PATH}" | awk '{print $1}')"
-
-cat > "${RUN_PATH}" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-
-APP_NAME="${APP_NAME}"
-APP_VERSION="${VERSION}"
-APP_PLATFORM="${PLATFORM}"
-PAYLOAD_SHA256="${PAYLOAD_SHA}"
-
-SELF_PATH="\${BASH_SOURCE[0]}"
-while [[ -L "\${SELF_PATH}" ]]; do
-  SELF_DIR="\$(cd -P "\$(dirname "\${SELF_PATH}")" && pwd)"
-  SELF_PATH="\$(readlink "\${SELF_PATH}")"
-  [[ "\${SELF_PATH}" != /* ]] && SELF_PATH="\${SELF_DIR}/\${SELF_PATH}"
-done
-SELF_DIR="\$(cd -P "\$(dirname "\${SELF_PATH}")" && pwd)"
-MARKER="__HICT_PAYLOAD_BELOW__"
-
-usage() {
-  cat <<'EOU'
-HiCT portable launcher
-
-Usage:
-  ./HiCT-<version>-${PLATFORM}.run [HiCT CLI args...]
-  ./HiCT-<version>-${PLATFORM}.run toolbox hictk <hictk arguments...>
-  ./HiCT-<version>-${PLATFORM}.run toolbox minimap2 <minimap2 arguments...>
-  ./HiCT-<version>-${PLATFORM}.run toolbox mm2-plus <mm2-plus arguments...>
-  ./HiCT-<version>-${PLATFORM}.run --help
-  ./HiCT-<version>-${PLATFORM}.run --hict-extract-only <directory>
-
-DATA_DIR defaults to the directory containing this .run file. Set DATA_DIR
-explicitly to use a different data directory.
-The toolbox command forwards arguments to bundled/configured third-party tools
-and prints their project, license, and citation notes before launching them.
-EOU
-}
-
-if [[ "\${1:-}" == "--help" || "\${1:-}" == "--hict-run-help" ]]; then
-  usage
-  exit 0
-fi
-
-require_runtime_cmd() {
-  if command -v "\$1" >/dev/null 2>&1; then
-    return 0
-  fi
-  echo "HiCT portable launcher cannot start because required command '\$1' is not available." >&2
-  exit 127
-}
-
-require_runtime_cmd tail
-require_runtime_cmd tar
-require_runtime_cmd xz
-require_runtime_cmd mkdir
-require_runtime_cmd touch
-require_runtime_cmd cat
-
-print_banner() {
-  cat <<'EOB'
-HiCT - Hi-C scaffolding and visualization workstation
-Copyright (c) 2021-2026 Aleksandr Serdiukov, Anton Zamyatin,
-Aleksandr Sinitsyn, Vitalii Dravgelis, and CT Lab ITMO University.
-License: MIT. Bundled third-party tools keep their own licenses.
-See licenses/PORTABLE_DISTRIBUTION_NOTICE.txt after extraction for license
-locations and third-party redistribution notes.
-
-Preparing the portable HiCT package. The first start extracts the application
-payload and can take a while. Please keep this Terminal window open.
-
-EOB
-}
-
-find_payload_line() {
-  local line_number=0
-  local line
-  while IFS= read -r line; do
-    line_number=\$((line_number + 1))
-    if [[ "\${line}" == "\${MARKER}" ]]; then
-      echo \$((line_number + 1))
-      return 0
-    fi
-  done < "\${SELF_PATH}"
-  return 1
-}
-
-payload_line="\$(find_payload_line || true)"
-if [[ -z "\${payload_line}" ]]; then
-  echo "Cannot find embedded HiCT payload." >&2
-  exit 1
-fi
-
-extract_to() {
-  local target_dir="\$1"
-  mkdir -p "\${target_dir}"
-  echo "Extracting HiCT to \${target_dir}. Please wait..." >&2
-  tail -n +"\${payload_line}" "\${SELF_PATH}" | xz -dc | tar -xf - -C "\${target_dir}"
-}
-
-can_execute_from_directory() {
-  local directory="\$1"
-  mkdir -p "\${directory}" 2>/dev/null || return 1
-  local probe="\${directory}/.hict-exec-test-\$\$.sh"
-  printf '#!/bin/sh\nexit 0\n' > "\${probe}" 2>/dev/null || return 1
-  chmod 0700 "\${probe}" 2>/dev/null || {
-    rm -f "\${probe}" 2>/dev/null || true
-    return 1
-  }
-  "\${probe}" >/dev/null 2>&1
-  local status=\$?
-  rm -f "\${probe}" 2>/dev/null || true
-  return "\${status}"
-}
-
-if [[ "\${1:-}" == "--hict-extract-only" ]]; then
-  if [[ -z "\${2:-}" ]]; then
-    echo "--hict-extract-only requires a target directory." >&2
-    exit 1
-  fi
-  extract_to "\$2"
-  echo "Extracted HiCT to \$2/${APP_NAME}-${VERSION}-${PLATFORM}"
-  exit 0
-fi
-
-print_banner
-
-if [[ -z "\${DATA_DIR:-}" ]]; then
-  if [[ -n "\${HICT_PORTABLE_DATA_DIR:-}" ]]; then
-    export DATA_DIR="\${HICT_PORTABLE_DATA_DIR}"
-  else
-    export DATA_DIR="\${SELF_DIR}"
-  fi
-fi
-
-local_cache_root="\${SELF_DIR}/HiCT.portable/payloads"
-preferred_cache_root="\${XDG_CACHE_HOME:-\${HOME:-/tmp}/.cache}/hict/portable"
-fallback_cache_root="\${TMPDIR:-/tmp}/hict-\${USER:-user}/portable"
-cache_root=""
-for candidate_cache_root in "\${local_cache_root}" "\${fallback_cache_root}" "\${preferred_cache_root}"; do
-  if can_execute_from_directory "\${candidate_cache_root}"; then
-    cache_root="\${candidate_cache_root}"
-    break
-  fi
-done
-if [[ -z "\${cache_root}" ]]; then
-  echo "No executable HiCT payload cache directory is available. Check the .run directory, XDG cache, and /tmp." >&2
-  exit 1
-fi
-if [[ "\${cache_root}" != "\${local_cache_root}" ]]; then
-  export HICT_PORTABLE_NOTICE="The directory containing the .run file could not be used as an executable payload cache; using \${cache_root}."
-fi
-extract_root="\${cache_root}/${APP_NAME}-${VERSION}-${PLATFORM}-\${PAYLOAD_SHA256}"
-app_home="\${extract_root}/${APP_NAME}-${VERSION}-${PLATFORM}"
-if [[ ! -x "\${app_home}/bin/${LAUNCHER_BASENAME}" ]]; then
-  rm -rf "\${extract_root}"
-  extract_to "\${extract_root}"
-fi
-
-export HICT_APP_HOME="\${app_home}"
-export HICT_JAR_PATH="\${app_home}/lib/hict.jar"
-if [[ -z "\${HICT_JHDF5_NATIVES_ARCHIVE:-}" ]]; then
-  HICT_JHDF5_NATIVES_CANDIDATE="\$(find "\${app_home}/lib" -maxdepth 1 -type f -name 'sis-jhdf5-*-natives.tar.gz' | sort | tail -n 1)"
-  if [[ -n "\${HICT_JHDF5_NATIVES_CANDIDATE}" ]]; then
-    export HICT_JHDF5_NATIVES_ARCHIVE="\${HICT_JHDF5_NATIVES_CANDIDATE}"
-  fi
-fi
-if [[ -z "\${WEBUI_ROOT:-}" && -d "\${app_home}/webui" ]]; then
-  export WEBUI_ROOT="\${app_home}/webui"
-fi
-if [[ -z "\${HICT_BIND_HOST:-}" ]]; then
-  export HICT_BIND_HOST="127.0.0.1"
-fi
-if [[ "\$#" -eq 0 ]]; then
-  export HICT_LAUNCHER_MODE="\${HICT_LAUNCHER_MODE:-gui}"
-fi
-
-exec "\${app_home}/bin/${LAUNCHER_BASENAME}" "\$@"
-
-__HICT_PAYLOAD_BELOW__
-EOF
-cat "${PAYLOAD_PATH}" >> "${RUN_PATH}"
-chmod +x "${RUN_PATH}"
+tar -C "${DIST_ROOT}" -cf - "${APP_NAME}-${VERSION}-${PLATFORM}" | xz -9e --check=crc64 -T"${RUN_PAYLOAD_XZ_THREADS}" > "${PAYLOAD_PATH}"
+PAYLOAD_EXPANDED="$(xz --robot --list "${PAYLOAD_PATH}" | awk '$1 == "totals" {print $5}')"
+python3 "${SCRIPT_DIR}/build_runfile.py" --platform "${PLATFORM}" --version "${VERSION}" \
+  --package-name "${APP_NAME}-${VERSION}-${PLATFORM}" --payload "${PAYLOAD_PATH}" \
+  --expanded-bytes "${PAYLOAD_EXPANDED}" --output "${RUN_PATH}"
 
 {
   echo "project=HiCT"

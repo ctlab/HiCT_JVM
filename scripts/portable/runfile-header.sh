@@ -7,7 +7,21 @@ case $0 in
   /*) self_path=$0 ;;
   *) self_path=$PWD/$0 ;;
 esac
-self_dir=$(CDPATH= cd -P "${self_path%/*}" && pwd -P)
+case $RUN_PLATFORM in
+  darwin-*)
+    link_count=0
+    while [ -L "$self_path" ]; do
+      link_count=$((link_count + 1))
+      [ "$link_count" -le 40 ] || exit 5
+      link=$(/usr/bin/readlink "$self_path") || exit 4
+      case $link in
+        /*) self_path=$link ;;
+        *) self_path=${self_path%/*}/$link ;;
+      esac
+    done
+    ;;
+esac
+self_dir=$(CDPATH= cd -P "${self_path%/*}/" && pwd -P)
 
 usage() {
   printf '%s\n' \
@@ -66,34 +80,85 @@ home_dir=${HOME:-/tmp}
 local_cache_root="$self_dir/HiCT.portable/payloads"
 temporary_cache_root="${TMPDIR:-/tmp}/hict-${USER:-user}/portable"
 preferred_cache_root="${XDG_CACHE_HOME:-$home_dir/.cache}/hict/portable"
-cache_root=
-for candidate in "$local_cache_root" "$temporary_cache_root" "$preferred_cache_root"; do
-  if can_execute_from_directory "$candidate"; then
-    cache_root=${bootstrap_dir%/*}
-    break
-  fi
-  printf 'WARNING: HiCT payload cache candidate is not executable, trying fallback: %s\n' "$candidate" >&2
-done
-if [ -z "$cache_root" ]; then
+prepare_cache() {
+  for candidate in "$local_cache_root" "$temporary_cache_root" "$preferred_cache_root"; do
+    if can_execute_from_directory "$candidate"; then
+      cache_root=${bootstrap_dir%/*}
+      return
+    fi
+    printf 'WARNING: HiCT payload cache candidate is not executable, trying fallback: %s\n' "$candidate" >&2
+  done
   printf '%s\n' 'No executable HiCT payload cache directory is available. Check the .run directory, XDG cache, and /tmp.' >&2
   exit 4
-fi
+}
 
-unpacker="$bootstrap_dir/hict-unpack"
-if ! dd if="$self_path" of="$unpacker" bs=4096 skip="$UNPACKER_SKIP" count="$UNPACKER_BLOCKS" 2>/dev/null ||
-   ! chmod 0700 "$unpacker"; then
-  printf '%s\n' 'Cannot prepare the HiCT unpacker. Check that the cache directory is writable.' >&2
-  exit 4
-fi
-if ! "$unpacker" --self-test; then
+prepare_unpacker() {
+  unpacker="$bootstrap_dir/hict-unpack"
+  if ! dd if="$self_path" of="$unpacker" bs=4096 skip="$UNPACKER_SKIP" count="$UNPACKER_BLOCKS" 2>/dev/null ||
+     ! chmod 0700 "$unpacker"; then
+    printf '%s\n' 'Cannot prepare the HiCT unpacker. Check that the cache directory is writable.' >&2
+    exit 4
+  fi
+  if ! "$unpacker" --self-test; then
+    printf '%s\n' 'The download is damaged (checksum mismatch). Download HiCT again.' >&2
+    exit 2
+  fi
+}
+
+darwin_payload_stream() {
+  dd if="$self_path" bs=4096 skip="$UNPACKER_SKIP" count="$PAYLOAD_BLOCKS" 2>/dev/null
+}
+
+darwin_damaged_download() {
   printf '%s\n' 'The download is damaged (checksum mismatch). Download HiCT again.' >&2
   exit 2
-fi
+}
+
+extract_darwin() (
+  destination=$1
+  case $destination in
+    /|*/.|*/..) exit 5 ;;
+  esac
+  partial="$destination.partial"
+  mkdir "$partial" || exit 4
+  trap 'rm -rf "$partial"' 0
+  trap 'exit 4' HUP INT TERM
+  if [ -x /usr/bin/shasum ]; then
+    checksum=$(darwin_payload_stream | /usr/bin/shasum -a 256) || darwin_damaged_download
+    [ "${checksum%% *}" = "$PAYLOAD_SHA256" ] || darwin_damaged_download
+  fi
+  # Continue through the tar end markers so libarchive checks the full CRC64 stream.
+  darwin_payload_stream |
+    /usr/bin/tar -xf - --options tar:read_concatenated_archives -C "$partial" ||
+    darwin_damaged_download
+  [ -x "$partial/$APP_PACKAGE_NAME/bin/hict" ] || darwin_damaged_download
+  if [ -n "${2:-}" ]; then
+    printf '%s\n' "$PAYLOAD_SHA256" > "$partial/.payload.sha256" || exit 4
+  fi
+  if [ -L "$destination" ]; then
+    exit 4
+  fi
+  if [ -e "$destination" ]; then
+    rmdir "$destination" || exit 4
+  fi
+  mv "$partial" "$destination" || exit 4
+  trap - 0 HUP INT TERM
+)
 
 extract_payload() {
-  "$unpacker" --runfile --self "$self_path" --offset "$PAYLOAD_OFFSET" --length "$PAYLOAD_LENGTH" \
-    --sha256 "$PAYLOAD_SHA256" --expanded "$PAYLOAD_EXPANDED" --to "$1" ${2:+"$2"}
+  case $RUN_PLATFORM in
+    darwin-*) extract_darwin "$@" ;;
+    *)
+      "$unpacker" --runfile --self "$self_path" --offset "$PAYLOAD_OFFSET" --length "$PAYLOAD_LENGTH" \
+        --sha256 "$PAYLOAD_SHA256" --expanded "$PAYLOAD_EXPANDED" --to "$1" ${2:+"$2"}
+      ;;
+  esac
 }
+
+case $RUN_PLATFORM in
+  darwin-*) [ "$extract_only" = 1 ] || prepare_cache ;;
+  *) prepare_cache; prepare_unpacker ;;
+esac
 
 if [ "$extract_only" = 1 ]; then
   case $2 in
@@ -110,7 +175,9 @@ if [ "$extract_only" = 1 ]; then
   exit 0
 fi
 
-self_dir=$("$unpacker" --source-dir "$self_path")
+case $RUN_PLATFORM in
+  linux-*) self_dir=$("$unpacker" --source-dir "$self_path") ;;
+esac
 if [ "$cache_root" != "$local_cache_root" ]; then
   HICT_PORTABLE_NOTICE="The directory containing the .run file could not be used as an executable payload cache; using $cache_root."
   export HICT_PORTABLE_NOTICE

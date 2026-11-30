@@ -34,11 +34,11 @@ const tauriDir = resolve(repoDir, "src-tauri");
 const tauriConfigPath = resolve(tauriDir, "tauri.conf.json");
 const platform = args.platform ?? detectPlatform();
 const macosMinimum = process.env.MACOSX_DEPLOYMENT_TARGET ??
-  process.env.MACOS_DEPLOYMENT_TARGET ?? "12.3";
+  process.env.MACOS_DEPLOYMENT_TARGET ?? "12.0";
 if (platform.startsWith("darwin_")) {
-  const [major, minor] = macosMinimum.split(".").map(Number);
-  if (!/^\d+\.\d+(\.\d+)?$/.test(macosMinimum) || major < 12 || (major === 12 && minor < 3)) {
-    throw new Error("HiCT's macOS browser requires a deployment target of 12.3 or newer.");
+  const major = Number(macosMinimum.split(".")[0]);
+  if (!/^\d+\.\d+(\.\d+)?$/.test(macosMinimum) || major < 12) {
+    throw new Error("HiCT's macOS browser requires a deployment target of 12.0 or newer.");
   }
   if (process.env.MACOSX_DEPLOYMENT_TARGET && process.env.MACOS_DEPLOYMENT_TARGET &&
       process.env.MACOSX_DEPLOYMENT_TARGET !== process.env.MACOS_DEPLOYMENT_TARGET) {

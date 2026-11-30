@@ -102,6 +102,14 @@ public final class ExternalToolchainManager {
 
   /** Optional sequence-analysis commands share the portable manifest/extraction path. */
   public @NotNull Path requireSequenceCommand(String command) throws IOException {
+    return requireSequenceCommand(command, "moddotplot".equals(command));
+  }
+
+  public @NotNull Path requireModDotPlotAdapter() throws IOException {
+    return requireSequenceCommand("hict-moddotplot", true);
+  }
+
+  private @NotNull Path requireSequenceCommand(String command, boolean moddotplot) throws IOException {
     if (!List.of("seqkit", "moddotplot", "hict-moddotplot", "blastn").contains(command))
       throw new IllegalArgumentException("Unknown sequence tool: " + command);
     String setting = switch (command) {
@@ -120,9 +128,12 @@ public final class ExternalToolchainManager {
       var root = Path.of(directory.get()).toAbsolutePath().normalize();
       var manifestPath = root.resolve("manifest.json");
       if (Files.isRegularFile(manifestPath)) {
-        var commands = new JsonObject(Files.readString(manifestPath)).getJsonObject("commands", new JsonObject());
-        var resolved = resolveManifestCommand(root, commands, command, Optional.empty());
-        if (resolved != null) return new WindowsPaths(environment).executable(resolved);
+        var manifest = new JsonObject(Files.readString(manifestPath));
+        var resolved = resolveManifestCommand(root, manifest.getJsonObject("commands", new JsonObject()), command, Optional.empty());
+        if (resolved != null) {
+          checkModDotPlotMacOS(manifest, moddotplot);
+          return new WindowsPaths(environment).executable(resolved);
+        }
       }
       var local = root.resolve("bin").resolve(command + (isWindows() ? ".exe" : ""));
       if (isUsableCommand(local)) return new WindowsPaths(environment).executable(local);
@@ -131,6 +142,9 @@ public final class ExternalToolchainManager {
     try (var stream = ExternalToolchainManager.class.getResourceAsStream(BUNDLED_ROOT + "/" + platform + "/manifest.json")) {
       if (stream != null) {
         var manifest = new JsonObject(new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        if (manifest.getJsonObject("commands", new JsonObject()).containsKey(command)) {
+          checkModDotPlotMacOS(manifest, moddotplot);
+        }
         var root = extractBundledPayload(platform, manifest);
         var resolved = resolveManifestCommand(root, manifest.getJsonObject("commands", new JsonObject()), command, Optional.empty());
         if (resolved != null) return new WindowsPaths(environment).executable(resolved);
@@ -139,6 +153,24 @@ public final class ExternalToolchainManager {
     var found = findOnPath(List.of(command, command + ".exe"));
     if (found != null) return new WindowsPaths(environment).executable(found);
     throw new IllegalStateException(command + " is not available in this build. Configure " + setting + " or install the portable sequence-tool payload.");
+  }
+
+  static final class ModDotPlotMacOSVersionException extends IllegalStateException {
+    ModDotPlotMacOSVersionException() {
+      super("ModDotPlot needs macOS 12.3 or newer. Everything else works on this Mac.");
+    }
+  }
+
+  static boolean modDotPlotNeedsNewerMacOS(JsonObject manifest, String version) {
+    return "12.3".equals(manifest.getString("macosModDotPlotMinimum")) &&
+      version.matches("12\\.[0-2](\\.\\d+)?");
+  }
+
+  private static void checkModDotPlotMacOS(JsonObject manifest, boolean moddotplot) {
+    if (moddotplot && detectPlatform().startsWith("darwin_") &&
+        modDotPlotNeedsNewerMacOS(manifest, System.getProperty("os.version", ""))) {
+      throw new ModDotPlotMacOSVersionException();
+    }
   }
 
   public @NotNull Path requireSequenceAligner() {

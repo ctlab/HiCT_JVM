@@ -1488,7 +1488,7 @@ jobs:
     runs-on: macos-latest
     env:
       HICT_DARWIN_ARCH: arm64
-      MACOSX_DEPLOYMENT_TARGET: '12.3'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
       HICT_DARWIN_PLATFORM_DIR: darwin_arm64
       HICT_DARWIN_ARTIFACT_PLATFORM: darwin-arm64
       HICTK_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.hictk_ref || 'v2.2.0' }}
@@ -1610,6 +1610,11 @@ jobs:
 
       - name: Build macOS Apple Silicon portable package
         run: ./scripts/portable/build_portable_darwin_arm64.sh
+      - name: Qualify the Apple Silicon runfile with the macOS system PATH
+        run: |
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          bash scripts/portable/check_macos_runfile.sh "build/distributions/HiCT-${version}-darwin-arm64.run" \
+            "$version" arm64 build/distributions/macos-arm64-extracted-audit.json
       - name: Verify chunk codec in the macOS Apple Silicon package
         run: |
           set -euo pipefail
@@ -1623,7 +1628,9 @@ jobs:
         with:
           overwrite: ${{ github.run_attempt != '1' }}
           name: macos-arm64-compatibility
-          path: build/portable/**/share/doc/macos-compatibility.json
+          path: |
+            build/portable/**/share/doc/macos-compatibility.json
+            build/distributions/macos-arm64-extracted-audit.json
       - name: Verify every bundled tool in the packaged JAR
         shell: bash
         run: |
@@ -1753,7 +1760,7 @@ jobs:
     runs-on: macos-15-intel
     env:
       HICT_DARWIN_ARCH: x86_64
-      MACOSX_DEPLOYMENT_TARGET: '12.3'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
       HICT_DARWIN_PLATFORM_DIR: darwin_x86_64
       HICT_DARWIN_ARTIFACT_PLATFORM: darwin-x86_64
       HICTK_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.hictk_ref || 'v2.2.0' }}
@@ -1875,6 +1882,11 @@ jobs:
 
       - name: Build macOS Intel portable package
         run: ./scripts/portable/build_portable_darwin_x86_64.sh
+      - name: Qualify the Intel runfile with the macOS system PATH
+        run: |
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          bash scripts/portable/check_macos_runfile.sh "build/distributions/HiCT-${version}-darwin-x86_64.run" \
+            "$version" x86_64 build/distributions/macos-x86_64-extracted-audit.json
       - name: Verify chunk codec in the macOS Intel package
         run: |
           set -euo pipefail
@@ -1888,7 +1900,9 @@ jobs:
         with:
           overwrite: ${{ github.run_attempt != '1' }}
           name: macos-x86_64-compatibility
-          path: build/portable/**/share/doc/macos-compatibility.json
+          path: |
+            build/portable/**/share/doc/macos-compatibility.json
+            build/distributions/macos-x86_64-extracted-audit.json
       - name: Verify every bundled tool in the packaged JAR
         shell: bash
         run: |

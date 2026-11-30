@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from typing import NamedTuple
 import numpy as np
 from moddotplot import _nthash
-from moddotplot.estimate_identity import pairwiseContainmentMatrix
 
 UPSTREAM_COMMIT = '1616ae94f5b7e22190a8eb50b6df2e3798a18d0b'
 
@@ -123,6 +122,7 @@ def prepare_windows(read_sequence, sequence_length, windows, resolution, setting
 
 
 def _calculate_block(row_sketches, col_sketches, settings, start_r, start_c, block_size):
+    from moddotplot.estimate_identity import pairwiseContainmentMatrix
     r = row_sketches[start_r:start_r + block_size]
     c = col_sketches[start_c:start_c + block_size]
     values = pairwiseContainmentMatrix([x[0] for x in c], [x[0] for x in r],

@@ -1,10 +1,9 @@
 # macOS build and compatibility policy
 
-The complete HiCT distribution targets **macOS 12.3 Monterey or later** on
+HiCT targets **macOS 12.0 Monterey or later** on
 Apple Silicon and Intel. Apple Silicon builds use GitHub's `macos-latest`
 runner; Intel builds explicitly use `macos-15-intel`. These are separate
-architecture-specific downloads, not a single universal binary. M1 Macs can
-run Monterey; the complete bundle does not target their original Big Sur OS.
+architecture-specific downloads. M1 Macs can run Monterey.
 
 The deployment target is independent of the runner/SDK version. This policy
 was chosen after checking the actual dependencies, rather than assuming that
@@ -12,16 +11,21 @@ all components can follow HiCT's own target:
 
 - The pinned SeqKit revision requires Go 1.25.5. Go 1.25 requires macOS 12.
   See [Go's release notes](https://go.dev/doc/go1.25#darwin).
-- SciPy 1.14.1's `macosx_12_0_arm64` wheel contains extensions with a **12.3**
-  Mach-O minimum. Wheel platform tags alone therefore cannot prove the
-  minimum OS of the complete bundle.
+- ModDotPlot uses SciPy. The Apple Silicon build tries a source wheel linked
+  with static OpenBLAS and Fortran runtimes, then audits the resulting Mach-O
+  binaries. If the source wheel cannot be built or fails the audit, it uses
+  the pinned SciPy 1.14.1 wheel and records a ModDotPlot minimum of 12.3 in the
+  packaged tool manifest. The exception covers the two ModDotPlot commands.
+  The manifest leaves alignment dotplots and the other sequence tools
+  available. Native runtime verification on the supported versions is
+  described below.
 - Current Electron requires macOS 12 or later. The portable macOS package
   uses Tauri/WKWebView instead; WebUI assets target Safari 15 syntax.
   See [Electron 38's compatibility change](https://www.electronjs.org/blog/electron-38-0).
 
 ## Building
 
-The release jobs set `MACOSX_DEPLOYMENT_TARGET=12.3`. The same default applies
+The release jobs set `MACOSX_DEPLOYMENT_TARGET=12.0`. The same default applies
 to local Darwin toolchain, JNI, browser and portable-package builders.
 `MACOS_DEPLOYMENT_TARGET` remains a legacy alias; conflicting values fail
 early. Overrides may raise the target, but cannot lower the supported minimum.
@@ -103,14 +107,20 @@ JNI/HDF5, native tools and Tauri. Its report is bundled at
 the audit fails. Fix/rebuild an incompatible dependency; do not rewrite its
 Mach-O version header to claim unsupported compatibility.
 
-To rerun on an extracted release on a Mac with Xcode command-line tools:
+The macOS runfile decodes its xz payload through system tar. Its header uses
+block-aligned reads so tar receives the complete compressed stream before the
+metadata trailer. It checks SHA-256 when system shasum is present, and tar
+checks CRC64. Each architecture's CI job extracts with the system PATH, starts
+the extracted server, and audits the extracted binaries.
+
+To rerun the audit on an extracted release on a Mac with Xcode command-line tools:
 
 ```bash
-python3 scripts/ci/check_macos_compatibility.py /path/to/extracted/HiCT \
-  --arch arm64 --target 12.3 --report /tmp/hict-macos-compatibility.json
+bash scripts/portable/verify_macos_portable.sh /path/to/extracted/HiCT \
+  arm64 /tmp/hict-macos-compatibility.json 12.0
 ```
 
-Use `--arch x86_64` for the Intel artifact.
+Use `x86_64` for the Intel artifact.
 
 ## Validation performed on Linux (2026-10-31)
 
@@ -184,7 +194,7 @@ in this respect. No Apple SDK or Monterey runtime was available locally.
 ## Native acceptance still required
 
 Header checks do not prove runtime/API compatibility. Build both architectures
-in GitHub Actions, then test the **same downloaded artifacts** on macOS 12.3
+in GitHub Actions, then test the **same downloaded artifacts** on macOS 12.0
 (or record the exact later Monterey patch used), macOS 15 and the current OS.
 Do not substitute a rebuild on the older OS for this test.
 
@@ -192,8 +202,10 @@ Do not substitute a rebuild on the older OS for this test.
    Launcher, CLI help and bundled Java startup, without Homebrew in PATH.
 2. Open an HDF5 map, navigate/zoom, edit a scaffold name, reverse and move a
    selection, and verify the viewport remains stable.
-3. Load overlays and FASTA; run sequence search and ModDotPlot. Check completed
-   jobs deliver tracks, then check strand colours and independent track hiding.
+3. Load overlays and FASTA. Run sequence search and alignment dotplots.
+   When the package declares the ModDotPlot fallback, verify that macOS 12.0
+   displays its 12.3 requirement and verify ModDotPlot on 12.3 or newer.
+   Check completed jobs, strand colours and independent track hiding.
 4. Exercise histogram zoom/log axes, rendering presets and both source sliders.
 5. Export SVG/PNG/PDF using the native save dialog, including cancellation,
    and reopen the outputs. Save/restore a session and check visual state.

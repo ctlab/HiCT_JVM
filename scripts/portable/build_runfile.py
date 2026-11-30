@@ -18,12 +18,19 @@ def round_up(size):
 def write_runfile(args):
     unpacker_size = args.unpacker.stat().st_size if args.unpacker else 0
     unpacker_blocks = round_up(unpacker_size) // BLOCK_SIZE
+    payload_size = args.payload.stat().st_size
+    # A zero-padded xz stream is still valid. Whole blocks let BSD dd read
+    # exactly the payload from the runfile without sending the trailer to tar.
+    payload_padding = round_up(payload_size) - payload_size if not args.unpacker else 0
+    if payload_size % 4:
+        raise ValueError("An xz stream must end on a four-byte boundary")
     hasher = hashlib.sha256()
     with args.payload.open("rb") as payload:
         for block in iter(lambda: payload.read(1024 * 1024), b""):
             hasher.update(block)
+    hasher.update(b"\0" * payload_padding)
     digest = hasher.hexdigest()
-    payload_size = args.payload.stat().st_size
+    payload_size += payload_padding
 
     def header(header_blocks):
         fields = {
@@ -34,6 +41,7 @@ def write_runfile(args):
             "PAYLOAD_LENGTH": payload_size,
             "PAYLOAD_SHA256": digest,
             "PAYLOAD_EXPANDED": args.expanded_bytes,
+            "PAYLOAD_BLOCKS": payload_size // BLOCK_SIZE,
             "UNPACKER_SKIP": header_blocks,
             "UNPACKER_BLOCKS": unpacker_blocks,
         }
@@ -74,6 +82,7 @@ def write_runfile(args):
                 output.write(b"\0" * (unpacker_blocks * BLOCK_SIZE - unpacker_size))
             with args.payload.open("rb") as payload:
                 shutil.copyfileobj(payload, output)
+            output.write(b"\0" * payload_padding)
             output.write(trailer.ljust(BLOCK_SIZE, b"\0"))
             output.close()
             temporary_path.chmod(0o755)
@@ -84,16 +93,18 @@ def write_runfile(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--platform", required=True, choices=("linux-x86_64",))
+    parser.add_argument("--platform", required=True, choices=("linux-x86_64", "darwin-arm64", "darwin-x86_64"))
     parser.add_argument("--version", required=True)
     parser.add_argument("--package-name", required=True)
     parser.add_argument("--payload", required=True, type=Path)
     parser.add_argument("--expanded-bytes", required=True, type=int)
-    parser.add_argument("--unpacker", required=True, type=Path)
+    parser.add_argument("--unpacker", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    if args.expanded_bytes <= 0 or not args.payload.stat().st_size or not args.unpacker.stat().st_size:
-        parser.error("A nonempty payload, unpacker and expanded payload size are required")
+    if (args.platform == "linux-x86_64") != bool(args.unpacker):
+        parser.error("The Linux runfile requires an unpacker. Darwin uses system tar.")
+    if args.expanded_bytes <= 0 or not args.payload.stat().st_size or (args.unpacker and not args.unpacker.stat().st_size):
+        parser.error("A nonempty payload and a positive expanded payload size are required")
     for value in (args.version, args.package_name):
         if not value or value in (".", "..") or any(
             not (character.isascii() and (character.isalnum() or character in "._-"))

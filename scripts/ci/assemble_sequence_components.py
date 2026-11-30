@@ -17,6 +17,8 @@ def assemble(target):
         raise ValueError('Component platforms differ')
     combined = dict(platform=manifests[0]['platform'], commands={}, files=[], sha256={}, notices=[], citations=[])
     for manifest in manifests:
+        if manifest.get('macosModDotPlotMinimum'):
+            combined['macosModDotPlotMinimum'] = manifest['macosModDotPlotMinimum']
         if set(combined['files']) & set(manifest['files']) or set(combined['commands']) & set(manifest['commands']):
             raise ValueError('Component file or command collision')
         for key in ('commands', 'sha256'):

@@ -70,6 +70,10 @@ def merge(source, target):
             raise ValueError('Unsafe existing payload file path: ' + name)
     base['sha256'] = {name: digest(target / name) for name in base['files']}
     base['sequencePayloadSha256'] = hashlib.sha256(manifest_bytes).hexdigest()
+    if 'macosModDotPlotMinimum' in extra:
+        base['macosModDotPlotMinimum'] = extra['macosModDotPlotMinimum']
+    else:
+        base.pop('macosModDotPlotMinimum', None)
     temporary = path.with_suffix('.json.tmp')
     temporary.write_text(json.dumps(base, indent=2), encoding='utf-8')
     temporary.replace(path)

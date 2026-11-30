@@ -9,6 +9,10 @@ from pathlib import Path
 def verify(root, component='all'):
     root = root.resolve()
     manifest = json.loads((root / 'manifest.json').read_text())
+    if 'macosModDotPlotMinimum' in manifest:
+        if (manifest['macosModDotPlotMinimum'] != '12.3' or manifest['platform'] != 'darwin' or
+                not {'moddotplot', 'hict-moddotplot'} <= manifest['commands'].keys()):
+            raise ValueError('Invalid macOS ModDotPlot minimum')
     files = manifest['files']
     if not files or len(files) != len(set(files)):
         raise ValueError('Empty or duplicate payload inventory')

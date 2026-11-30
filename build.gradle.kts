@@ -764,13 +764,11 @@ nativeProcessingVariants.forEach { variant ->
     val compilerFlavor = nativeProcessingCompilerFlavor(compilerExecutable)
     val macosDeploymentTarget = providers.environmentVariable("MACOSX_DEPLOYMENT_TARGET")
       .orElse(providers.environmentVariable("MACOS_DEPLOYMENT_TARGET"))
-      .orElse("12.3").get()
+      .orElse("12.0").get()
     if (platformDirectory == "macos_64") {
       require(Regex("[0-9]+\\.[0-9]+(\\.[0-9]+)?").matches(macosDeploymentTarget) &&
-        (macosDeploymentTarget.substringBefore('.').toInt() > 12 ||
-          (macosDeploymentTarget.substringBefore('.').toInt() == 12 &&
-            macosDeploymentTarget.split('.')[1].toInt() >= 3))) {
-        "HiCT requires a macOS deployment target of 12.3 or newer."
+        macosDeploymentTarget.substringBefore('.').toInt() >= 12) {
+        "HiCT requires a macOS deployment target of 12.0 or newer."
       }
       val legacyTarget = providers.environmentVariable("MACOS_DEPLOYMENT_TARGET").orNull
       require(legacyTarget == null || legacyTarget == macosDeploymentTarget) {
