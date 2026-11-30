@@ -50,6 +50,7 @@ def main():
         HICT_LOG_LEVEL="WARN",
         TILE_SIZE="512",
         HICT_TEST_PRIVATE_DISPLAY="1",
+        HICT_LAUNCHER_NO_FIRST_RUN="1",
         HICT_JAR_PATH=str(jar),
     )
     xvfb_env = env.copy()

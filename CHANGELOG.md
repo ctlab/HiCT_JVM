@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let the Launcher choose install or portable mode on first start and manage installed versions and shortcuts in Settings.
+
 - Install HiCT per user on Windows, macOS and Linux, with version switching, shortcuts and uninstall that keeps your data folder.
 
 - Verify ECDSA release signatures with recovery-signed HiCT keyrings across the Launcher and installer toolchains.

@@ -90,7 +90,10 @@ int main(int argc, char** argv) {
       package = root / "versions" / version;
       if (std::getenv("DATA_DIR") == nullptr) {
         auto data = line(root / "data" / version);
-        if (!data.empty()) setenv("DATA_DIR", data.c_str(), 1);
+        if (!data.empty()) {
+          setenv("DATA_DIR", data.c_str(), 1);
+          setenv("HICT_LAUNCHER_DEFAULT_DATA_DIR", "1", 1);
+        }
       }
       if (std::getenv("HICT_LAUNCHER_CONFIG") == nullptr) {
         setenv("HICT_LAUNCHER_CONFIG", (root / "settings/launcher.properties").c_str(), 1);

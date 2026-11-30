@@ -250,12 +250,17 @@ if [ -z "${DATA_DIR:-}" ]; then
   export DATA_DIR
 fi
 case "${1:-}" in
-  install|--install|uninstall|--uninstall|use-version|list-versions|install-status)
+  launcher|install|--install|uninstall|--uninstall|use-version|list-versions|install-status)
     export HICT_APP_HOME="${APP_HOME}"
     exec "${LOADER}" --library-path "${LIB_PATH}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
       "${JAVA_BIN}" -jar "${APP_HOME}/lib/hict.jar" "$@"
     ;;
 esac
+if [ "$#" -eq 0 ] && [ "${HICT_LAUNCHER_MODE:-gui}" = gui ] && [ -n "${DISPLAY:-${WAYLAND_DISPLAY:-}}" ]; then
+  export HICT_APP_HOME="${APP_HOME}" HICT_LAUNCHER_MODE=gui
+  exec "${LOADER}" --library-path "${LIB_PATH}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
+    "${JAVA_BIN}" -jar "${APP_HOME}/lib/hict.jar" "$@"
+fi
 mkdir -p "${DATA_DIR}"
 cd "${DATA_DIR}"
 DATA_DIR="$(pwd -P)"

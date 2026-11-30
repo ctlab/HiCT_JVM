@@ -120,7 +120,11 @@ public final class SignatureVerifier {
     }
   }
 
-  static String fingerprint(byte[] spki) throws GeneralSecurityException {
-    return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(spki));
+  public static String fingerprint(byte[] spki) {
+    try {
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(spki));
+    } catch (java.security.NoSuchAlgorithmException unavailable) {
+      throw new IllegalStateException("The Java runtime has no SHA-256 provider", unavailable);
+    }
   }
 }

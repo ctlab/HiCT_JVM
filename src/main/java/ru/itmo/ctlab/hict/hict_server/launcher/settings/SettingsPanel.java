@@ -67,6 +67,7 @@ public final class SettingsPanel extends JPanel {
   private final JButton save = new JButton("Save");
   private final JButton resetPage = new JButton("Restore defaults on this page");
   private final JPanel pageHost = new JPanel(new BorderLayout());
+  private final JPanel footer = new JPanel(new CardLayout());
   private final Map<Page, JComponent> extraPages = new EnumMap<>(Page.class);
   private Page page = Page.GENERAL;
   private boolean selectingPage;
@@ -134,7 +135,13 @@ public final class SettingsPanel extends JPanel {
     body.add(pageHost, BorderLayout.CENTER);
     add(navigation, BorderLayout.NORTH);
     add(body, BorderLayout.CENTER);
-    add(createActions(), BorderLayout.SOUTH);
+    footer.add(createActions(), "settings");
+    var closeRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+    var closeDetails = new JButton("Close");
+    closeDetails.addActionListener(event -> context.cancel().run());
+    closeRow.add(closeDetails);
+    footer.add(closeRow, "close");
+    add(footer, BorderLayout.SOUTH);
     sizeNavigation();
     render();
   }
@@ -296,6 +303,17 @@ public final class SettingsPanel extends JPanel {
       (page == Page.UPDATES || page == Page.INSTALLATION)) {
       form.add(wrapped(page == Page.UPDATES ? "Updates are not set up for this build." : "HiCT runs in portable mode."));
     }
+    if (!filter.isEmpty()) {
+      for (Page candidate : extraPages.keySet()) {
+        if (!candidate.toString().toLowerCase(Locale.ROOT).contains(filter)) continue;
+        var shortcut = new JButton(candidate.toString());
+        shortcut.addActionListener(event -> {
+          search.setText("");
+          changePage(candidate);
+        });
+        form.add(shortcut);
+      }
+    }
     var content = new ScrollableWidthPanel(new BorderLayout());
     content.add(form.panel(), BorderLayout.NORTH);
     var scroll = ScrollableWidthPanel.scroll(content);
@@ -305,6 +323,8 @@ public final class SettingsPanel extends JPanel {
     pageHost.repaint();
     resetPage.setEnabled(filter.isEmpty());
     refreshSave();
+    ((CardLayout) footer.getLayout()).show(footer, filter.isEmpty() && page == Page.INSTALLATION
+      && extraPages.containsKey(page) && !changed() ? "close" : "settings");
   }
 
   private static boolean matches(SettingDescriptor setting, String value) {

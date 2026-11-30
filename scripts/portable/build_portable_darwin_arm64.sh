@@ -363,7 +363,9 @@ int main(int argc, char* argv[]) {
   const std::string bin_dir = parent_dir(exe_path);
   const std::string app_home = parent_dir(bin_dir);
   const std::string command = argc > 1 ? argv[1] : "";
-  const bool managing = command == "install" || command == "--install" || command == "uninstall"
+  const auto* mode = std::getenv("HICT_LAUNCHER_MODE");
+  const bool launcher_only = command == "launcher" || (argc == 1 && (mode == nullptr || std::string(mode) == "gui"));
+  const bool managing = launcher_only || command == "install" || command == "--install" || command == "uninstall"
     || command == "--uninstall" || command == "use-version"
     || command == "list-versions" || command == "install-status";
   const std::string data_dir = selected_data_dir(app_home);

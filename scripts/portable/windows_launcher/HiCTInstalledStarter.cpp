@@ -76,7 +76,7 @@ static int launch(const fs::path& file, const std::vector<std::wstring>& argumen
 static int finish_uninstall(const fs::path& root, DWORD launcher_pid) {
   const auto marker = root / L".pending-uninstall";
   if (launcher_pid == 0 || !fs::is_regular_file(fs::symlink_status(marker))
-      || fs::path(utf8_line(marker)) != fs::canonical(root)) return 8;
+      || !fs::equivalent(fs::path(utf8_line(marker)), root)) return 8;
   HANDLE launcher = OpenProcess(SYNCHRONIZE, FALSE, launcher_pid);
   if (launcher != nullptr) {
     DWORD result = WaitForSingleObject(launcher, INFINITE);
@@ -148,7 +148,10 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (env(L"DATA_DIR").empty()) {
       const auto data = utf8_line(root / L"data" / version);
-      if (!data.empty()) SetEnvironmentVariableW(L"DATA_DIR", data.c_str());
+      if (!data.empty()) {
+        SetEnvironmentVariableW(L"DATA_DIR", data.c_str());
+        SetEnvironmentVariableW(L"HICT_LAUNCHER_DEFAULT_DATA_DIR", L"1");
+      }
     }
     auto roaming = env(L"APPDATA");
     if (!roaming.empty() && env(L"HICT_LAUNCHER_CONFIG").empty()) {
@@ -156,7 +159,11 @@ int wmain(int argc, wchar_t** argv) {
       SetEnvironmentVariableW(L"HICT_LAUNCHER_CONFIG", config.c_str());
     }
     std::vector<std::wstring> arguments;
-    for (int index = 1; index < argc; ++index) arguments.emplace_back(argv[index]);
+    if (argc == 2 && std::wstring(argv[1]) == L"--uninstall") {
+      arguments = {L"launcher", L"--uninstall"};
+    } else {
+      for (int index = 1; index < argc; ++index) arguments.emplace_back(argv[index]);
+    }
     return launch(executable, arguments);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

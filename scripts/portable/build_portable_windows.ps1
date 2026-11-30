@@ -570,6 +570,9 @@ if not defined HICT_BIND_HOST (
 )
 
 if "%~1"=="--version" goto :Version
+if "%~1"=="" if not defined HICT_LAUNCHER_MODE set "HICT_LAUNCHER_MODE=gui"
+if "%~1"=="" if "%HICT_LAUNCHER_MODE%"=="gui" goto :Version
+if "%~1"=="launcher" goto :Version
 for %%G in (install --install uninstall --uninstall use-version list-versions install-status) do if "%~1"=="%%G" goto :Version
 call :WarnWebView2IfNeeded
 
@@ -580,9 +583,6 @@ if errorlevel 1 (
   exit /b 1
 )
 
-if "%~1"=="" if not defined HICT_LAUNCHER_MODE (
-  set "HICT_LAUNCHER_MODE=gui"
-)
 "%APP_HOME%\bin\hict-cli.exe" %*
 set "HICT_EXIT_CODE=%ERRORLEVEL%"
 popd >nul 2>nul

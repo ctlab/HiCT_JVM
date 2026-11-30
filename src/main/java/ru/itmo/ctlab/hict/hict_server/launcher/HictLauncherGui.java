@@ -31,6 +31,8 @@ import ru.itmo.ctlab.hict.hict_server.launcher.core.LauncherSettingsStore;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.NativeBackends;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess.SessionStatus;
+import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallationDialogs;
+import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.FormBuilder;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherIcon;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.PathField;
@@ -133,8 +135,12 @@ public final class HictLauncherGui {
   }
 
   public static void launchAndBlock() throws InterruptedException {
+    launchAndBlock(false);
+  }
+
+  public static void launchAndBlock(boolean uninstallRequested) throws InterruptedException {
     final var closed = new CountDownLatch(1);
-    SwingUtilities.invokeLater(() -> new LauncherWindow(closed).showWindow());
+    SwingUtilities.invokeLater(() -> new LauncherWindow(closed, uninstallRequested).showWindow());
     closed.await();
   }
 
@@ -229,7 +235,9 @@ public final class HictLauncherGui {
       .filter(SettingDescriptor::isEnvironmentSetting).toList();
 
     private final CountDownLatch closed;
+    private final boolean uninstallRequested;
     private final Path appHome;
+    private final LauncherInstallation installation;
     private final Path jarPath;
     private final String launcherVersion;
     private final Path browserPayloadRoot;
@@ -241,6 +249,7 @@ public final class HictLauncherGui {
     private final Properties settings = new Properties();
 
     private JFrame frame;
+    private InstallationDialogs installationDialogs;
     private JDialog settingsWindow;
     private final ToolVersionProbe toolVersionProbe = new ToolVersionProbe();
     private NativeProcessingMode nativeProcessingMode;
@@ -282,8 +291,14 @@ public final class HictLauncherGui {
     private String settingsMigrationNotice = "";
 
     LauncherWindow(final CountDownLatch closed) {
+      this(closed, false);
+    }
+
+    LauncherWindow(final CountDownLatch closed, boolean uninstallRequested) {
       this.closed = closed;
+      this.uninstallRequested = uninstallRequested;
       this.appHome = detectAppHome();
+      this.installation = new LauncherInstallation(this.appHome);
       this.jarPath = detectJarPath(this.appHome);
       this.launcherVersion = detectLauncherVersion(this.appHome);
       this.browserPayloadRoot = detectBrowserPayloadRoot(this.appHome);
@@ -314,6 +329,9 @@ public final class HictLauncherGui {
       this.frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
       this.frame.setMinimumSize(new Dimension(480, 400));
       this.frame.setPreferredSize(new Dimension(560, 430));
+      this.installationDialogs = new InstallationDialogs(this.frame, this.installation,
+        () -> safeNormalizePath(getFieldValue("DATA_DIR")), this::suggestedPortableDataDirectory,
+        this::chooseInstallationData, () -> !isProcessAlive(), () -> shutdownAndClose(false));
       this.frame.setContentPane(createMainPanel());
       configureShortcuts();
       this.frame.addWindowListener(new WindowAdapter() {
@@ -353,12 +371,14 @@ public final class HictLauncherGui {
       } else {
         appendLauncherLog("Bundled browsers detected: " + BrowserBundles.browserBundleNames(this.browserBundles));
       }
+      this.installationDialogs.opened(this.uninstallRequested);
     }
 
     JPanel createMainPanel() {
       var panel = new JPanel(new BorderLayout(0, 8));
       panel.add(createHeader(), BorderLayout.NORTH);
       panel.add(createCenter(), BorderLayout.CENTER);
+      if (this.installationDialogs != null) panel.add(this.installationDialogs.footer(), BorderLayout.SOUTH);
       return panel;
     }
 
@@ -795,6 +815,8 @@ public final class HictLauncherGui {
       var dialog = new JDialog(this.frame, "HiCT Settings", false);
       this.settingsWindow = dialog;
       var panel = createSettingsPanel(dialog::dispose);
+      if (this.installationDialogs != null) panel.setPageContent(SettingDescriptor.Page.INSTALLATION,
+        this.installationDialogs.settingsPage(dialog));
       dialog.setContentPane(panel);
       dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
       dialog.getRootPane().setDefaultButton(panel.saveButton());
@@ -1833,11 +1855,15 @@ public final class HictLauncherGui {
     }
 
     private void shutdownAndClose() {
+      shutdownAndClose(true);
+    }
+
+    private void shutdownAndClose(boolean save) {
       if (this.closing) {
         return;
       }
       this.closing = true;
-      saveSettings();
+      if (save) saveSettings();
       if (this.statusTimer != null) {
         this.statusTimer.stop();
       }
@@ -2140,6 +2166,9 @@ public final class HictLauncherGui {
     private String resolveInitialValue(final SettingDescriptor spec) {
       String env = environmentValue(spec.key());
       if (env != null) return env;
+      if ("DATA_DIR".equals(spec.key()) && "1".equals(System.getenv("HICT_LAUNCHER_SELECTED_DATA_DIR"))) {
+        return defaultDataDir().toString();
+      }
       String saved = "HICT_PORT".equals(spec.key())
         ? this.settings.getProperty(spec.key(), this.settings.getProperty("WEBUI_PORT"))
         : this.settings.getProperty(spec.key());
@@ -2172,14 +2201,29 @@ public final class HictLauncherGui {
       return this.appHome;
     }
 
+    private Path suggestedPortableDataDirectory() {
+      String suggested = firstNonBlank(System.getenv("HICT_PORTABLE_DATA_DIR"));
+      return suggested == null ? this.appHome : normalizePath(suggested);
+    }
+
+    private void chooseInstallationData(Path selected) {
+      this.fields.get("DATA_DIR").setText(selected.toString());
+      this.dataFolderPath.setPath(selected.toString());
+    }
+
     private void loadSettings() {
       final var configPath = settingsPath();
-      if (!Files.isRegularFile(configPath)) {
+      Path readable = configPath;
+      if (!Files.isRegularFile(configPath) && this.installation.canInstall()
+        && configPath.equals(installedSettingsPath())) {
+        readable = defaultDataDir().resolve(".hict-launcher.properties");
+      }
+      if (!Files.isRegularFile(readable)) {
         this.settings.setProperty(SETTINGS_APP_VERSION_KEY, this.launcherVersion);
         return;
       }
       try {
-        LauncherSettingsStore.read(configPath, this.settings);
+        LauncherSettingsStore.read(readable, this.settings);
         sanitizeSettingsForCurrentPackage(configPath);
       } catch (final IOException ex) {
         appendLogEarly("Could not load launcher settings from " + configPath + ": " + ex.getMessage());
@@ -2220,6 +2264,7 @@ public final class HictLauncherGui {
 
     private void persistSettingsMigration(final Path configPath) {
       try {
+        Files.createDirectories(configPath.getParent());
         LauncherSettingsStore.write(configPath, this.settings);
       } catch (final IOException ex) {
         appendLogEarly("Could not persist launcher settings migration to " + configPath + ": " + ex.getMessage());
@@ -2284,7 +2329,16 @@ public final class HictLauncherGui {
     }
 
     private Path settingsPath() {
+      if (this.installation.canInstall() && firstNonBlank(System.getenv("HICT_LAUNCHER_CONFIG")) == null) {
+        Path existingPortableSettings = defaultDataDir().resolve(".hict-launcher.properties");
+        if (!this.installation.installed() && Files.isRegularFile(existingPortableSettings)) return existingPortableSettings;
+        return installedSettingsPath();
+      }
       return LauncherSettingsStore.path(defaultDataDir());
+    }
+
+    private Path installedSettingsPath() {
+      return this.installation.manager().paths().config().resolve("launcher.properties");
     }
 
     private void appendLog(final String message) {

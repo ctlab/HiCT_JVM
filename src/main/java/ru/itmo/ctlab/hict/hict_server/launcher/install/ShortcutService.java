@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import static ru.itmo.ctlab.hict.hict_server.launcher.install.InstallManager.State;
 
@@ -30,18 +31,23 @@ final class ShortcutService {
 
   List<String> create(Path root, Path versionDir, String version, Path data, InstallManager.Options options,
                       Consumer<InstallManager.StepResult> progress) {
+    return create(root, versionDir, version, data, options, true, progress);
+  }
+
+  List<String> create(Path root, Path versionDir, String version, Path data, InstallManager.Options options,
+                      boolean core, Consumer<InstallManager.StepResult> progress) {
     var pathsCreated = new ArrayList<String>();
     switch (paths.platform()) {
-      case LINUX -> linux(root, data, options, progress, pathsCreated);
+      case LINUX -> linux(root, data, options, core, progress, pathsCreated);
       case MAC -> mac(root, versionDir, data, options, progress, pathsCreated);
-      case WINDOWS -> windows(root, versionDir, version, data, options, progress, pathsCreated);
+      case WINDOWS -> windows(root, versionDir, version, data, options, core, progress, pathsCreated);
     }
     return List.copyOf(pathsCreated);
   }
 
-  private void linux(Path root, Path data, InstallManager.Options options, Consumer<InstallManager.StepResult> progress,
+  private void linux(Path root, Path data, InstallManager.Options options, boolean core, Consumer<InstallManager.StepResult> progress,
                      List<String> recorded) {
-    attempt("HiCT command", recorded, progress, () -> {
+    if (core) attempt("HiCT command", recorded, progress, () -> {
       Path launcher = root.resolve("hict");
       InstallManager.writeAtomic(launcher, linuxStarter());
       makeExecutable(launcher);
@@ -107,7 +113,7 @@ final class ShortcutService {
                    Consumer<InstallManager.StepResult> progress, List<String> recorded) {
     Path app = paths.applications().resolve("HiCT.app");
     Path owner = root.resolve(".mac-app-installed");
-    attempt("Applications shortcut", recorded, progress, () -> {
+    if (options.menu()) attempt("Applications shortcut", recorded, progress, () -> {
       Path source = versionDir.resolve("HiCT.app");
       if (!Files.isDirectory(source) || intersectsData(app, data)) return null;
       Files.createDirectories(paths.applications());
@@ -126,6 +132,9 @@ final class ShortcutService {
       attempt("Desktop shortcut", recorded, progress, () -> isWritableDirectory(paths.desktop())
         && !InstallManager.absoluteThroughExistingParents(paths.desktop()).startsWith(data)
         ? link(paths.desktop().resolve("HiCT"), app) : null);
+    }
+    if (options.dock() && !Files.isDirectory(app)) {
+      progress.accept(new InstallManager.StepResult(State.SKIPPED, "Add HiCT to Applications to keep it in the Dock."));
     }
     if (options.dock() && Files.isDirectory(app)) {
       String domain = dockDomain();
@@ -151,10 +160,10 @@ final class ShortcutService {
     }
   }
 
-  private void windows(Path root, Path versionDir, String version, Path data, InstallManager.Options options,
+  private void windows(Path root, Path versionDir, String version, Path data, InstallManager.Options options, boolean core,
                        Consumer<InstallManager.StepResult> progress, List<String> recorded) {
     Path launcher = root.resolve("HiCT.exe");
-    attempt("Windows starter", recorded, progress, () -> {
+    if (core) attempt("Windows starter", recorded, progress, () -> {
       Path source = versionDir.resolve("bin/HiCT-starter.exe");
       if (!Files.isRegularFile(source) || Files.isSymbolicLink(launcher)) return null;
       if (!Files.exists(launcher)) Files.copy(source, launcher);
@@ -163,6 +172,7 @@ final class ShortcutService {
     if (Files.isRegularFile(launcher)) {
       if (options.menu()) createWindowsLink("Start menu shortcut", "Programs", paths.menu(), launcher, data, recorded, progress);
       if (options.desktop()) createWindowsLink("Desktop shortcut", "DesktopDirectory", paths.desktop(), launcher, data, recorded, progress);
+      if (!core) return;
       Path marker = root.resolve(".windows-uninstall");
       attempt("Windows Apps entry", recorded, progress, () -> {
         String key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiCT";
@@ -210,6 +220,11 @@ final class ShortcutService {
   }
 
   void remove(Path root, JsonObject registry, boolean deferred, Consumer<InstallManager.StepResult> progress) {
+    remove(root, registry, deferred, ignored -> true, progress);
+  }
+
+  void remove(Path root, JsonObject registry, boolean deferred, Predicate<String> selection,
+              Consumer<InstallManager.StepResult> progress) {
     var records = new LinkedHashSet<String>();
     var dataDirectories = new LinkedHashSet<Path>();
     for (String version : registry.fieldNames()) {
@@ -222,6 +237,7 @@ final class ShortcutService {
       }
     }
     for (String record : records.stream().sorted(java.util.Comparator.reverseOrder()).toList()) {
+      if (!selection.test(record)) continue;
       try {
         if (record.startsWith("dock:")) {
           removeDock(record.substring(5));
@@ -245,6 +261,22 @@ final class ShortcutService {
         progress.accept(new InstallManager.StepResult(State.FAILED, "Could not remove a HiCT shortcut: " + failure.getMessage()));
       }
     }
+  }
+
+  boolean matches(String record, InstallManager.Shortcut shortcut) {
+    if (record.startsWith("dock:")) return shortcut == InstallManager.Shortcut.DOCK;
+    Path path = Path.of(record);
+    return switch (paths.platform()) {
+      case LINUX -> shortcut == InstallManager.Shortcut.DESKTOP ? path.getFileName().toString().equals("HiCT.desktop")
+        : shortcut == InstallManager.Shortcut.MENU && (path.getFileName().toString().equals("hict.desktop") || path.startsWith(paths.icons()));
+      case MAC -> shortcut == InstallManager.Shortcut.DESKTOP ? path.equals(paths.desktop().resolve("HiCT"))
+        : shortcut == InstallManager.Shortcut.MENU && path.equals(paths.applications().resolve("HiCT.app"));
+      case WINDOWS -> {
+        if (!path.getFileName().toString().equalsIgnoreCase("HiCT.lnk") || shortcut == InstallManager.Shortcut.DOCK) yield false;
+        boolean menu = path.startsWith(paths.menu()) || path.toString().toLowerCase(java.util.Locale.ROOT).contains("\\start menu\\");
+        yield menu == (shortcut == InstallManager.Shortcut.MENU);
+      }
+    };
   }
 
   private static boolean intersectsData(Path path, Path data) throws IOException {
@@ -395,7 +427,8 @@ final class ShortcutService {
       fi
       if [ -z "${DATA_DIR:-}" ] && [ -f "$root/data/$version" ]; then
           IFS= read -r DATA_DIR < "$root/data/$version"
-          export DATA_DIR
+          HICT_LAUNCHER_DEFAULT_DATA_DIR=1
+          export DATA_DIR HICT_LAUNCHER_DEFAULT_DATA_DIR
       fi
       HICT_LAUNCHER_CONFIG=${HICT_LAUNCHER_CONFIG:-"${XDG_CONFIG_HOME:-"$HOME/.config"}/HiCT/launcher.properties"}
       export HICT_LAUNCHER_CONFIG

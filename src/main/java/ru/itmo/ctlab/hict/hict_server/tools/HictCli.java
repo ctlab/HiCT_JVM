@@ -397,12 +397,15 @@ public class HictCli implements Runnable {
     description = "Open the portable graphical launcher."
   )
   static class LauncherGui implements Callable<Integer> {
+    @Option(names = "--uninstall", hidden = true)
+    private boolean uninstall;
+
     @Override
     public Integer call() throws Exception {
       if (GraphicsEnvironment.isHeadless()) {
         throw new IllegalStateException("Cannot open the graphical launcher in a headless environment.");
       }
-      HictLauncherGui.launchAndBlock();
+      HictLauncherGui.launchAndBlock(uninstall);
       return 0;
     }
   }

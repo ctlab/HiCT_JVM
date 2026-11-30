@@ -1,6 +1,7 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.install;
 
 import io.vertx.core.json.JsonObject;
+import io.vertx.core.json.JsonArray;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.KeyringVerifier;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.SignatureVerifier;
 
@@ -23,11 +24,14 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.GeneralSecurityException;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 public final class InstallManager {
   public enum State { OK, SKIPPED, FAILED }
+  public enum Shortcut { MENU, DOCK, DESKTOP }
 
   public record StepResult(State state, String message) {}
 
@@ -38,6 +42,8 @@ public final class InstallManager {
   }
 
   public record Status(Path root, String current, String previous, List<String> versions, Path dataDirectory) {}
+  public record VersionDetails(String version, Instant installedAt) {}
+  public record Details(Status status, List<VersionDetails> versions, Set<Shortcut> shortcuts, long currentBytes) {}
 
   public static final class Failure extends IOException {
     private final int exitCode;
@@ -98,6 +104,65 @@ public final class InstallManager {
     return locked(InstallManager::snapshot);
   }
 
+  public Details details() throws IOException {
+    if (!Files.isDirectory(paths.root().resolve("versions"), LinkOption.NOFOLLOW_LINKS)) {
+      return new Details(status(), List.of(), Set.of(), 0);
+    }
+    return locked(root -> {
+      Status status = snapshot(root);
+      var registry = json(root.resolve("install-state.json"));
+      var versions = status.versions().stream().map(version -> {
+        String date = registry.getJsonObject(version, new JsonObject()).getString("installedAt");
+        return new VersionDetails(version, date == null ? null : Instant.parse(date));
+      }).toList();
+      var present = EnumSet.noneOf(Shortcut.class);
+      for (String version : registry.fieldNames()) {
+        for (Object value : registry.getJsonObject(version).getJsonArray("shortcuts", new JsonArray())) {
+          if (value instanceof String record) {
+            for (Shortcut shortcut : Shortcut.values()) {
+              if (shortcuts.matches(record, shortcut)) present.add(shortcut);
+            }
+          }
+        }
+      }
+      long bytes = status.current() == null ? 0 : packageSize(versionPath(root, status.current()));
+      return new Details(status, versions, Set.copyOf(present), bytes);
+    });
+  }
+
+  public void setShortcut(Shortcut shortcut, boolean enabled, Consumer<StepResult> progress) throws IOException {
+    locked(root -> {
+      Status status = snapshot(root);
+      String version = status.current();
+      if (version == null) throw new Failure(8, "HiCT is not installed for this user.");
+      Path registry = root.resolve("install-state.json");
+      JsonObject state = json(registry);
+      if (enabled) {
+        var options = new Options(status.dataDirectory(), shortcut == Shortcut.DOCK, shortcut == Shortcut.DESKTOP,
+          shortcut == Shortcut.MENU, true);
+        var records = shortcuts.create(root, versionPath(root, version), version, status.dataDirectory(), options, false, progress);
+        var entry = state.getJsonObject(version);
+        entry.put("shortcuts", ShortcutService.mergeRecords(entry, new JsonObject().put("shortcuts", new JsonArray(records))));
+      } else {
+        var failed = new java.util.concurrent.atomic.AtomicBoolean();
+        shortcuts.remove(root, state, false, record -> shortcuts.matches(record, shortcut), result -> {
+          if (result.state() == State.FAILED) failed.set(true);
+          progress.accept(result);
+        });
+        if (failed.get()) return null;
+        for (String installed : state.fieldNames()) {
+          JsonObject entry = state.getJsonObject(installed);
+          var retained = entry.getJsonArray("shortcuts", new JsonArray()).stream()
+            .filter(value -> !(value instanceof String record) || !shortcuts.matches(record, shortcut)).toList();
+          entry.put("shortcuts", new JsonArray(retained));
+        }
+        progress.accept(new StepResult(State.OK, "Shortcut removed."));
+      }
+      writeAtomic(registry, state.encodePrettily() + "\n");
+      return null;
+    });
+  }
+
   public Status install(Path source, Options options, Consumer<StepResult> progress) throws IOException {
     return install(source, options, null, progress);
   }
@@ -141,6 +206,19 @@ public final class InstallManager {
       if (version.equals(pointer(root, "previous"))) Files.deleteIfExists(root.resolve("previous"));
       return snapshot(root);
     });
+  }
+
+  public void keepThreeVersions() throws IOException {
+    Status state = status();
+    var retained = new java.util.LinkedHashSet<String>();
+    if (state.current() != null) retained.add(state.current());
+    if (state.previous() != null && state.versions().contains(state.previous())) retained.add(state.previous());
+    for (String version : state.versions()) {
+      if (retained.size() < 3) retained.add(version);
+    }
+    for (String version : state.versions()) {
+      if (!retained.contains(version)) removeVersion(version);
+    }
   }
 
   public void uninstall(Path keepPortableCopy, boolean removeSettings, Consumer<StepResult> progress) throws IOException {
@@ -367,7 +445,7 @@ public final class InstallManager {
         progress.accept(new StepResult(State.FAILED, "Could not delete the previous backup: " + failure.getMessage()));
       }
     }
-    progress.accept(new StepResult(State.OK, "HiCT " + version + " is installed."));
+    progress.accept(new StepResult(State.OK, "HiCT " + version + " copied to " + target));
     var installed = shortcuts.create(root, target, version, data, options, progress);
     var entry = metadata.getJsonObject(version);
     entry.put("shortcuts", ShortcutService.mergeRecords(entry,

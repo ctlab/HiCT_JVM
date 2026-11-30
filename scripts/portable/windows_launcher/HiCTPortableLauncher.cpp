@@ -854,6 +854,11 @@ bool managesInstallation(const std::vector<std::wstring> &args) {
       || command == L"list-versions" || command == L"install-status";
 }
 
+bool startsLauncher(const std::vector<std::wstring> &args) {
+  return args.empty() ? getEnvironmentVariableValue(L"HICT_LAUNCHER_MODE") == L"gui"
+    : args.front() == L"launcher" || (args.front() == L"--portable" && args.size() == 1);
+}
+
 int startJava(const std::wstring &appHome, const std::wstring &dataDir,
               const std::vector<std::wstring> &args, bool chooseFallback) {
   const auto java = joinPath(appHome, L"runtime\\bin\\java.exe");
@@ -862,7 +867,7 @@ int startJava(const std::wstring &appHome, const std::wstring &dataDir,
   const auto command = quoteArg(java) + L" -XX:MaxRAMPercentage=50.0";
   SetEnvironmentVariableW(L"HICT_APP_HOME", appHome.c_str());
   SetEnvironmentVariableW(L"HICT_JAR_PATH", jar.c_str());
-  if (managesInstallation(args)) {
+  if (managesInstallation(args) || startsLauncher(args)) {
     return runProcess(command + L" " + configuredOptions + javaJarWithArguments(jar, args), L"");
   }
   if (args.size() == 1 && args.front() == L"--version") {
@@ -947,11 +952,11 @@ int run() {
   const auto jar = joinPath(appHome, L"lib\\hict.jar");
 
   const auto dataDir = getDataDirectory(selfPath);
-  createDirectories(dataDir);
   SetEnvironmentVariableW(L"HICT_APP_HOME", appHome.c_str());
   SetEnvironmentVariableW(L"HICT_JAR_PATH", jar.c_str());
   defaultEnvironment(L"HICT_BIND_HOST", L"127.0.0.1");
   if (args.empty()) defaultEnvironment(L"HICT_LAUNCHER_MODE", L"gui");
+  if (!startsLauncher(args)) createDirectories(dataDir);
   const auto webRoot = joinPath(appHome, L"webui");
   if (fileExists(joinPath(webRoot, L"index.html"))) defaultEnvironment(L"WEBUI_ROOT", webRoot);
   const auto tools = joinPath(appHome, L"toolchains\\windows_x86_64");

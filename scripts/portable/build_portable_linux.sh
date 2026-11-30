@@ -354,10 +354,13 @@ if [[ "$#" -eq 0 ]]; then
 fi
 
 case "${1:-}" in
-  install|--install|uninstall|--uninstall|use-version|list-versions|install-status)
+  launcher|install|--install|uninstall|--uninstall|use-version|list-versions|install-status)
     exec "${APP_HOME}/runtime/bin/java" -jar "${APP_HOME}/lib/hict.jar" "$@"
     ;;
 esac
+if [[ "$#" -eq 0 && "${HICT_LAUNCHER_MODE}" == gui && -n "${DISPLAY:-${WAYLAND_DISPLAY:-}}" ]]; then
+  exec "${APP_HOME}/runtime/bin/java" -jar "${APP_HOME}/lib/hict.jar" "$@"
+fi
 
 mkdir -p "${DATA_DIR}"
 cd "${DATA_DIR}"
