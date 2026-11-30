@@ -98,9 +98,9 @@ try {
   $env:TEMP = $env:TMP = Join-Path $config.Work "installed temp"
   New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
   Remove-Item Env:HICT_TEMP_DIR -ErrorAction SilentlyContinue
-  $desktop = Join-Path ([Environment]::GetFolderPath("DesktopDirectory")) "HiCT.lnk"
-  $startMenu = Join-Path ([Environment]::GetFolderPath("Programs")) "HiCT.lnk"
-  New-Item -ItemType Directory -Force -Path (Split-Path $desktop), (Split-Path $startMenu) | Out-Null
+  $desktop = Join-Path ([Environment]::GetFolderPath("DesktopDirectory", "DoNotVerify")) "HiCT.lnk"
+  $startMenu = Join-Path ([Environment]::GetFolderPath("Programs", "DoNotVerify")) "HiCT.lnk"
+  Write-Host "Expecting standard-user shortcuts at $desktop and $startMenu."
   $dataFilesBefore = @(Get-ChildItem -LiteralPath $config.Data -Recurse -Force | Select-Object -ExpandProperty FullName)
   & $config.Exe --install --data $config.Data
   if ($LASTEXITCODE -ne 0) { throw "Standard-user installation failed." }
@@ -136,6 +136,11 @@ try {
   $powershell51 = Join-Path $env:SystemRoot "System32/WindowsPowerShell/v1.0/powershell.exe"
   & $config.Python $config.InstallerTest --powershell $powershell51 --openssl $config.OpenSsl --scratch $config.Work
   if ($LASTEXITCODE -ne 0) { throw "One-line installer verification failed under Windows PowerShell 5.1." }
+}
+catch {
+  Write-Host $_.ToString()
+  Write-Host $_.ScriptStackTrace
+  throw
 }
 finally {
   Stop-Transcript

@@ -203,19 +203,23 @@ final class ShortcutService {
                                  Consumer<InstallManager.StepResult> progress) {
     attempt(label, recorded, progress, () -> {
       String result = runOptional(List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-        "$ErrorActionPreference='Stop'; $dir=[Environment]::GetFolderPath($env:HICT_SHORTCUT_FOLDER);"
+        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+          + "$dir=[Environment]::GetFolderPath($env:HICT_SHORTCUT_FOLDER,'DoNotVerify');"
           + "if (!$dir) { $dir=$env:HICT_SHORTCUT_FALLBACK };"
-          + "if (!(Test-Path -LiteralPath $dir -PathType Container)) { exit 3 };"
-          + "if ([IO.Path]::GetFullPath($dir).StartsWith($env:HICT_SHORTCUT_DATA+[IO.Path]::DirectorySeparatorChar,"
-          + "[StringComparison]::OrdinalIgnoreCase) -or $dir -eq $env:HICT_SHORTCUT_DATA) { exit 3 };"
+          + "$dir=[IO.Path]::GetFullPath($dir);"
+          + "if ($dir.StartsWith($env:HICT_SHORTCUT_DATA+[IO.Path]::DirectorySeparatorChar,"
+          + "[StringComparison]::OrdinalIgnoreCase) -or "
+          + "$dir.TrimEnd([IO.Path]::DirectorySeparatorChar) -eq $env:HICT_SHORTCUT_DATA) { exit 3 };"
+          + "[IO.Directory]::CreateDirectory($dir) | Out-Null;"
           + "$file=Join-Path $dir 'HiCT.lnk';"
           + "$shell=New-Object -ComObject WScript.Shell;"
           + "$link=$shell.CreateShortcut($file); $link.TargetPath=$env:HICT_SHORTCUT_TARGET;"
-          + "$link.WorkingDirectory=(Split-Path $env:HICT_SHORTCUT_TARGET); $link.Save(); $file"),
+          + "$link.WorkingDirectory=(Split-Path -LiteralPath $env:HICT_SHORTCUT_TARGET); $link.Save(); $file"),
         Map.of("HICT_SHORTCUT_FOLDER", folder, "HICT_SHORTCUT_TARGET", launcher.toString(),
           "HICT_SHORTCUT_FALLBACK", fallback.toString(), "HICT_SHORTCUT_DATA", data.toString()));
       if (result == null || result.isBlank()) return null;
-      return Path.of(result.strip());
+      Path link = Path.of(result.strip());
+      return Files.isRegularFile(link) ? link : null;
     });
   }
 
@@ -316,7 +320,8 @@ final class ShortcutService {
     }
     if (name.equals("HiCT.lnk") && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
       String resolved = runOptional(List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-        "(New-Object -ComObject WScript.Shell).CreateShortcut($env:HICT_SHORTCUT).TargetPath"),
+        "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+          + "(New-Object -ComObject WScript.Shell).CreateShortcut($env:HICT_SHORTCUT).TargetPath"),
         Map.of("HICT_SHORTCUT", file.toString()));
       return resolved != null && Path.of(resolved.strip()).equals(root.resolve("HiCT.exe"));
     }

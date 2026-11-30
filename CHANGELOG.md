@@ -16,6 +16,8 @@
 
 ### Install and update
 
+- Create missing Windows Start menu and Desktop folders when installing for the current user.
+
 - Trust the first recovery-signed keyring in the Launcher and terminal installers.
 
 - Check on Linux, macOS and Windows that every package and release staging job uses the same resolved version.
