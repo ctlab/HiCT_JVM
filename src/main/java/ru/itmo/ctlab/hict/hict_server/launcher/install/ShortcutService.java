@@ -25,6 +25,8 @@ final class ShortcutService {
   @FunctionalInterface
   interface Action { Path run() throws IOException; }
 
+  private static final String WINDOWS_APPS_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiCT";
+
   private final InstallPaths paths;
 
   ShortcutService(InstallPaths paths) { this.paths = paths; }
@@ -175,17 +177,22 @@ final class ShortcutService {
       if (!core) return;
       Path marker = root.resolve(".windows-uninstall");
       attempt("Windows Apps entry", recorded, progress, () -> {
-        String key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiCT";
-        for (var item : Map.of("DisplayName", "HiCT", "DisplayVersion", version, "Publisher", "HiCT developers",
-          "InstallLocation", root.toString(), "UninstallString", "\"" + launcher + "\" --uninstall").entrySet()) {
-          if (runOptional(List.of("reg", "add", key, "/v", item.getKey(), "/t", "REG_SZ", "/d", item.getValue(), "/f"),
-            Map.of()) == null) return null;
-        }
-        long sizeKiB = Math.min((InstallManager.packageSize(versionDir) + 1023) / 1024, 0xffffffffL);
-        for (var item : Map.of("NoModify", "1", "NoRepair", "1", "EstimatedSize", Long.toString(sizeKiB)).entrySet()) {
-          if (runOptional(List.of("reg", "add", key, "/v", item.getKey(), "/t", "REG_DWORD", "/d", item.getValue(), "/f"),
-            Map.of()) == null) return null;
-        }
+        long sizeKiB = Math.min((InstallManager.packageSize(versionDir) + 1023) / 1024, 0x7fffffffL);
+        String updated = runOptional(List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+          "$ErrorActionPreference='Stop';"
+            + "$key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($env:HICT_APPS_KEY);"
+            + "try {"
+            + "$key.SetValue('DisplayName','HiCT'); $key.SetValue('DisplayVersion',$env:HICT_APPS_VERSION);"
+            + "$key.SetValue('Publisher','HiCT developers'); $key.SetValue('InstallLocation',$env:HICT_APPS_ROOT);"
+            + "$quote=[string][char]34;"
+            + "$key.SetValue('UninstallString',($quote + $env:HICT_APPS_STARTER + $quote + ' --uninstall'));"
+            + "$key.SetValue('NoModify',1); $key.SetValue('NoRepair',1);"
+            + "$key.SetValue('EstimatedSize',[int]$env:HICT_APPS_SIZE);"
+            + "} finally { $key.Dispose() }"),
+          Map.of("HICT_APPS_KEY", WINDOWS_APPS_KEY, "HICT_APPS_ROOT", root.toString(),
+            "HICT_APPS_STARTER", launcher.toString(), "HICT_APPS_VERSION", version,
+            "HICT_APPS_SIZE", Long.toString(sizeKiB)));
+        if (updated == null) return null;
         Files.writeString(marker, root + "\n");
         return marker;
       });
@@ -342,13 +349,12 @@ final class ShortcutService {
   }
 
   private static void removeWindowsRegistration(Path root) {
-    String key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HiCT";
-    String registered = runOptional(List.of("reg", "query", key, "/v", "InstallLocation"), Map.of());
-    if (registered != null && registered.lines().map(line -> line.strip().split("\\s+", 3))
-      .anyMatch(parts -> parts.length == 3 && parts[0].equals("InstallLocation") && parts[1].equals("REG_SZ")
-        && Path.of(parts[2]).equals(root))) {
-      runOptional(List.of("reg", "delete", key, "/f"), Map.of());
-    }
+    runOptional(List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+      "$ErrorActionPreference='Stop'; $hive=[Microsoft.Win32.Registry]::CurrentUser;"
+        + "$key=$hive.OpenSubKey($env:HICT_APPS_KEY); if ($null -eq $key) { exit 0 };"
+        + "try { $root=$key.GetValue('InstallLocation') } finally { $key.Dispose() };"
+        + "if ($root -eq $env:HICT_APPS_ROOT) { $hive.DeleteSubKeyTree($env:HICT_APPS_KEY,$false) }"),
+      Map.of("HICT_APPS_KEY", WINDOWS_APPS_KEY, "HICT_APPS_ROOT", root.toString()));
   }
 
   private static void attempt(String name, List<String> recorded, Consumer<InstallManager.StepResult> progress, Action action) {

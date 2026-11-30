@@ -66,6 +66,7 @@ require_cmd grep
 require_cmd python3
 require_cmd clang++
 require_cmd codesign
+require_cmd install_name_tool
 
 JLINK="${JAVA_HOME:-}/bin/jlink"
 if [[ ! -x "${JLINK}" ]]; then
@@ -180,6 +181,7 @@ mkdir -p \
   "${ARTIFACT_DIR}"
 
 cp "${FAT_JAR}" "${APP_DIR}/lib/hict.jar"
+python3 "${SCRIPT_DIR}/relocate_flatlaf_macos.py" "${APP_DIR}/lib/hict.jar" "${DARWIN_ARCH}"
 archive_name="$(darwin_jhdf5_archive_name)"
 if [[ -f "${jhdf5_staging}/${archive_name}" ]]; then
   mv "${jhdf5_staging}/${archive_name}" "${APP_DIR}/lib/"
