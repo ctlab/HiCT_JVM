@@ -156,6 +156,7 @@ class OverlayFixture { public static void main(String[] a) {
         def moddotplot():
             import h5py
             versions = []
+            original_layer_id = None
             for iteration in range(2):
                 page.get_by_role('link', name='Tools', exact=True).click()
                 page.get_by_role('button', name='ModDotPlot…', exact=True).click()
@@ -187,29 +188,30 @@ class OverlayFixture { public static void main(String[] a) {
                 assert page.get_by_label('Add to compatible results').is_checked()
                 if iteration == 0:
                     page.screenshot(path=str(out / 'moddotplot-dialog.png'))
+                blocked_attachment = 'Test: retry attaching the completed result.'
                 def review_once(route):
-                    page.unroute('**/secondary/open', review_once)
-                    status = json.loads(app.http('/secondary/status', {}))
-                    status.update(requiresConfirmation=True, warnings=['Test: review a requested overlay before replacing the current layer.'])
-                    route.fulfill(json=status)
+                    page.unroute('**/sequence/overlays/show', review_once)
+                    route.fulfill(status=409, json={'error': blocked_attachment})
                 if iteration:
-                    page.route('**/secondary/open', review_once)
+                    page.route('**/sequence/overlays/show', review_once)
                 with page.expect_response(lambda r: '/sequence/moddotplot/jobs' in r.url) as response:
                     dialog.get_by_role('button', name='Generate', exact=True).click()
                 assert response.value.status == 202, response.value.text()
                 if iteration:
-                    dialog.get_by_text('Review overlay compatibility', exact=True).wait_for()
-                    page.screenshot(path=str(out/'inline-overlay-confirmation.png'))
-                    dialog.get_by_role('button', name='Attach despite differences', exact=True).click()
+                    dialog.get_by_text(blocked_attachment, exact=False).wait_for()
+                    page.screenshot(path=str(out/'inline-overlay-retry.png'))
+                    unchanged, = json.loads(app.http('/sequence/overlays/list', {}))
+                    assert unchanged['layerId'] == original_layer_id
+                    check.errors.remove('Failed to load resource: the server responded with a status of 409 (Conflict)')
+                    dialog.get_by_role('button', name='Display saved result', exact=True).click()
                 dialog.get_by_role('button', name='Generate another region', exact=True).click()
                 dialog.wait_for(state='hidden')
                 check.settle()
-                pipeline = json.loads(app.http('/render_pipeline/get', {}))
-                assert pipeline['enabled'] and not pipeline['swapUpperLower'], pipeline
-                if iteration:
-                    assert pipeline['upperExpression']['type'] == 'pixel_blend' and pipeline['lowerExpression']['type'] == 'pixel_blend', pipeline
-                else:
-                    assert pipeline['upperExpression']['type'] == 'colormap' and pipeline['lowerExpression']['type'] == 'colormap' and pipeline['lowerExpression']['mode'] == 'MODDOTPLOT_IDENTITY', pipeline
+                result, = json.loads(app.http('/sequence/overlays/list', {}))
+                assert result['shown'] and result['displayMode'] == 'below', result
+                if original_layer_id is None:
+                    original_layer_id = result['layerId']
+                assert result['layerId'] == original_layer_id and len(result['regions']) == iteration + 1
                 status = json.loads(app.http('/secondary/status', {}))
                 assert status['attached'] and not status.get('requiresConfirmation'), status
                 assert status['compatibility']['primaryResolutions'] == [200, 100], status
@@ -233,17 +235,10 @@ class OverlayFixture { public static void main(String[] a) {
                     assert f['resolutions/100/treap_coo/block_length'][:].sum() > 0
                 if iteration == 0:
                     assert latest['outputFile'] == 'published/moddotplot.hict.hdf5' and path.is_file(), latest
-                page.get_by_role('button', name='Secondary', exact=True).click()
-                assert page.evaluate("() => document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('matrixViewStore').activeVisualizationSource") == 'SECONDARY'
-                page.get_by_role('button', name='Primary', exact=True).click()
-                if iteration:
-                    # The inspector now scopes colormaps to the selected source and half.
-                    # Each blended half has one colormap for each source.
-                    link = page.get_by_role('button', name='Link upper and lower triangles', exact=True)
-                    if link.get_attribute('aria-pressed') == 'true': link.click()
-                    for half in ('Upper', 'Lower'):
-                        page.get_by_role('button', name=half + ' triangle', exact=True).click()
-                        assert page.get_by_role('button', name=half + ' triangle', exact=True).get_attribute('aria-pressed') == 'true'
+                check.layer_row(result['name']).click()
+                assert check.layer_row(result['name']).get_attribute('aria-selected') == 'true'
+                check.layer_row('known.hict.hdf5').click()
+                assert check.layer_row('known.hict.hdf5').get_attribute('aria-selected') == 'true'
             assert versions[0] != versions[1] and versions[0].exists(), versions
             assert versions[1].is_file()
             (out / 'moddotplot-jobs.json').write_text(json.dumps(jobs, indent=2))

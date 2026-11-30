@@ -44,6 +44,8 @@ class DotplotResultsHandlersTest {
       overlay.int64().setAttr(update, "created_at_ms", 1_700_000_000_000L);
       overlay.bool().setAttr(meta, "complete", true);
       overlay.bool().setAttr(meta, "explicit_coverage", true);
+      overlay.string().setAttr(meta, "score_unit", "identity_percent");
+      overlay.float64().setAttr(meta, "score_scale", 10_000.0);
       overlay.string().setAttr("/", "template_name", primaryPath.getFileName().toString());
       overlay.string().setAttr(meta, "compatibility", new JsonObject()
         .put("sourceMetadataSha256", SequenceSourceDigest.digest(source, List.of(4L, 10L)))

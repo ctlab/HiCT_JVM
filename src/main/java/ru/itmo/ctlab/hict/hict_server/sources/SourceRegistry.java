@@ -65,6 +65,7 @@ public final class SourceRegistry implements Shareable {
     private Half half;
     private JsonObject compatibility;
     private SimpleVisualizationOptions visualization;
+    private String resultSetId;
     private final Set<Lease> readers = Collections.newSetFromMap(new IdentityHashMap<>());
     private long version;
     private boolean retired;
@@ -90,6 +91,14 @@ public final class SourceRegistry implements Shareable {
     public synchronized Half half() { return half; }
     public synchronized long version() { return version; }
     public synchronized SimpleVisualizationOptions visualization() { return visualization; }
+    public synchronized String resultSetId() { return resultSetId; }
+
+    public synchronized void bindResultSet(String id) {
+      if (id != null && kind != Kind.DOTPLOT && kind != Kind.MODDOTPLOT) {
+        throw new IllegalArgumentException("Only dotplot layers can be bound to a result set");
+      }
+      resultSetId = id;
+    }
 
     public synchronized void setVisualization(SimpleVisualizationOptions next) {
       visualization = next;
@@ -145,6 +154,7 @@ public final class SourceRegistry implements Shareable {
       if (compatibility != null) result.put("compatibility", compatibility.copy());
       if (file() != null) result.put("capabilities", JsonObject.mapFrom(SourceCapabilitiesDTO.fromFile(file())));
       if (comparison != null) result.put("comparison", JsonObject.mapFrom(comparison));
+      if (resultSetId != null) result.put("resultSetId", resultSetId);
       return result;
     }
   }
@@ -284,6 +294,17 @@ public final class SourceRegistry implements Shareable {
     invalidateAll();
   }
 
+  public synchronized void replaceDotplot(SourceHandle previous, SourceHandle replacement) {
+    if (previous == assembly() || previous.kind != replacement.kind || !previous.id.equals(replacement.id)
+        || previous.resultSetId() == null || !previous.resultSetId().equals(replacement.resultSetId())) {
+      throw new IllegalArgumentException("Replacement must preserve the dotplot result and layer ID");
+    }
+    replacement.visualization = previous.visualization();
+    replacement.version = previous.version() + 1;
+    if (!sources.replace(previous.id, previous, replacement)) throw new HttpException(409, "Dotplot layer changed.");
+    previous.retire();
+  }
+
   public synchronized void detach(SourceHandle source) {
     if (source.id.equals(assembly)) throw new HttpException(409, "Choose another assembly layer before removing this layer.");
     if (sources.remove(source.id, source)) source.retire();
@@ -317,8 +338,12 @@ public final class SourceRegistry implements Shareable {
   public synchronized JsonObject describe(SourceHandle source) {
     var result = source.describe(source.id.equals(assembly));
     var comparison = source.comparison;
-    if (comparison != null && (!sources.containsKey(comparison.a()) || !sources.containsKey(comparison.b()))) {
-      result.put("error", "One of the maps used in this comparison was removed.");
+    if (comparison != null) {
+      boolean missingA = !sources.containsKey(comparison.a());
+      boolean missingB = !sources.containsKey(comparison.b());
+      if (missingA && missingB) result.put("error", "Map A and Map B were removed.");
+      else if (missingA) result.put("error", "Map A was removed.");
+      else if (missingB) result.put("error", "Map B was removed.");
     }
     return result;
   }

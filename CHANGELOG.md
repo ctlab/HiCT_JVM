@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep generated dotplot results in separate layers and compare two Hi-C maps using their own normalization.
+
 - Manage map and dotplot layers from one panel with ordering, individual colors and settings, an on-map legend and Undo for removal.
 
 - Draw each visible map layer independently with its own placement, opacity and blend mode.

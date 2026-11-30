@@ -112,6 +112,13 @@ public final class SessionSnapshotDecoder {
       if (!validLayerId(id) || !ids.add(id)) fail(field + ".id", "invalid or duplicate layer ID");
       String kind = choice(layer, "kind", field, "HIC", "DOTPLOT", "MODDOTPLOT", "COMPARISON");
       kinds.put(id, kind);
+      if (layer.containsKey("resultSetId")) {
+        var setId = string(layer, "resultSetId", field, false);
+        if (!(kind.equals("DOTPLOT") || kind.equals("MODDOTPLOT"))
+            || !setId.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+          fail(field + ".resultSetId", "invalid dotplot result set ID");
+        }
+      }
       if (string(layer, "displayName", field, false).length() > 256) fail(field + ".displayName", "too long");
       choice(layer, "half", field, "FULL", "UPPER", "LOWER");
       if (integer(layer, "order", field, 0, SourceRegistry.LIMIT - 1) != i) fail(field + ".order", "inconsistent layer order");

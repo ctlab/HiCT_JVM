@@ -38,6 +38,23 @@ class SessionSnapshotDecoderTest {
     return json.getJsonObject("primary").getJsonObject("assemblyInfo").getJsonArray("contigDescriptors").getJsonObject(0);
   }
 
+  private static void assertMigrated(JsonObject saved, SessionSnapshotDecoder.Decoded decoded) {
+    var actual = JsonObject.mapFrom(decoded.snapshot());
+    var layers = actual.getJsonArray("layers");
+    var expected = new JsonArray();
+    for (String slot : new String[]{"PRIMARY", "SECONDARY"}) {
+      var source = saved.getJsonObject(slot.toLowerCase(java.util.Locale.ROOT));
+      if (source == null) continue;
+      var path = source.getString("filename");
+      expected.add(new JsonObject().put("id", expected.isEmpty() ? "source-primary" : "source-secondary")
+        .put("slot", slot).put("path", path).put("kind", "HIC").put("displayName", path)
+        .put("order", expected.size()).put("half", "FULL").put("assembly", slot.equals(saved.getString("assemblySource"))));
+    }
+    assertEquals(expected, layers);
+    actual.remove("layers");
+    assertEquals(saved, actual);
+  }
+
   private static void rejects(String field, Consumer<JsonObject> edit) {
     var json = valid();
     edit.accept(json);
@@ -48,7 +65,7 @@ class SessionSnapshotDecoderTest {
   @Test void roundTripsValuesAndOwnsInputWithoutTrustingVerificationFlags() {
     var json = valid();
     var decoded = SessionSnapshotDecoder.decode(json);
-    assertEquals(json, JsonObject.mapFrom(decoded.snapshot()));
+    assertMigrated(json, decoded);
     assertEquals("trk_1", decoded.tracks().getFirst().getTrackId());
     assertFalse(decoded.snapshot().assemblyVerified());
     json.getJsonObject("primary").put("filename", "changed");
@@ -91,11 +108,11 @@ class SessionSnapshotDecoderTest {
       .put("splitOffsetBp", 8).put("leftId", 1).put("rightId", 2);
     var json = valid();
     json.getJsonObject("primary").put("splitEdits", new JsonArray().add(split));
-    assertEquals(json, JsonObject.mapFrom(SessionSnapshotDecoder.decode(json).snapshot()));
+    assertMigrated(json, SessionSnapshotDecoder.decode(json));
     var exact = json.copy().put("snapshotVersion", 2);
     exact.getJsonObject("primary").getJsonArray("splitEdits").getJsonObject(0).put("exact", true);
     contig(exact).put("contigBinOffsets", new JsonObject().put("4", -1));
-    assertEquals(exact, JsonObject.mapFrom(SessionSnapshotDecoder.decode(exact).snapshot()));
+    assertMigrated(exact, SessionSnapshotDecoder.decode(exact));
     rejects("splitEdits[0].exact", x -> x.getJsonObject("primary")
       .put("splitEdits", new JsonArray().add(split.copy().put("exact", true))));
     rejects("splitEdits[0].exact", x -> x.getJsonObject("primary")
@@ -135,7 +152,7 @@ class SessionSnapshotDecoderTest {
       .put("axisScopes", new JsonObject().put("row", scope).put("column", new JsonObject().put("kind", "all").put("label", "All Columns")));
     var json = valid();
     json.getJsonObject("workspace").put("workspaceState", state);
-    assertEquals(json, JsonObject.mapFrom(SessionSnapshotDecoder.decode(json).snapshot()));
+    assertMigrated(json, SessionSnapshotDecoder.decode(json));
     state.getJsonObject("view").put("resolution", 0);
     assertTrue(assertThrows(IllegalArgumentException.class, () -> SessionSnapshotDecoder.decode(json)).getMessage().contains("view.resolution"));
     state.getJsonObject("view").put("resolution", 1);
@@ -151,7 +168,7 @@ class SessionSnapshotDecoderTest {
     var json = valid();
     json.getJsonObject("workspace").put("workspaceState", new JsonObject().put("version", 1)
       .put("axisScopes", new JsonObject().put("row", row).put("column", column)));
-    assertEquals(json, JsonObject.mapFrom(SessionSnapshotDecoder.decode(json).snapshot()));
+    assertMigrated(json, SessionSnapshotDecoder.decode(json));
 
     for (var end : new Number[]{0, 18, 1.25}) {
       row.put("endBp", end);
@@ -172,13 +189,13 @@ class SessionSnapshotDecoderTest {
     json.getJsonObject("workspace").put("workspaceState", new JsonObject().put("version", 1)
       .put("axisScopes", new JsonObject().put("row", new JsonObject().put("kind", "all").put("label", "All rows"))
         .put("column", column)));
-    assertEquals(json, JsonObject.mapFrom(SessionSnapshotDecoder.decode(json).snapshot()));
+    assertMigrated(json, SessionSnapshotDecoder.decode(json));
     column.put("startBp", 18);
     assertTrue(assertThrows(IllegalArgumentException.class, () -> SessionSnapshotDecoder.decode(json))
       .getMessage().contains("axisScopes.column.startBp"));
     column.remove("startBp");
     column.remove("endBp");
-    assertEquals(json, JsonObject.mapFrom(SessionSnapshotDecoder.decode(json).snapshot()));
+    assertMigrated(json, SessionSnapshotDecoder.decode(json));
 
     for (var invalidIds : new JsonArray[]{new JsonArray().add(0).add(2), new JsonArray().add(1).add(1),
         new JsonArray().add(99), new JsonArray().add(1.5)}) {
@@ -229,7 +246,7 @@ class SessionSnapshotDecoderTest {
     json.put("secondary", json.getJsonObject("primary").copy().put("filename", "identity.hict.hdf5"));
     assertTrue(json.encode().length() < SessionSnapshotDecoder.MAX_BYTES);
     var decoded = SessionSnapshotDecoder.decode(json);
-    assertEquals(json, JsonObject.mapFrom(decoded.snapshot()));
+    assertMigrated(json, decoded);
     assertEquals(1765, decoded.snapshot().secondary().getJsonObject("assemblyInfo").getJsonArray("contigDescriptors").size());
   }
 

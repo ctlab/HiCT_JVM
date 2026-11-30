@@ -16,7 +16,10 @@ import ru.itmo.ctlab.hict.hict_library.chunkedfile.SequenceCoverage;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.handlers.fileop.FileOpHandlersHolder;
-import ru.itmo.ctlab.hict.hict_server.handlers.tiles.RenderPipelineConfig;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.Half;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.Kind;
+import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.SourceHandle;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 
 import java.io.IOException;
@@ -55,8 +58,8 @@ public final class DotplotResultsHandlers extends HandlersHolder {
       if (!(ctx.body().asJsonObject().getValue("shown") instanceof Boolean shown)) {
         throw new HttpException(400, "Choose whether to show the result set");
       }
-      var secondary = shown ? attach(state, entry) : detach(state, entry);
-      return outcome(state, entry, secondary);
+      if (!shown) detach(state, entry);
+      return outcome(entry, shown ? attach(state, entry) : null);
     }));
     router.post("/sequence/overlays/delete").handler(ctx -> reply(ctx, () -> delete(active(), required(ctx, "id"))));
     router.get("/sequence/overlays/download").handler(ctx -> {
@@ -78,7 +81,8 @@ public final class DotplotResultsHandlers extends HandlersHolder {
   private record Bounds(long start, long end) { }
   private record Region(int index, Bounds rows, Bounds columns, List<Long> levels, long finest, String addedAt, boolean split) { }
   private record Result(String id, String kind, String name, String settingsSummary, String file, String downloadFilename,
-                        long sizeBytes, List<Long> resolutions, boolean shown, String displayMode, List<Region> regions) { }
+                        long sizeBytes, List<Long> resolutions, boolean shown, String displayMode, List<Region> regions,
+                        String layerId) { }
   private record OverlayMetadata(String kind, String name, JsonObject settings) { }
 
   private State active() throws IOException {
@@ -146,15 +150,12 @@ public final class DotplotResultsHandlers extends HandlersHolder {
     var metadata = entry.metadata();
     var name = metadata.getString("name");
     var kind = metadata.getString("kind");
-    var shown = shown(state, entry);
-    String mode = preferredMode(metadata);
-    if (shown && state.shared().get(RenderPipelineConfig.LOCAL_MAP_KEY) instanceof ShareableWrappers.RenderPipelineConfigWrapper pipeline) {
-      mode = pipeline.getRenderPipelineConfig().secondaryDisplayMode().orElse(mode);
-    }
+    var layer = layers(state, entry).stream().findFirst().orElse(null);
+    String mode = layer == null ? preferredMode(metadata) : displayMode(layer.half());
     try (var reader = HDF5Factory.openForReading(entry.file().toFile())) {
       return new Result(metadata.getString("setId"), kind, name, name.substring(name.indexOf(" · ") + 3),
-        metadata.getString("outputFile"), filename(state, kind), Files.size(entry.file()), levels(reader, "/resolutions"), shown,
-        mode, regions(reader, state.primary(), metadata.getLong("updatedAtMs", 0L)));
+        metadata.getString("outputFile"), filename(state, kind), Files.size(entry.file()), levels(reader, "/resolutions"), layer != null,
+        mode, regions(reader, state.primary(), metadata.getLong("updatedAtMs", 0L)), layer == null ? null : layer.id());
     }
   }
 
@@ -203,10 +204,13 @@ public final class DotplotResultsHandlers extends HandlersHolder {
       throw new HttpException(400, "Select a HiCT dotplot file inside the data folder");
     }
     if (!input.startsWith(state.data())) throw new HttpException(400, "Select a HiCT dotplot file inside the data folder");
-    var metadata = validate(state, input);
     for (var entry : DotplotResultRegistry.entries(state.data(), state.root(), state.mapFilename())) {
-      if (entry.file().equals(input)) return outcome(state, entry, attach(state, entry));
+      if (entry.file().equals(input) || relative(state.data(), input).equals(entry.metadata().getString("displayFile"))) {
+        return outcome(entry, attach(state, entry));
+      }
     }
+    var metadata = validate(state, input);
+    SourceRegistry.get(state.shared()).requireRoom();
     // Reopening a user-saved copy makes a managed version. Deleting the set
     // can then safely remove the registered version without touching that copy.
     var id = UUID.randomUUID().toString();
@@ -222,9 +226,9 @@ public final class DotplotResultsHandlers extends HandlersHolder {
       Files.copy(input, managed);
       validate(state, managed);
       SequenceAnalysisHandlersHolder.atomicJson(manifest, entry.metadata());
-      return outcome(state, entry, attach(state, entry));
+      return outcome(entry, attach(state, entry));
     } catch (Exception failure) {
-      if (shown(state, entry)) files.closeSecondarySource();
+      detach(state, entry);
       for (var path : List.of(manifest, managed, directory)) {
         try { Files.deleteIfExists(path); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
       }
@@ -262,17 +266,30 @@ public final class DotplotResultsHandlers extends HandlersHolder {
   }
 
   private JsonObject attach(State state, DotplotResultRegistry.Entry entry) throws Exception {
-    return files.openSecondarySource(relative(state.data(), entry.file()), false);
+    var metadata = entry.metadata();
+    var half = switch (preferredMode(metadata)) {
+      case "above" -> Half.UPPER;
+      case "overlay" -> Half.FULL;
+      default -> Half.LOWER;
+    };
+    return files.attachDotplotLayer(relative(state.data(), entry.file()), metadata.getString("name"),
+      metadata.getString("setId"), half, layers(state, entry).stream().findFirst().orElse(null),
+      "moddotplot".equals(metadata.getString("kind")) ? Kind.MODDOTPLOT : Kind.DOTPLOT,
+      metadata.getJsonObject("settings", new JsonObject()).getDouble("identity", 80.0));
   }
 
-  private JsonObject detach(State state, DotplotResultRegistry.Entry entry) {
-    return shown(state, entry) ? files.closeSecondarySource() : null;
+  private void detach(State state, DotplotResultRegistry.Entry entry) {
+    files.detachDotplotLayers(layers(state, entry));
   }
 
-  private static boolean shown(State state, DotplotResultRegistry.Entry entry) {
-    var opened = state.shared().get("openedSecondaryFilename");
-    return entry.metadata().getString("outputFile").equals(opened)
-      || opened != null && opened.equals(entry.metadata().getString("displayFile"));
+  private static List<SourceHandle> layers(State state, DotplotResultRegistry.Entry entry) {
+    var metadata = entry.metadata();
+    return SourceRegistry.get(state.shared()).ordered().stream()
+      .filter(layer -> layer.kind() == Kind.DOTPLOT || layer.kind() == Kind.MODDOTPLOT)
+      .filter(layer -> metadata.getString("setId").equals(layer.resultSetId())
+        || layer.path() != null && (layer.path().equals(metadata.getString("outputFile"))
+          || layer.path().equals(metadata.getString("displayFile"))))
+      .toList();
   }
 
   private static String preferredMode(JsonObject metadata) {
@@ -280,10 +297,19 @@ public final class DotplotResultsHandlers extends HandlersHolder {
     return "none".equals(mode) ? "below" : mode;
   }
 
-  private static JsonObject outcome(State state, DotplotResultRegistry.Entry entry, JsonObject secondary) {
+  private static String displayMode(Half half) {
+    return switch (half) {
+      case FULL -> "overlay";
+      case LOWER -> "below";
+      case UPPER -> "above";
+    };
+  }
+
+  private static JsonObject outcome(DotplotResultRegistry.Entry entry, JsonObject layer) {
     return new JsonObject().put("id", entry.metadata().getString("setId"))
-      .put("kind", entry.metadata().getString("kind")).put("shown", shown(state, entry))
-      .put("displayMode", preferredMode(entry.metadata())).put("secondarySource", secondary);
+      .put("kind", entry.metadata().getString("kind")).put("shown", layer != null)
+      .put("displayMode", layer == null ? preferredMode(entry.metadata()) : displayMode(Half.parse(layer.getString("half"))))
+      .put("layer", layer);
   }
 
   private JsonObject delete(State state, String id) throws IOException {
@@ -292,11 +318,11 @@ public final class DotplotResultsHandlers extends HandlersHolder {
       if (DotplotResultRegistry.WRITING.contains(state.root().resolve(entry.metadata().getString("setId")))) {
         throw new HttpException(409, "Wait for the dotplot job to finish before deleting this result set");
       }
-      var secondary = detach(state, entry);
+      detach(state, entry);
       ru.itmo.ctlab.hict.hict_server.jobs.JobArtifacts.requireClosedMap(state.shared(), entry.file());
       Files.delete(entry.file());
       Files.deleteIfExists(entry.manifest());
-      return outcome(state, entry, secondary);
+      return outcome(entry, null);
     }
   }
 }

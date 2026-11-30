@@ -49,6 +49,8 @@ import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescript
 import ru.itmo.ctlab.hict.hict_library.domain.ContigDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.ContigHideType;
 import ru.itmo.ctlab.hict.hict_library.domain.QueryLengthUnit;
+import ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions;
+import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.SimpleLinearGradient;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.AssemblyInfoDTO;
@@ -61,6 +63,7 @@ import ru.itmo.ctlab.hict.hict_server.handlers.util.TileStatisticHolder;
 import ru.itmo.ctlab.hict.hict_server.tracks.Track1DManager;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 
+import java.awt.Color;
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
@@ -1028,6 +1031,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
       if (layer.getJsonObject("visualizationOptions") != null) {
         handle.setVisualization(SessionVisualizationCodec.decode(layer.getJsonObject("visualizationOptions")));
       }
+      handle.bindResultSet(layer.getString("resultSetId"));
       result.add(handle);
     }
     return List.copyOf(result);
@@ -1044,7 +1048,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
       var path = RequestJson.requireString(body, "path");
       var name = optionalSourceName(body);
       var half = body.containsKey("half") ? Half.parse(body.getValue("half")) : Half.FULL;
-      var source = prepareLayer(map, registry.assembly(), path, name, half);
+      var source = prepareLayer(map, registry.assembly(), path, name, half, SourceRegistry.newId());
       synchronized (map) {
         registry.add(source);
         updateSecondaryAlias(map, registry);
@@ -1138,7 +1142,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
   }
 
   private static SourceHandle prepareLayer(LocalMap<String, Object> map, SourceHandle assembly, String name,
-                                           String displayName, Half half) throws Exception {
+                                           String displayName, Half half, String id) throws Exception {
     final var directory = ((ShareableWrappers.PathWrapper) map.get("dataDirectory")).getPath().toRealPath();
     final var path = directory.resolve(name).normalize();
     if (!path.startsWith(directory)) throw new HttpException(400, "Layer file must be inside DATA_DIR.");
@@ -1164,12 +1168,57 @@ public class FileOpHandlersHolder extends HandlersHolder {
       var exampleProvenance = ru.itmo.ctlab.hict.hict_server.examples.ExampleSourceProvenance.capture(
         directory, processed == null ? directory.resolve("processed") : processed.getPath(), real,
         new ru.itmo.ctlab.hict.hict_server.util.cache.FileFingerprintService());
-      var layer = sourceHandle(new ShareableWrappers.ChunkedFileWrapper(file, exampleProvenance),
-        directory.relativize(path).toString(), Kind.of(file), displayName, half, compatibility.toJson());
+      var layer = new SourceHandle(id, Kind.of(file), directory.relativize(path).toString().replace('\\', '/'),
+        displayName == null ? path.getFileName().toString() : displayName, half,
+        new ShareableWrappers.ChunkedFileWrapper(file, exampleProvenance), compatibility.toJson(), null);
       ready = true;
       return layer;
     } finally {
       if (!ready) closeChunkedFileWrapper(new ShareableWrappers.ChunkedFileWrapper(file));
+    }
+  }
+
+  /** Publish a complete result on the assembly scheduler, keeping its existing view and position. */
+  public JsonObject attachDotplotLayer(String path, String name, String setId, Half initialHalf,
+                                       SourceHandle previous, Kind kind, double identityFloor) throws Exception {
+    var map = vertx.sharedData().<String, Object>getLocalMap("hict_server");
+    var registry = SourceRegistry.get(map);
+    if (previous == null) registry.requireRoom();
+    if (previous != null && path.equals(previous.path())) {
+      previous.bindResultSet(setId);
+      return registry.describe(previous);
+    }
+    var layer = prepareLayer(map, registry.assembly(), path,
+      previous == null ? name : registry.describe(previous).getString("displayName"),
+      previous == null ? initialHalf : previous.half(), previous == null ? SourceRegistry.newId() : previous.id());
+    if (layer.kind() != kind || !layer.sharesReference()) {
+      closeChunkedFileWrapper(layer.wrapper());
+      throw new HttpException(409, "This dotplot file belongs to a different map.");
+    }
+    layer.bindResultSet(setId);
+    if (previous == null && kind == Kind.MODDOTPLOT) {
+      var floor = Double.isFinite(identityFloor) ? Math.clamp(identityFloor, 0, 99.99) : 80;
+      var color = new SimpleLinearGradient(8, new Color(68, 1, 84, 0), new Color(0xfde725),
+        floor, 100, 1, null, null, "viridis");
+      layer.setVisualization(new SimpleVisualizationOptions(0, 0, false, false, false, color));
+    }
+    synchronized (map) {
+      if (previous == null) registry.add(layer);
+      else {
+        previous.bindResultSet(setId);
+        registry.replaceDotplot(previous, layer);
+      }
+      updateSecondaryAlias(map, registry);
+    }
+    return registry.describe(layer);
+  }
+
+  public void detachDotplotLayers(List<SourceHandle> layers) {
+    var map = vertx.sharedData().<String, Object>getLocalMap("hict_server");
+    var registry = SourceRegistry.get(map);
+    synchronized (map) {
+      layers.forEach(registry::detach);
+      updateSecondaryAlias(map, registry);
     }
   }
 

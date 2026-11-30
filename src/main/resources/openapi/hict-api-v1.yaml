@@ -2795,11 +2795,11 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/DotplotResultMutation'}
         '400': {description: Missing, incomplete or invalid dotplot file}
-        '409': {description: The file belongs to a different map, or a map is not open}
+        '409': {description: The file belongs to a different map, no map is open, or all layer slots are in use}
   /sequence/overlays/show:
     post:
       tags: [Conversion]
-      summary: Show or hide a registered dotplot result set
+      summary: Attach or detach a registered dotplot result set without changing other layers
       operationId: showDotplotResult
       requestBody:
         required: true
@@ -2813,11 +2813,12 @@ paths:
                 shown: {type: boolean}
       responses:
         '200':
-          description: Result visibility and secondary source after the change
+          description: Result membership and its layer after the change
           content:
             application/json:
               schema: {$ref: '#/components/schemas/DotplotResultMutation'}
         '404': {description: Unknown result set}
+        '409': {description: All layer slots are in use or the result does not match the active assembly}
   /sequence/overlays/delete:
     post:
       tags: [Conversion]
@@ -2834,7 +2835,7 @@ paths:
                 id: {type: string}
       responses:
         '200':
-          description: Removed result and secondary source after the change
+          description: Removed result set and detached layer
           content:
             application/json:
               schema: {$ref: '#/components/schemas/DotplotResultMutation'}
@@ -3025,6 +3026,7 @@ components:
         compatibility: { $ref: '#/components/schemas/GenericMap' }
         capabilities: { $ref: '#/components/schemas/GenericMap' }
         comparison: { $ref: '#/components/schemas/SourceComparison' }
+        resultSetId: { type: string, format: uuid, description: Registered dotplot result set whose successive versions share this layer. }
         error: { type: string }
     BackgroundJob:
       type: object
@@ -3063,6 +3065,7 @@ components:
               mapFilename: { type: string, nullable: true }
               displayMode: { type: string, nullable: true, enum: [overlay, below, above, none] }
               displayName: { type: string, description: Human-readable result filename when filename is a download endpoint. }
+              resultSetId: { type: string, format: uuid, description: Registered result set to attach or refresh. }
 
     EmptyObject:
       type: object
@@ -4172,9 +4175,11 @@ components:
       properties:
         id: {type: string}
         kind: {type: string, enum: [dotplot, moddotplot]}
-        shown: {type: boolean}
+        shown: {type: boolean, description: Whether the result has an attached layer. The eye control changes display visibility separately.}
         displayMode: {type: string, enum: [overlay, above, below]}
-        secondarySource: {type: object, nullable: true, additionalProperties: true}
+        layer:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/SourceLayer' }]
     DotplotResult:
       type: object
       required: [id, kind, name, settingsSummary, file, downloadFilename, sizeBytes, resolutions, shown, displayMode, regions]
@@ -4190,6 +4195,7 @@ components:
         shown: {type: boolean}
         displayMode: {type: string, enum: [overlay, above, below]}
         regions: {type: array, items: {$ref: '#/components/schemas/DotplotRegion'}}
+        layerId: {type: string, nullable: true, description: Stable ID of the attached layer when the result is in Layers.}
     DotplotRegion:
       type: object
       required: [index, rows, columns, levels, finest, addedAt, split]

@@ -23,7 +23,11 @@ public record BackgroundJob(String id, String kind, String state, Double progres
     this(id, kind, state, progress, createdAtMs, startedAtMs, finishedAtMs, message, error, outputs, null);
   }
   public record Output(String filename, String action, String fastaFilename, String agpFilename, String mapFilename, String displayMode,
-                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String displayName) {
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String displayName,
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String resultSetId) {
+    public Output(String filename, String action, String fastaFilename, String agpFilename, String mapFilename, String displayMode, String displayName) {
+      this(filename, action, fastaFilename, agpFilename, mapFilename, displayMode, displayName, null);
+    }
     public Output(String filename, String action, String fastaFilename, String agpFilename, String mapFilename, String displayMode) {
       this(filename, action, fastaFilename, agpFilename, mapFilename, displayMode, null);
     }

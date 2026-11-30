@@ -43,7 +43,7 @@ def check_accumulation(browser, web, api_url, output, directory=""):
         assert submitted.value.ok, submitted.value.text()
         assert submitted.value.request.post_data_json["mergeCompatible"]
         expect(dialog.get_by_text(f"Added region {index}", exact=False)).to_be_visible(timeout=90_000)
-        expect(dialog.get_by_text("is shown below the diagonal", exact=False)).to_be_visible()
+        expect(dialog.get_by_text("is in Layers", exact=False)).to_be_visible()
         page.screenshot(path=str(output / f"region-{index}-finished.png"))
         dialog.get_by_role("button", name="Generate another region", exact=True).click()
         check.settle()
@@ -57,8 +57,8 @@ def check_accumulation(browser, web, api_url, output, directory=""):
         tile, offset = divmod(pixel, 256)
         grid = f"&gridBpResolution={resolution}&gridSampleFactor=1" if projected else ""
         response = page.request.get(
-            f"{api_url}/get_tile?source=SECONDARY&bpResolution={resolution}&row={tile}&col={tile}"
-            f"&tile_size=256&format=JSON_PNG_WITH_RANGES&version=0{grid}"
+            f"{api_url}/get_tile?source={layer_id}&bpResolution={resolution}&row={tile}&col={tile}"
+            f"&tile_size=256&format=JSON_PNG_WITH_RANGES&half=lower&version=0{grid}"
         )
         assert response.ok, response.text()
         png = base64.b64decode(response.json()["image"].split(",", 1)[1])
@@ -68,7 +68,11 @@ def check_accumulation(browser, web, api_url, output, directory=""):
         return lower.getextrema()[1]
 
     first = generate(10_000, 80_000, 1000, 1)
+    current, = page.request.post(f"{api_url}/sequence/overlays/list", data={}).json()
+    layer_id = current["layerId"]
     second = generate(500_000, 600_000, 2000, 2)
+    current, = page.request.post(f"{api_url}/sequence/overlays/list", data={}).json()
+    assert current["layerId"] == layer_id and len(current["regions"]) == 2
     assert first["resultSet"]["id"] == second["resultSet"]["id"]
     assert first["outputFile"] != second["outputFile"]
     levels = page.request.post(f"{api_url}/secondary/status", data={}).json()["compatibility"]["secondaryResolutions"]

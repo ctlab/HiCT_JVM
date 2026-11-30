@@ -86,7 +86,9 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       job.repeatPeriod == null ? job.state : repeatSummary(job), job.error, job.output == null ? List.of() : List.of(
         new BackgroundJob.Output(job.output,
           job.kind.equals("search") ? "open_tracks"
-            : job.kind.equals("moddotplot") ? "attach_identity" : "attach_dotplot", null, null, job.mapFilename, job.kind.equals("search") ? null : resultDisplayMode(job.request))));
+            : job.kind.equals("moddotplot") ? "attach_identity" : "attach_dotplot", null, null, job.mapFilename,
+          job.kind.equals("search") ? null : resultDisplayMode(job.request), null,
+          job.resultSet == null ? null : job.resultSet.getString("id"))));
     }).toList();
   }
 
