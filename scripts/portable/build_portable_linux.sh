@@ -21,12 +21,14 @@ Outputs:
   build/distributions/HiCT-<version>[-musl]-linux-x86_64.run
   build/distributions/HiCT-<version>[-musl]-linux-x86_64.tar.gz
   build/distributions/HiCT-<version>[-musl]-linux-x86_64.sha256
+  build/distributions/hict-unpack-linux-x86_64
 
 Environment overrides:
   HICT_SKIP_GRADLE=1                 Reuse the exact versioned fat JAR from build/libs.
   HICT_RUNTIME_MODULES=<modules>     Override jlink modules.
   HICT_PORTABLE_DIST_DIR=<dir>       Override staging directory.
   HICT_RUN_PAYLOAD_XZ_THREADS=<n>    xz threads for the .run payload (2 locally, 3 on Actions).
+  HICT_RUNFILE_UNPACKER=<path>      Use a verified static hict-unpack build.
 
 The .run file is a transparent shell script with a tar.xz payload appended. It
 extracts to the user's cache and sets DATA_DIR to the directory containing the
@@ -116,6 +118,8 @@ mkdir -p \
 cp "${FAT_JAR}" "${APP_DIR}/lib/hict.jar"
 cp "${PROJECT_DIR}/LICENSE" "${APP_DIR}/licenses/HiCT_JVM_LICENSE"
 cp "${PROJECT_DIR}/THIRD_PARTY_LICENSES.md" "${APP_DIR}/licenses/THIRD_PARTY_LICENSES.md"
+cp "${SCRIPT_DIR}/unpack/xz-embedded/LICENSE" "${APP_DIR}/licenses/XZ_EMBEDDED_LICENSE"
+cp "${SCRIPT_DIR}/unpack/sha256/README.md" "${APP_DIR}/licenses/BRAD_CONTE_SHA256_LICENSE"
 if [[ -f "${PROJECT_DIR}/../HiCT_WebUI/LICENSE" ]]; then
   cp "${PROJECT_DIR}/../HiCT_WebUI/LICENSE" "${APP_DIR}/licenses/HiCT_WebUI_LICENSE"
 fi
@@ -199,6 +203,9 @@ HiCT portable distribution notice
 This package is assembled from:
 
   - HiCT_JVM and HiCT_WebUI, redistributed under their bundled MIT licenses.
+  - The .run bootstrap uses XZ Embedded by Lasse Collin and Igor Pavlov
+    and SHA-256 by Brad Conte. Both vendored revisions are in the public
+    domain. See XZ_EMBEDDED_LICENSE and BRAD_CONTE_SHA256_LICENSE.
   - The HiCT_JVM fat JAR, which contains Java dependencies and preserves the
     upstream META-INF license/notice files included in those dependency JARs.
   - A jlink runtime image created from the release JDK. The runtime/legal
@@ -336,14 +343,6 @@ WARNING: HiCT includes the small Tauri WebView browser, but Linux WebKitGTK
 runtime libraries were not detected. The launcher will try Tauri first and then
 fall back to Electron or the system browser if available.
 
-Install WebKitGTK for your distribution if the bundled Tauri browser does not
-open:
-
-  Debian/Ubuntu: sudo apt-get install libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 libgtk-3-0
-  Fedora/RHEL:   sudo dnf install webkit2gtk4.1 gtk3
-  Arch Linux:    sudo pacman -S webkit2gtk-4.1 gtk3
-  openSUSE:      sudo zypper install libwebkit2gtk-4_1-0 gtk3
-
 EOW
 }
 warn_missing_tauri_webview_dependencies
@@ -427,239 +426,17 @@ PAYLOAD_PATH="${DIST_ROOT}/${APP_NAME}-${VERSION}${ABI_SUFFIX}-${PLATFORM}.paylo
 
 tar -C "${DIST_ROOT}" -cf - "${PACKAGE_NAME}" | gzip -9 > "${TAR_PATH}"
 echo "Compressing .run payload with ${RUN_PAYLOAD_XZ_THREADS} xz threads"
-tar -C "${DIST_ROOT}" -cf - "${PACKAGE_NAME}" | xz -9e -T"${RUN_PAYLOAD_XZ_THREADS}" > "${PAYLOAD_PATH}"
-PAYLOAD_SHA="$(sha256sum "${PAYLOAD_PATH}" | awk '{print $1}')"
-BUNDLED_TAURI_BROWSER="0"
-if [[ -d "${APP_DIR}/browsers/linux_x86_64" ]] &&
-   grep -R -q '"engine"[[:space:]]*:[[:space:]]*"tauri-system-webview"' "${APP_DIR}/browsers/linux_x86_64" 2>/dev/null; then
-  BUNDLED_TAURI_BROWSER="1"
+tar -C "${DIST_ROOT}" -cf - "${PACKAGE_NAME}" | xz -9e --check=crc64 -T"${RUN_PAYLOAD_XZ_THREADS}" > "${PAYLOAD_PATH}"
+PAYLOAD_EXPANDED="$(xz --robot --list "${PAYLOAD_PATH}" | awk '$1 == "totals" {print $5}')"
+UNPACKER="${ARTIFACT_DIR}/hict-unpack-linux-x86_64"
+if [[ -n "${HICT_RUNFILE_UNPACKER:-}" ]]; then
+  bash "${SCRIPT_DIR}/build_linux_unpacker.sh" "${UNPACKER}" --from "${HICT_RUNFILE_UNPACKER}"
+else
+  bash "${SCRIPT_DIR}/build_linux_unpacker.sh" "${UNPACKER}"
 fi
-
-cat > "${RUN_PATH}" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-
-APP_NAME="${APP_NAME}"
-APP_VERSION="${VERSION}"
-APP_PLATFORM="${PLATFORM}"
-APP_PACKAGE_NAME="${PACKAGE_NAME:-${APP_NAME}-${VERSION}${ABI_SUFFIX}-${PLATFORM}}"
-PAYLOAD_SHA256="${PAYLOAD_SHA}"
-BUNDLED_TAURI_BROWSER="${BUNDLED_TAURI_BROWSER}"
-
-SELF_PATH="\$(readlink -f "\$0" 2>/dev/null || realpath "\$0" 2>/dev/null || printf '%s\n' "\$0")"
-SELF_DIR="\$(cd "\$(dirname "\${SELF_PATH}")" && pwd)"
-MARKER="__HICT_PAYLOAD_BELOW__"
-
-usage() {
-  cat <<'EOU'
-HiCT portable launcher
-
-Usage:
-  ./HiCT-<version>-linux-x86_64.run [HiCT CLI args...]
-  ./HiCT-<version>-linux-x86_64.run toolbox hictk <hictk arguments...>
-  ./HiCT-<version>-linux-x86_64.run toolbox minimap2 <minimap2 arguments...>
-  ./HiCT-<version>-linux-x86_64.run toolbox mm2-plus <mm2-plus arguments...>
-  ./HiCT-<version>-linux-x86_64.run --help
-  ./HiCT-<version>-linux-x86_64.run --hict-extract-only <directory>
-
-DATA_DIR defaults to the directory containing this .run file. Set DATA_DIR
-explicitly to use a different data directory.
-The toolbox command forwards arguments to bundled/configured third-party tools
-and prints their project, license, and citation notes before launching them.
-EOU
-}
-
-require_runtime_cmd() {
-  if command -v "\$1" >/dev/null 2>&1; then
-    return 0
-  fi
-  cat >&2 <<EOM
-HiCT portable launcher cannot start because required command '\$1' is not available.
-
-Install the standard archive/shell utilities for your Linux distribution, then
-run this file again. Common commands:
-
-  Debian/Ubuntu: sudo apt-get install coreutils tar xz-utils
-  Fedora/RHEL:   sudo dnf install coreutils tar xz
-  Arch Linux:    sudo pacman -S coreutils tar xz
-  openSUSE:      sudo zypper install coreutils tar xz
-
-If this machine is locked down, use the .tar.gz portable artifact instead and
-extract it on a machine that has these standard tools.
-EOM
-  exit 127
-}
-
-if [[ "\${1:-}" == "--hict-run-help" || "\${1:-}" == "--help" ]]; then
-  usage
-  exit 0
-fi
-
-require_runtime_cmd tail
-require_runtime_cmd tar
-require_runtime_cmd xz
-require_runtime_cmd mkdir
-require_runtime_cmd touch
-require_runtime_cmd cat
-require_runtime_cmd mktemp
-require_runtime_cmd mv
-
-warn_missing_tauri_webview_dependencies() {
-  if [[ "\${BUNDLED_TAURI_BROWSER}" != "1" ]]; then
-    return 0
-  fi
-  if command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -Eq 'libwebkit2gtk-4\.1\.so|libwebkitgtk-6\.0\.so'; then
-    return 0
-  fi
-  if find /usr/lib /usr/lib64 /lib /lib64 \( -name 'libwebkit2gtk-4.1.so*' -o -name 'libwebkitgtk-6.0.so*' \) 2>/dev/null | grep -q .; then
-    return 0
-  fi
-  cat >&2 <<'EOW'
-WARNING: This HiCT package includes the small Tauri WebView browser, but Linux
-WebKitGTK runtime libraries were not detected before launch. HiCT can still run:
-the launcher will try Tauri first and then fall back to Electron or the system
-browser if available.
-
-Install WebKitGTK for your distribution if the bundled Tauri browser does not
-open:
-
-  Debian/Ubuntu: sudo apt-get install libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 libgtk-3-0
-  Fedora/RHEL:   sudo dnf install webkit2gtk4.1 gtk3
-  Arch Linux:    sudo pacman -S webkit2gtk-4.1 gtk3
-  openSUSE:      sudo zypper install libwebkit2gtk-4_1-0 gtk3
-
-EOW
-}
-warn_missing_tauri_webview_dependencies
-
-print_banner() {
-  cat <<'EOB'
-HiCT - Hi-C scaffolding and visualization workstation
-Copyright (c) 2021-2026 Aleksandr Serdiukov, Anton Zamyatin,
-Aleksandr Sinitsyn, Vitalii Dravgelis, and CT Lab ITMO University.
-License: MIT. Bundled third-party tools keep their own licenses.
-
-Preparing the portable HiCT package. The first start extracts the application
-payload and can take a while. Please keep this Terminal window open.
-
-EOB
-}
-
-can_execute_from_directory() {
-  local directory="\$1"
-  mkdir -p "\${directory}" 2>/dev/null || return 1
-  local probe="\${directory}/.hict-exec-test-\$\$.sh"
-  printf '#!/bin/sh\nexit 0\n' > "\${probe}" 2>/dev/null || return 1
-  chmod 0700 "\${probe}" 2>/dev/null || {
-    rm -f "\${probe}" 2>/dev/null || true
-    return 1
-  }
-  "\${probe}" >/dev/null 2>&1
-  local status=\$?
-  rm -f "\${probe}" 2>/dev/null || true
-  return "\${status}"
-}
-
-find_payload_line() {
-  local line_number=0
-  local line
-  while IFS= read -r line; do
-    line_number=\$((line_number + 1))
-    if [[ "\${line}" == "\${MARKER}" ]]; then
-      echo \$((line_number + 1))
-      return 0
-    fi
-  done < "\${SELF_PATH}"
-  return 1
-}
-
-payload_line="\$(find_payload_line || true)"
-if [[ -z "\${payload_line}" ]]; then
-  echo "Cannot find embedded HiCT payload." >&2
-  exit 1
-fi
-
-if [[ "\${1:-}" == "--hict-extract-only" ]]; then
-  if [[ -z "\${2:-}" ]]; then
-    echo "--hict-extract-only requires a target directory." >&2
-    exit 1
-  fi
-  mkdir -p "\$2"
-  echo "Extracting HiCT to \$2. Please wait..." >&2
-  tail -n +"\${payload_line}" "\${SELF_PATH}" | xz -dc | tar -xf - -C "\$2"
-  echo "Extracted HiCT to \$2/\${APP_PACKAGE_NAME}"
-  exit 0
-fi
-
-print_banner
-
-home_dir="\${HOME:-/tmp}"
-local_cache_root="\${SELF_DIR}/HiCT.portable/payloads"
-preferred_cache_root="\${XDG_CACHE_HOME:-\${home_dir}/.cache}/hict/portable"
-fallback_cache_root="\${TMPDIR:-/tmp}/hict-\${USER:-user}/portable"
-cache_root=""
-for candidate_cache_root in "\${local_cache_root}" "\${fallback_cache_root}" "\${preferred_cache_root}"; do
-  if can_execute_from_directory "\${candidate_cache_root}"; then
-    cache_root="\${candidate_cache_root}"
-    break
-  fi
-  echo "WARNING: HiCT payload cache candidate is not executable, trying fallback: \${candidate_cache_root}" >&2
-done
-if [[ -z "\${cache_root}" ]]; then
-  echo "No executable HiCT payload cache directory is available. Check the .run directory, XDG cache, and /tmp." >&2
-  exit 1
-fi
-if [[ "\${cache_root}" != "\${local_cache_root}" ]]; then
-  export HICT_PORTABLE_NOTICE="The directory containing the .run file could not be used as an executable payload cache; using \${cache_root}."
-fi
-payload_ready() {
-  local root="\$1"
-  [[ -x "\${root}/\${APP_PACKAGE_NAME}/bin/hict" &&
-     -f "\${root}/.payload.sha256" &&
-     "\$(cat "\${root}/.payload.sha256" 2>/dev/null || true)" == "\${PAYLOAD_SHA256}" ]]
-}
-
-extract_base="\${cache_root}/\${APP_PACKAGE_NAME}-\${PAYLOAD_SHA256}.complete"
-extract_root="\${extract_base}"
-cache_attempt=0
-while [[ -e "\${extract_root}" || -L "\${extract_root}" ]] && ! payload_ready "\${extract_root}"; do
-  cache_attempt=\$((cache_attempt + 1))
-  extract_root="\${extract_base}.recovered.\${cache_attempt}"
-done
-
-if ! payload_ready "\${extract_root}"; then
-  staging_root="\$(mktemp -d "\${cache_root}/.\${APP_PACKAGE_NAME}-extract.XXXXXX")"
-  trap 'rm -rf -- "\${staging_root}"' EXIT
-  echo "Extracting HiCT to \${extract_root}. Please wait..." >&2
-  tail -n +"\${payload_line}" "\${SELF_PATH}" | xz -dc | tar -xf - -C "\${staging_root}"
-  printf '%s\n' "\${PAYLOAD_SHA256}" > "\${staging_root}/.payload.sha256"
-  if ! payload_ready "\${staging_root}"; then
-    echo "The extracted HiCT payload is incomplete." >&2
-    exit 1
-  fi
-  while ! mv -T "\${staging_root}" "\${extract_root}" 2>/dev/null; do
-    if payload_ready "\${extract_root}"; then
-      rm -rf -- "\${staging_root}"
-      break
-    fi
-    if [[ ! -e "\${extract_root}" && ! -L "\${extract_root}" ]]; then
-      echo "Cannot publish HiCT payload cache at \${extract_root}." >&2
-      exit 1
-    fi
-    cache_attempt=\$((cache_attempt + 1))
-    extract_root="\${extract_base}.recovered.\${cache_attempt}"
-  done
-  trap - EXIT
-fi
-app_home="\${extract_root}/\${APP_PACKAGE_NAME}"
-
-export HICT_PORTABLE_DATA_DIR="\${DATA_DIR:-\${SELF_DIR}}"
-exec "\${app_home}/bin/hict" "\$@"
-
-__HICT_PAYLOAD_BELOW__
-EOF
-cat "${PAYLOAD_PATH}" >> "${RUN_PATH}"
-chmod +x "${RUN_PATH}"
+python3 "${SCRIPT_DIR}/build_runfile.py" --platform "${PLATFORM}" --version "${VERSION}${ABI_SUFFIX}" \
+  --package-name "${PACKAGE_NAME}" --unpacker "${UNPACKER}" --payload "${PAYLOAD_PATH}" \
+  --expanded-bytes "${PAYLOAD_EXPANDED}" --output "${RUN_PATH}"
 if [[ -x "${RUN_PATH}" ]]; then
   "${RUN_PATH}" --help >/dev/null
   RUN_EXTRACT_TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hict-run-extract-test.XXXXXX")"

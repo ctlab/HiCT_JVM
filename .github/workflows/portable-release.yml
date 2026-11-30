@@ -578,10 +578,26 @@ jobs:
             >/tmp/hict-strip-jhdf5.log 2>&1 || true
           cat /tmp/hict-strip-jhdf5.log || true
 
+      - name: Build and verify the static Linux runfile extractor
+        run: bash scripts/portable/build_linux_unpacker.sh "$RUNNER_TEMP/hict-unpack" --container
+
       - name: Build Linux portable package on Ubuntu
         env:
           HICT_SKIP_GRADLE: "1"
+          HICT_RUNFILE_UNPACKER: ${{ runner.temp }}/hict-unpack
         run: ./scripts/portable/build_portable_linux.sh
+
+      - name: Check Linux runfile bootstrap without system archive tools
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          suffix="${HICT_PORTABLE_ARTIFACT_SUFFIX:-}"
+          release="build/distributions/HiCT-${version}${suffix}-linux-x86_64"
+          python3 scripts/portable/test_runfile_bootstrap.py \
+            --runfile "$release.run" --tarball "$release.tar.gz" \
+            --unpacker build/distributions/hict-unpack-linux-x86_64 --version "$version" --require-docker
+          HICT_TEST_RUNFILE_UNPACKER=build/distributions/hict-unpack-linux-x86_64 \
+            python3 scripts/ci/test_portable_extraction.py -v
 
       - name: Verify chunk codec in the Linux package
         run: |
@@ -690,6 +706,13 @@ jobs:
           path: |
             build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}${{ matrix.artifact_suffix }}-linux-x86_64.run
             build/distributions/HiCT-${{ env.HICT_BUILD_VERSION }}${{ matrix.artifact_suffix }}-linux-x86_64.sha256
+
+      - name: Upload standalone Linux extractor
+        if: ${{ matrix.abi_mode == 'glibc217' }}
+        uses: ./.github/actions/upload-release-artifact
+        with:
+          name: hict-linux-unpack
+          path: build/distributions/hict-unpack-linux-x86_64
 
       - name: Validate Linux artifacts after upload
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.bundle_hictk == 'true' }}
@@ -2121,8 +2144,10 @@ jobs:
               -name '*.sha256' \
             \) -print0
           )
+          install -m 0755 downloaded-artifacts/hict-linux-unpack/hict-unpack-linux-x86_64 release-dist/
           required_assets=(
             "hict_server-${version}-fat.jar"
+            "hict-unpack-linux-x86_64"
             "HiCT-${version}-linux-x86_64.run"
             "HiCT-${version}-linux-x86_64.tar.gz"
             "HiCT-${version}-linux-x86_64.sha256"

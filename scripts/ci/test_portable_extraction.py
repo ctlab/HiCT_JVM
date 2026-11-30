@@ -1,9 +1,9 @@
-"""Exercise the generated Linux wrapper with a small, real tar.xz payload."""
+"""Exercise first-start cache reuse, recovery and concurrent extraction."""
 
 import hashlib
+import lzma
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -11,7 +11,7 @@ import tempfile
 import time
 import unittest
 
-PACKAGER_PATH = Path(__file__).resolve().parents[1] / "portable/build_portable_linux.sh"
+PORTABLE = Path(__file__).resolve().parents[1] / "portable"
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux portable wrapper")
@@ -33,72 +33,62 @@ class PortableExtractionTest(unittest.TestCase):
         with tarfile.open(payload, "w:xz") as archive:
             archive.add(app, arcname=self.package)
         self.digest = hashlib.sha256(payload.read_bytes()).hexdigest()
-        builder = PACKAGER_PATH.read_text()
-        start = builder.index('cat > "${RUN_PATH}" <<EOF\n')
-        end = builder.index('\nEOF\ncat "${PAYLOAD_PATH}"', start) + len("\nEOF\n")
         self.wrapper = self.root / "HiCT.run"
-        self.environment = {
-            **os.environ,
-            "APP_NAME": "HiCT",
-            "VERSION": "2.0.0",
-            "PLATFORM": "linux-x86_64",
-            "PACKAGE_NAME": self.package,
-            "ABI_SUFFIX": "",
-            "PAYLOAD_SHA": self.digest,
-            "BUNDLED_TAURI_BROWSER": "0",
-            "RUN_PATH": str(self.wrapper),
-            "XDG_CACHE_HOME": str(self.root / "cache"),
-            "TMPDIR": str(self.root),
-        }
-        subprocess.run(
-            ["bash"],
-            input=builder[start:end],
-            text=True,
-            env=self.environment,
-            check=True,
-        )
-        with self.wrapper.open("ab") as output:
-            output.write(payload.read_bytes())
-        self.wrapper.chmod(0o755)
-        fake_bin = self.root / "fake-bin"
-        fake_bin.mkdir()
-        fake_tar = fake_bin / "tar"
-        fake_tar.write_text(f"#!{sys.executable}\n" + """import os
+        provided_unpacker = os.environ.get("HICT_TEST_RUNFILE_UNPACKER")
+        if provided_unpacker:
+            unpacker = Path(provided_unpacker).resolve(strict=True)
+        else:
+            unpacker = self.root / "hict-unpack"
+            subprocess.run(
+                ["bash", PORTABLE / "build_linux_unpacker.sh", unpacker],
+                check=True, capture_output=True, text=True,
+            )
+        shim = self.root / "unpacker-shim"
+        shim.write_text(f"#!{sys.executable}\n" + """import os
 from pathlib import Path
 import sys
 import time
 
 args = sys.argv[1:]
-with open(os.environ['HICT_TEST_TAR_CALLS'], 'a') as stream:
-    stream.write('extract\\n')
-if os.environ.get('HICT_TEST_TAR_FAIL') == '1':
-    sys.exit(1)
-if os.environ.get('HICT_TEST_TAR_SLOW') == '1':
-    index = args.index('-C') + 1
-    os.chdir(args[index])
-    args[index] = '.'
-    Path(os.environ['HICT_TEST_TAR_STARTED']).touch()
-    deadline = time.monotonic() + 15
-    while not Path(os.environ['HICT_TEST_TAR_RELEASE']).exists():
-        if time.monotonic() >= deadline:
-            raise RuntimeError('Timed out waiting for concurrent extraction')
-        time.sleep(0.01)
-real = os.environ['HICT_TEST_REAL_TAR']
+if "--runfile" in args:
+    with open(os.environ["HICT_TEST_UNPACK_CALLS"], "a") as stream:
+        stream.write("extract\\n")
+    if os.environ.get("HICT_TEST_UNPACK_SLOW") == "1":
+        Path(os.environ["HICT_TEST_UNPACK_STARTED"]).touch()
+        deadline = time.monotonic() + 15
+        while not Path(os.environ["HICT_TEST_UNPACK_RELEASE"]).exists():
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Timed out waiting for concurrent extraction")
+            time.sleep(0.01)
+real = os.environ["HICT_TEST_REAL_UNPACKER"]
 os.execv(real, [real, *args])
 """)
-        fake_tar.chmod(0o755)
-        self.calls = self.root / "tar-calls"
+        # The production ELF tolerates block padding. Keep the fixture shim valid Python.
+        source = shim.read_bytes()
+        self.assertLess(len(source), 4094)
+        shim.write_bytes(source + b"#" + b" " * (4094 - len(source)) + b"\n")
+        subprocess.run([
+            sys.executable, PORTABLE / "build_runfile.py",
+            "--platform", "linux-x86_64", "--version", "2.0.0", "--package-name", self.package,
+            "--payload", payload, "--expanded-bytes", str(len(lzma.decompress(payload.read_bytes()))),
+            "--unpacker", shim, "--output", self.wrapper,
+        ], check=True)
+        self.original = self.wrapper.read_bytes()
+        self.calls = self.root / "unpack-calls"
         self.started = self.root / "first-started"
         self.release = self.root / "release-first"
-        self.environment.update(
-            {
-                "PATH": str(fake_bin) + os.pathsep + os.environ["PATH"],
-                "HICT_TEST_REAL_TAR": shutil.which("tar"),
-                "HICT_TEST_TAR_CALLS": str(self.calls),
-                "HICT_TEST_TAR_STARTED": str(self.started),
-                "HICT_TEST_TAR_RELEASE": str(self.release),
-            }
-        )
+        home = self.root / "home"
+        home.mkdir()
+        self.environment = {
+            **os.environ,
+            "HOME": str(home),
+            "XDG_CACHE_HOME": str(self.root / "cache"),
+            "TMPDIR": str(self.root),
+            "HICT_TEST_REAL_UNPACKER": str(unpacker),
+            "HICT_TEST_UNPACK_CALLS": str(self.calls),
+            "HICT_TEST_UNPACK_STARTED": str(self.started),
+            "HICT_TEST_UNPACK_RELEASE": str(self.release),
+        }
         self.cache = self.root / "HiCT.portable/payloads"
 
     def launch(self, **environment):
@@ -117,7 +107,7 @@ os.execv(real, [real, *args])
     def test_simultaneous_first_starts_publish_one_complete_cache(self):
         first = subprocess.Popen(
             [str(self.wrapper), "test"],
-            env={**self.environment, "HICT_TEST_TAR_SLOW": "1"},
+            env={**self.environment, "HICT_TEST_UNPACK_SLOW": "1"},
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -143,7 +133,7 @@ os.execv(real, [real, *args])
             self.assertEqual(
                 (complete[0] / ".payload.sha256").read_text().strip(), self.digest
             )
-            self.assertFalse(list(self.cache.glob(".*-extract.*")))
+            self.assertFalse(list(self.cache.glob("*.partial*")))
         finally:
             self.release.touch()
             if first.poll() is None:
@@ -168,10 +158,17 @@ os.execv(real, [real, *args])
         )
 
     def test_failed_extraction_removes_only_its_staging_directory(self):
-        failed = self.launch(HICT_TEST_TAR_FAIL="1")
-        self.assertNotEqual(failed.returncode, 0)
+        trailer = self.original[-4096:].rstrip(b"\0").decode("ascii")
+        fields = dict(line.split("=", 1) for line in trailer.splitlines()[1:])
+        address = int(fields["payload_offset"]) + int(fields["payload_length"]) // 2
+        damaged = bytearray(self.original)
+        damaged[address] ^= 1
+        self.wrapper.write_bytes(damaged)
+        failed = self.launch()
+        self.assertEqual(failed.returncode, 2, failed.stderr)
         self.assertFalse(list(self.cache.glob("*.complete")))
-        self.assertFalse(list(self.cache.glob(".*-extract.*")))
+        self.assertFalse(list(self.cache.glob("*.partial*")))
+        self.wrapper.write_bytes(self.original)
         self.assert_ready(self.launch())
 
 
