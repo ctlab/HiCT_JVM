@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Manage map and dotplot layers from one panel with ordering, individual settings, an on-map legend and Undo for removal.
+- Manage map and dotplot layers from one panel with ordering, individual colors and settings, an on-map legend and Undo for removal.
 
 - Draw each visible map layer independently with its own placement, opacity and blend mode.
 

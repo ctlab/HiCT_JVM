@@ -42,6 +42,7 @@ def run_checks(page, url, api, output, primary, secondary, identity, dotplot):
     attach(identity, dotplot=True)
     identity_settings = page.locator(".layer-settings")
     expect(identity_settings.get_by_text("Identity range (%)")).to_be_visible()
+    expect(identity_settings.get_by_label("Palette", exact=True)).to_have_value("Viridis")
     expect(page.get_by_text("Displayed signal", exact=True)).to_have_count(0)
     expect(page.get_by_label("Normalization", exact=True)).to_have_count(0)
     attach(dotplot, dotplot=True)
