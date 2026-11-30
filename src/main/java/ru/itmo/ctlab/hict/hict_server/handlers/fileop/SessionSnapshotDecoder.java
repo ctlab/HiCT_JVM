@@ -95,13 +95,13 @@ public final class SessionSnapshotDecoder {
 
   private static JsonArray decodeLayers(JsonObject root, JsonObject primary, JsonObject secondary,
                                         String active, int snapshotVersion) {
-    if (!root.containsKey("layers")) {
+    var layers = root.containsKey("layers") ? array(root, "layers", "snapshot") : new JsonArray();
+    if (layers.isEmpty()) {
       var legacy = new JsonArray().add(legacyLayer("PRIMARY", primary, active, 0));
       if (secondary != null) legacy.add(legacyLayer("SECONDARY", secondary, active, 1));
       return legacy;
     }
-    var layers = array(root, "layers", "snapshot");
-    if (layers.isEmpty() || layers.size() > SourceRegistry.LIMIT) fail("snapshot.layers", "expected 1 to 8 layers");
+    if (layers.size() > SourceRegistry.LIMIT) fail("snapshot.layers", "expected at most 8 layers");
     var ids = new HashSet<String>();
     var slots = new HashSet<String>();
     var kinds = new java.util.HashMap<String, String>();

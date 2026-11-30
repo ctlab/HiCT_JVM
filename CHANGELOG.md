@@ -54,6 +54,7 @@
 
 ### Fixes
 
+- Restore two-source sessions that recorded an empty list of layers.
 - Detect the visible contact map when placing a scissors cut.
 - Keep visible dotplot resolutions available during zoom down to the sequence scale.
 - Preserve saved two-source rendering graphs and their histogram controls when selecting a layer.
