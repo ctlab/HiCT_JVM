@@ -45,12 +45,13 @@ def main():
         before_jobs = post("/convert/jobs/list", {})
         for idx, key, invalid, valid in (
             (0, "compression", ["", "-1", "10", "2.5"], ["0", "9"]),
-            (1, "parallelism", ["", "-2", "1.5", "2147483648"], ["-1", "0", "1", "2147483647"]),
+            (1, "parallelism", ["-2", "-1", "0", "1.5", "2147483648"], ["", "1", "2147483647"]),
         ):
             for value in invalid:
                 inputs.nth(idx).fill(value)
                 assert submit.is_disabled() and dialog.get_by_role("alert").is_visible(), (key,value)
-                if value:
+                legacy_automatic = key == "parallelism" and value in {"-1", "0"}
+                if value and not legacy_automatic:
                     response = page.request.post(args.api+"/convert/jobs", data={"filename":source,key:float(value)})
                     assert 400 <= response.status < 500 and key in response.text(), response.text()
             for value in valid:

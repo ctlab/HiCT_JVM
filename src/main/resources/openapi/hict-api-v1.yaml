@@ -3524,6 +3524,13 @@ components:
             endRowBp: { type: integer, format: int64 }
             startColBp: { type: integer, format: int64 }
             endColBp: { type: integer, format: int64 }
+        layerSignalRange:
+          type: object
+          description: Extrema of the processed native-bin values used by a named contact layer at sequence scale.
+          required: [min, max]
+          properties:
+            min: { type: number, format: double }
+            max: { type: number, format: double }
         ranges:
           type: object
           properties:

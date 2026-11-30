@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "product": "HiCT",
+  "sequence": 1,
+  "issued": "2026-11-30T08:34:44Z",
+  "keys": [
+    {
+      "id": "hict3-dev-A",
+      "role": "development",
+      "majors": [
+        3
+      ],
+      "alg": "ecdsa-p256-sha256",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzVW7pHhcODddylSpNCmMwT2X6IKIERVXBUYTmq/vo+6NOgUdX9utU7vwjNbRDMMIO7Hltkf3qw6edXXXcCU/yA==",
+      "fingerprint": "9b5552bbd7e9c3ed5b2ac5d8d438e0e95dec6ccd6791b61ece3a56d4817767d5",
+      "channels": [
+        "development"
+      ]
+    },
+    {
+      "id": "hict3-recovery",
+      "role": "recovery",
+      "majors": [
+        3
+      ],
+      "alg": "ecdsa-p256-sha256",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAElorYKwzbDXOXH811yFXOhCn68JuNmBRBFvMU2bhE21duhDO81VuK55USNW2uplBLES63yqhJvUGwO5YPPR2+KQ==",
+      "fingerprint": "2992ac345dfcd8efe3718553c205e3fa4c65da51ccfdc513513c8f6943909e73"
+    },
+    {
+      "id": "hict3-release-A",
+      "role": "release",
+      "majors": [
+        3
+      ],
+      "alg": "ecdsa-p256-sha256",
+      "spki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAELmvQFauHIBGgN8+vARKt9pgcxlJ8qSH+dkV3Wt74lhoYX8t3iYWWa6OnS3gqwVwgFg8uv4Lipg+RRSjaOBeg/g==",
+      "fingerprint": "15c5254347090d4fcb68f76d97a535cb17a3aaf9ea79242cabdf5ea3c2017e9f",
+      "channels": [
+        "stable"
+      ]
+    }
+  ],
+  "withdrawn": []
+}

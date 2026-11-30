@@ -60,10 +60,19 @@ def run_checks(page, url, api, output, primary, secondary, identity):
     check.menu("View", "Layers…")
     attached = check.add_layer(secondary)
     assert attached.ok, attached.text()
+    secondary_id = attached.json()["id"]
     expect(check.layer_row(secondary)).to_have_attribute("aria-selected", "true")
     secondary_limit = sidebar.get_by_role("spinbutton", name="Upper", exact=True)
-    check.settle()
+    expect(secondary_limit).to_have_value("275", timeout=12_000)
+    secondary_limit.fill("12")
+    secondary_limit.press("Tab")
+    expect(secondary_limit).to_have_value("12")
+    page.wait_for_function("""id => {
+      const l = window.__hictBenchmark.manager().viewAndLayersManager;
+      return l.getLayerVisibleSignalRange(id)?.max === 275;
+    }""", arg=secondary_id)
     sidebar.get_by_role("button", name="Fit levels", exact=True).click()
+    expect(secondary_limit).to_have_value("275", timeout=12_000)
     secondary_upper = secondary_limit.input_value()
     assert float(secondary_upper.replace(",", "")) > float(primary_upper.replace(",", ""))
     check.layer_row(primary).click()

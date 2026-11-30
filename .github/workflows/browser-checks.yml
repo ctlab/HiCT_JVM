@@ -1,6 +1,8 @@
 name: Browser workflow checks
 
 on:
+  push:
+    branches: [jvm-sfx-native]
   workflow_dispatch:
   schedule:
     - cron: "20 3 * * *"
@@ -13,10 +15,10 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
-      - name: Check out the release branch
+      - name: Check out the candidate revision
         uses: actions/checkout@v4
         with:
-          ref: jvm-sfx-native
+          ref: ${{ github.event_name == 'push' && github.sha || 'jvm-sfx-native' }}
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:

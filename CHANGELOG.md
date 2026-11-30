@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+- Fit the colour range of an additional contact map at sequence zoom.
+
 ### Install and update
+
+- Trust the first recovery-signed keyring in the Launcher and terminal installers.
 
 - Keep Launcher settings and update status readable when the window is narrow.
 

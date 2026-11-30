@@ -76,6 +76,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Collections;
+import java.util.DoubleSummaryStatistics;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -932,7 +933,8 @@ public class TileHandlersHolder extends HandlersHolder {
         throw new io.vertx.ext.web.handler.HttpException(400, "Sequence-scale tiles require an explicit source and cannot use another projection grid");
       return sequenceScaleTile(map, requestedChunkedFile, requestedSource, resolutionDescriptor,
         startRowPx, endRowPx, startColPx, endColPx, options, renderPipelineConfig, track1DManager, format, stats,
-        chunkedFile, capture, half, !isLegacyAlias(requestedSourceParam));
+        chunkedFile, capture, half, !isLegacyAlias(requestedSourceParam),
+        requestedChunkedFile != chunkedFile && layer.kind() == SourceRegistry.Kind.HIC && !isLegacyAlias(requestedSourceParam));
     }
 
     if (isSequenceOnly(requestedChunkedFile)
@@ -1236,8 +1238,10 @@ public class TileHandlersHolder extends HandlersHolder {
     ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions options,
     RenderPipelineConfig pipeline, Track1DManager tracks, TileFormat format,
     TileStatisticHolder statistics, ChunkedFile primary, RenderCaptureRegistry.Capture capture, Half half,
-    boolean declaredUnits
+    boolean declaredUnits, boolean namedContactLayer
   ) {
+    final var layerSignalRange = namedContactLayer && format == TileFormat.JSON_PNG_WITH_RANGES
+      ? new DoubleSummaryStatistics() : null;
     final BufferedImage image;
     if (isSequenceOnly(file)) {
       image = new BufferedImage(Math.toIntExact(colEndBp-colStartBp), Math.toIntExact(rowEndBp-rowStartBp), BufferedImage.TYPE_INT_ARGB);
@@ -1251,7 +1255,16 @@ public class TileHandlersHolder extends HandlersHolder {
         image = projection.render(matrix -> {
           final var expected = "PRIMARY".equals(source) ? capturedExpectedProfile(capture, map, file, matrix, options, false) : null;
           var signal = declaredUnits ? layerSignalInDeclaredUnits(file, matrix) : matrix;
-          return file.tileVisualizationProcessor().visualizeTile(signal, options, expected);
+          return file.tileVisualizationProcessor().visualizeTile(signal, options, expected, layerSignalRange == null
+            ? null : values -> {
+              for (int row = 0; row < values.length; row++) {
+                for (int col = 0; col < values[row].length; col++) {
+                  if (signal.isComputed(row, col) && Double.isFinite(values[row][col])) {
+                    layerSignalRange.accept(values[row][col]);
+                  }
+                }
+              }
+            });
         });
       }
     }
@@ -1269,8 +1282,12 @@ public class TileHandlersHolder extends HandlersHolder {
       .put("sourceBpResolution", nativeBp).put("cellSemantics", "SOURCE_BIN_REFERENCE_COLORS")
       .put("contactValuesInterpolated", false).put("startRowBp", rowStartBp).put("endRowBp", rowEndBp)
       .put("startColBp", colStartBp).put("endColBp", colEndBp);
-    return new TileResponsePayload(encoded.contentType(), encoded.jsonBody() == null ? null
-      : new JsonObject(encoded.jsonBody()).put("displayGrid", grid).encode(), encoded.binaryBody(),
+    final var json = encoded.jsonBody() == null ? null : new JsonObject(encoded.jsonBody()).put("displayGrid", grid);
+    if (json != null && layerSignalRange != null && layerSignalRange.getCount() > 0) {
+      json.put("layerSignalRange", new JsonObject()
+        .put("min", layerSignalRange.getMin()).put("max", layerSignalRange.getMax()));
+    }
+    return new TileResponsePayload(encoded.contentType(), json == null ? null : json.encode(), encoded.binaryBody(),
       Map.of("x-hict-display-grid", "SEQUENCE_BP", "x-hict-source-bp-resolution", Long.toString(nativeBp)));
   }
 
