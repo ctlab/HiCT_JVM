@@ -329,8 +329,13 @@ val bundledToolchainPlatforms = selectedBundledToolchainPlatforms()
 
 val configuredJhdf5Mode = envOrProjectProperty("HICT_JHDF5_SOURCE_MODE") ?: envOrProjectProperty("hictJhdf5SourceMode")
 val jhdf5SourceMode = (configuredJhdf5Mode ?: "release").lowercase()
-val jhdf5ReleaseTag = envOrProjectProperty("HICT_JHDF5_RELEASE_TAG") ?: "release-artifacts"
+val jhdf5ReleaseTag = envOrProjectProperty("HICT_JHDF5_RELEASE_TAG") ?: "jhdf5-19.04.1-hict.2"
 val jhdf5ReleasePins = mapOf(
+  "jhdf5-19.04.1-hict.2" to mapOf(
+    "sis-jhdf5-19.04.1-slim.jar" to "04daf690f2db9d79e97bf47116f28f06d7f6ab4a051ff57727eedb7dab137041",
+    "sis-jhdf5-19.04.1.jar" to "dd65a7ee044a7eeb6913ff57b5e8ff7f7b7662a19d73ed069d5e95ee2d9facf1",
+    "sis-jhdf5-19.04.1-natives.tar.gz" to "4088d3cc6aef1a5e0536ea248a0e30ac43d0cf68aec124aa98cf2e92672aee91",
+  ),
   "release-artifacts" to mapOf(
     "sis-jhdf5-19.04.1-slim.jar" to "9dc4dabbf9fcaf3fe644fd322429c1cc05a729f05370da7683679a98518d0eb1",
     "sis-jhdf5-19.04.1.jar" to "1716c8426053b2eba257662d494c82bd0bbd63e2a7a4b99ccc55b2cd2d0eaec7",

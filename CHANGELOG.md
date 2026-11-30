@@ -13,6 +13,7 @@
 - Report the JVM and WebUI revisions in local builds and reject stale browser assets or analysis tools when packaging.
 - Verify late alignment responses, exact histogram scans and fine dotplot rendering against the packaged browser workspace.
 - Check the legacy fine-only overview using the current dotplot result metadata.
+- Pin the JHDF5 build with direct HDF5 chunk access and report its version and features at startup.
 
 ### Select and edit assemblies
 

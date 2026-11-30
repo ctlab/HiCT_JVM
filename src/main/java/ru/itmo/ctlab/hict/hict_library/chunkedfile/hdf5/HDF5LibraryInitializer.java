@@ -67,6 +67,7 @@ public class HDF5LibraryInitializer {
     "jhdf5-natives.tar.gz"
   };
   private static final AtomicBoolean hdf5LibraryInitialized = new AtomicBoolean(false);
+  private static final Jhdf5Info JHDF5_INFO = readJhdf5Info();
   private static final LinkedHashMap<String, String> libraryNames = new LinkedHashMap<>();
   private static final LinkedHashMap<String, Path> extractedJhdf5NativeDirectories = new LinkedHashMap<>();
   private static final JniExtractor defaultJNIExtractor = NativeLoader.getJniExtractor();
@@ -281,9 +282,31 @@ public class HDF5LibraryInitializer {
       }
     }
 
+    log.info("JHDF5 {} features: {}", JHDF5_INFO.version(), JHDF5_INFO.features());
     hdf5LibraryInitialized.set(true);
   }
 
+  public static boolean hasJhdf5Feature(final String feature) {
+    return JHDF5_INFO.features().contains(feature);
+  }
+
+  private static Jhdf5Info readJhdf5Info() {
+    // Older JHDF5 releases and the Maven build lack this class.
+    try {
+      final var marker = Class.forName("ch.systemsx.cisd.hdf5.HictJhdf5Features", false, H5.class.getClassLoader());
+      final var version = (String) marker.getField("VERSION").get(null);
+      final var features = (Set<?>) marker.getField("FEATURES").get(null);
+      return new Jhdf5Info(version, Set.copyOf(features));
+    } catch (final ClassNotFoundException ignored) {
+      final var version = H5.class.getPackage().getImplementationVersion();
+      return new Jhdf5Info(version == null ? "(version unavailable)" : version, Set.of());
+    } catch (final ReflectiveOperationException | ClassCastException | LinkageError ex) {
+      log.warn("Unable to read the JHDF5 feature metadata", ex);
+      return new Jhdf5Info("(version unavailable)", Set.of());
+    }
+  }
+
+  private record Jhdf5Info(String version, Set<?> features) {}
 
   private static boolean loadBundledNativeLibrary(final String libraryBaseName) throws IOException {
     if (loadBundledJhdf5NativeLibrary(libraryBaseName)) {
