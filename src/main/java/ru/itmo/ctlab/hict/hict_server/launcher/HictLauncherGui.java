@@ -25,6 +25,11 @@
 package ru.itmo.ctlab.hict.hict_server.launcher;
 
 import ru.itmo.ctlab.hict.hict_server.util.WindowsPaths;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.BrowserBundles;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.BrowserBundles.Bundle;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.LauncherSettingsStore;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.NativeBackends;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess;
 import ru.itmo.ctlab.hict.hict_server.info.AttributionInfo;
 import ru.itmo.ctlab.hict.hict_server.tools.HictCli;
 import ru.itmo.ctlab.hict.hict_library.nativeprocessing.NativeCpuFeatures;
@@ -99,7 +104,6 @@ import java.time.Duration;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.LinkedHashMap;
@@ -114,8 +118,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class HictLauncherGui {
   private HictLauncherGui() {
@@ -140,6 +142,9 @@ public final class HictLauncherGui {
   }
 
   private record BrowserBundle(String name, String engine, int priority, Path root, Path executable, List<String> arguments) {
+    Bundle bundle() {
+      return new Bundle(name, engine, priority, root, executable, arguments);
+    }
   }
 
   private enum BrowserMode {
@@ -208,7 +213,6 @@ public final class HictLauncherGui {
   private static final class LauncherWindow {
     private static final DateTimeFormatter LOG_TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final int MAX_LOG_CHARS = 200_000;
-    private static final Pattern JSON_STRING_FIELD_PATTERN = Pattern.compile("\"%s\"\\s*:\\s*\"([^\"]*)\"");
     private static final double REFERENCE_SCREEN_DIAGONAL = Math.hypot(1920, 1080);
     private static final String[] LOG_LEVELS = {"ERROR", "WARN", "INFO", "DEBUG", "TRACE"};
     private static final String SETTINGS_APP_VERSION_KEY = "launcherSettings.appVersion";
@@ -284,7 +288,7 @@ public final class HictLauncherGui {
     private final Path jarPath;
     private final String launcherVersion;
     private final Path browserPayloadRoot;
-    private final List<BrowserBundle> browserBundles;
+    private final List<Bundle> browserBundles;
     private final List<Process> browserProcesses;
     private final HttpClient httpClient;
     private final ExecutorService backgroundExecutor;
@@ -342,7 +346,7 @@ public final class HictLauncherGui {
       this.jarPath = detectJarPath(this.appHome);
       this.launcherVersion = detectLauncherVersion(this.appHome);
       this.browserPayloadRoot = detectBrowserPayloadRoot(this.appHome);
-      this.browserBundles = detectBrowserBundles(this.browserPayloadRoot);
+      this.browserBundles = BrowserBundles.detectBrowserBundles(this.browserPayloadRoot);
       this.browserProcesses = new CopyOnWriteArrayList<>();
       this.httpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofMillis(600))
@@ -407,7 +411,7 @@ public final class HictLauncherGui {
       if (this.browserBundles.isEmpty()) {
         appendLauncherLog("No bundled browser payload was found; the system browser will be used.");
       } else {
-        appendLauncherLog("Bundled browsers detected: " + browserBundleNames(this.browserBundles));
+        appendLauncherLog("Bundled browsers detected: " + BrowserBundles.browserBundleNames(this.browserBundles));
       }
     }
 
@@ -1230,9 +1234,7 @@ public final class HictLauncherGui {
       }
 
       final var command = buildServerCommand(tempDir);
-      final var processBuilder = new ProcessBuilder(command);
-      processBuilder.redirectErrorStream(true);
-      processBuilder.directory(dataDir.toFile());
+      final var processBuilder = ServerProcess.builder(command, dataDir);
       final var env = processBuilder.environment();
       applyEnvironment(env, dataDir, tempDir);
       env.put("PROCESSED_DIR", processedDir.toString());
@@ -1693,11 +1695,8 @@ public final class HictLauncherGui {
 
     private void readProcessOutput(final Process process) {
       this.backgroundExecutor.submit(() -> {
-        try (var reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-          String line;
-          while ((line = reader.readLine()) != null) {
-            appendServerLog(line);
-          }
+        try {
+          ServerProcess.readOutput(process, this::appendServerLog);
         } catch (final IOException ex) {
           appendLauncherLog("Failed to read server output: " + ex.getMessage());
         } finally {
@@ -1753,10 +1752,10 @@ public final class HictLauncherGui {
     private void openWebUi() {
       final var url = webUiLaunchUrl();
       final var selectedMode = selectedBrowserMode();
-      final var bundledCandidates = browserBundlesForMode(selectedMode);
+      final var bundledCandidates = BrowserBundles.select(this.browserBundles, selectedMode.wireName);
       appendLauncherLog("Opening WebUI. Requested browser mode=" + selectedMode.label + ", url=" + url);
       if (!bundledCandidates.isEmpty()) {
-        appendLauncherLog("Bundled browser candidates: " + browserBundleNames(bundledCandidates));
+        appendLauncherLog("Bundled browser candidates: " + BrowserBundles.browserBundleNames(bundledCandidates));
         for (final var bundle : bundledCandidates) {
           if (tryOpenBundledBrowser(bundle, url)) {
             return;
@@ -1776,6 +1775,10 @@ public final class HictLauncherGui {
     }
 
     private boolean tryOpenBundledBrowser(final BrowserBundle bundle, final String url) {
+      return tryOpenBundledBrowser(bundle.bundle(), url);
+    }
+
+    private boolean tryOpenBundledBrowser(final Bundle bundle, final String url) {
       final var command = new ArrayList<String>();
       command.add(bundle.executable().toString());
       command.addAll(bundle.arguments());
@@ -1785,7 +1788,7 @@ public final class HictLauncherGui {
         .redirectErrorStream(true);
       processBuilder.environment().put("HICT_ELECTRON_URL", url);
       processBuilder.environment().put("HICT_TAURI_URL", url);
-      final var resetKey = "resetBrowser." + (isTauriBundle(bundle) ? "tauri" : "electron");
+      final var resetKey = "resetBrowser." + (BrowserBundles.isTauriBundle(bundle) ? "tauri" : "electron");
       final boolean resetRequested = getBooleanSetting(resetKey, false);
       if (resetRequested) processBuilder.environment().put("HICT_RESET_WEBUI", "1");
       try {
@@ -1853,41 +1856,13 @@ public final class HictLauncherGui {
 
       stopBundledBrowsers("before stopping HiCT");
       appendLauncherLog("Stopping HiCT server process...");
-      final var serverChildren = process.descendants().toList();
       try {
-        if (requestGracefulShutdown() && process.waitFor(10, TimeUnit.SECONDS)) {
-          appendLauncherLog("HiCT finished cleaning up and stopped.");
-          return;
-        }
-        process.destroy();
-        if (!process.waitFor(5, TimeUnit.SECONDS)) {
-          appendLauncherLog("HiCT did not stop within the shutdown deadline. Terminating the process.");
-          process.destroyForcibly();
-          process.waitFor(5, TimeUnit.SECONDS);
-        }
-      } catch (final InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        appendLauncherLog("Interrupted while stopping HiCT.");
+        ServerProcess.stop(process, this.httpClient, this.serverShutdownUri, this.serverShutdownToken, this::appendLauncherLog);
       } finally {
-        for (var child : serverChildren.reversed()) child.destroyForcibly();
         if (this.serverProcess == process) {
           this.serverProcess = null;
         }
         SwingUtilities.invokeLater(this::updateButtons);
-      }
-    }
-
-    private boolean requestGracefulShutdown() throws InterruptedException {
-      if (this.serverShutdownUri == null || this.serverShutdownToken == null) return false;
-      final var request = HttpRequest.newBuilder(this.serverShutdownUri)
-        .timeout(Duration.ofSeconds(2))
-        .header("X-HiCT-Shutdown-Token", this.serverShutdownToken)
-        .POST(HttpRequest.BodyPublishers.noBody()).build();
-      try {
-        return this.httpClient.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 202;
-      } catch (IOException unavailable) {
-        appendLauncherLog("The server did not answer the graceful shutdown request.");
-        return false;
       }
     }
 
@@ -2042,14 +2017,14 @@ public final class HictLauncherGui {
         this.browserStatusLabel.setToolTipText("system default browser");
         return;
       }
-      final var candidates = browserBundlesForMode(selectedMode);
+      final var candidates = BrowserBundles.select(this.browserBundles, selectedMode.wireName);
       if (candidates.isEmpty()) {
         this.browserStatusLabel.setText(selectedMode.label + " is not bundled; system browser fallback");
         this.browserStatusLabel.setToolTipText(this.browserStatusLabel.getText());
         return;
       }
       this.browserStatusLabel.setText(selectedMode.label + " bundled; system browser fallback enabled");
-      this.browserStatusLabel.setToolTipText(browserBundleNames(candidates));
+      this.browserStatusLabel.setToolTipText(BrowserBundles.browserBundleNames(candidates));
     }
 
     private void updateButtons() {
@@ -2157,65 +2132,11 @@ public final class HictLauncherGui {
       return switch (mode) {
         case JAVA -> true;
         case SSE2 -> NativeCpuFeatures.supportsSse2Core()
-          && (hasNativeLibraryOverride("hict_native_sse2") || hasBundledNativeLibrary("hict_native_sse2"));
+          && (NativeBackends.hasNativeLibraryOverride("hict_native_sse2", this::getFieldValue) || NativeBackends.hasBundledNativeLibrary("hict_native_sse2"));
         case AVX2 -> NativeCpuFeatures.supportsAvx2Core()
-          && (hasNativeLibraryOverride("hict_native") || hasBundledNativeLibrary("hict_native"));
+          && (NativeBackends.hasNativeLibraryOverride("hict_native", this::getFieldValue) || NativeBackends.hasBundledNativeLibrary("hict_native"));
         case AVX512 -> NativeCpuFeatures.supportsAvx512Core()
-          && (hasNativeLibraryOverride("hict_native_avx512") || hasBundledNativeLibrary("hict_native_avx512"));
-      };
-    }
-
-    private boolean hasNativeLibraryOverride(final String libraryBaseName) {
-      final var explicitPath = firstNonBlank(
-        getFieldValue("HICT_NATIVE_LIBRARY_PATH"),
-        System.getenv("HICT_NATIVE_LIBRARY_PATH"),
-        System.getProperty("hict.native.library.path")
-      );
-      if (explicitPath != null && isExpectedNativeLibraryFile(normalizePath(explicitPath), libraryBaseName)) {
-        return true;
-      }
-      final var explicitDir = firstNonBlank(
-        getFieldValue("HICT_NATIVE_LIBRARY_DIR"),
-        System.getenv("HICT_NATIVE_LIBRARY_DIR"),
-        System.getProperty("hict.native.library.dir")
-      );
-      return explicitDir != null && Files.isRegularFile(normalizePath(explicitDir).resolve(System.mapLibraryName(libraryBaseName)));
-    }
-
-    private boolean isExpectedNativeLibraryFile(final Path path, final String libraryBaseName) {
-      if (!Files.isRegularFile(path)) {
-        return false;
-      }
-      final var fileName = path.getFileName();
-      if (fileName == null) {
-        return false;
-      }
-      final var normalizedFileName = fileName.toString().toLowerCase(Locale.ROOT);
-      final var mappedName = System.mapLibraryName(libraryBaseName).toLowerCase(Locale.ROOT);
-      final var normalizedBaseName = libraryBaseName.toLowerCase(Locale.ROOT);
-      return normalizedFileName.equals(mappedName) || normalizedFileName.contains(normalizedBaseName);
-    }
-
-    private boolean hasBundledNativeLibrary(final String libraryBaseName) {
-      final var platformDirectory = nativeProcessingPlatformDirectory();
-      if (platformDirectory == null) {
-        return false;
-      }
-      final var mappedName = System.mapLibraryName(libraryBaseName);
-      final var resourcePath = "/natives/" + platformDirectory + "/" + nativeProcessingVariantDirectory(libraryBaseName) + "/native/" + mappedName;
-      if (HictLauncherGui.class.getResource(resourcePath) != null) {
-        return true;
-      }
-      final var legacyResourcePath = "/natives/" + platformDirectory + "/" + mappedName;
-      return HictLauncherGui.class.getResource(legacyResourcePath) != null;
-    }
-
-    private String nativeProcessingVariantDirectory(final String libraryBaseName) {
-      return switch (libraryBaseName) {
-        case "hict_native_avx512" -> "avx512";
-        case "hict_native" -> "avx2";
-        case "hict_native_sse2" -> "generic";
-        default -> "generic";
+          && (NativeBackends.hasNativeLibraryOverride("hict_native_avx512", this::getFieldValue) || NativeBackends.hasBundledNativeLibrary("hict_native_avx512"));
       };
     }
 
@@ -2230,7 +2151,7 @@ public final class HictLauncherGui {
       if (!NativeCpuFeatures.supportsSse2Core()) {
         return "Generic backend unavailable on this CPU/JVM";
       }
-      if (!hasNativeLibraryOverride("hict_native_sse2") && !hasBundledNativeLibrary("hict_native_sse2")) {
+      if (!NativeBackends.hasNativeLibraryOverride("hict_native_sse2", this::getFieldValue) && !NativeBackends.hasBundledNativeLibrary("hict_native_sse2")) {
         return "Generic native library unavailable";
       }
       return "Generic backend unavailable";
@@ -2240,7 +2161,7 @@ public final class HictLauncherGui {
       if (!NativeCpuFeatures.supportsAvx2Core()) {
         return "AVX2 unavailable on this CPU/JVM";
       }
-      if (!hasNativeLibraryOverride("hict_native") && !hasBundledNativeLibrary("hict_native")) {
+      if (!NativeBackends.hasNativeLibraryOverride("hict_native", this::getFieldValue) && !NativeBackends.hasBundledNativeLibrary("hict_native")) {
         return "AVX2 native library unavailable";
       }
       return "AVX2 unavailable";
@@ -2250,7 +2171,7 @@ public final class HictLauncherGui {
       if (!NativeCpuFeatures.supportsAvx512Core()) {
         return "AVX-512 unavailable on this CPU/JVM";
       }
-      if (!hasNativeLibraryOverride("hict_native_avx512") && !hasBundledNativeLibrary("hict_native_avx512")) {
+      if (!NativeBackends.hasNativeLibraryOverride("hict_native_avx512", this::getFieldValue) && !NativeBackends.hasBundledNativeLibrary("hict_native_avx512")) {
         return "AVX-512 native library unavailable";
       }
       return "AVX-512 unavailable";
@@ -2304,26 +2225,9 @@ public final class HictLauncherGui {
     private boolean hasBrowserMode(final BrowserMode mode) {
       return switch (mode) {
         case SYSTEM -> true;
-        case TAURI -> this.browserBundles.stream().anyMatch(LauncherWindow::isTauriBundle);
-        case ELECTRON -> this.browserBundles.stream().anyMatch(LauncherWindow::isElectronBundle);
+        case TAURI -> this.browserBundles.stream().anyMatch(BrowserBundles::isTauriBundle);
+        case ELECTRON -> this.browserBundles.stream().anyMatch(BrowserBundles::isElectronBundle);
       };
-    }
-
-    private List<BrowserBundle> browserBundlesForMode(final BrowserMode mode) {
-      if (mode == BrowserMode.SYSTEM) {
-        return List.of();
-      }
-      final var selected = this.browserBundles.stream()
-        .filter(bundle -> mode == BrowserMode.TAURI ? isTauriBundle(bundle) : isElectronBundle(bundle))
-        .toList();
-      if (mode != BrowserMode.TAURI || selected.isEmpty()) {
-        return selected;
-      }
-      final var withFallback = new ArrayList<>(selected);
-      this.browserBundles.stream()
-        .filter(LauncherWindow::isElectronBundle)
-        .forEach(withFallback::add);
-      return List.copyOf(withFallback);
     }
 
     private void openSystemBrowserFromLauncher(final String url) {
@@ -2422,8 +2326,8 @@ public final class HictLauncherGui {
         this.settings.setProperty(SETTINGS_APP_VERSION_KEY, this.launcherVersion);
         return;
       }
-      try (var in = Files.newInputStream(configPath)) {
-        this.settings.load(in);
+      try {
+        LauncherSettingsStore.read(configPath, this.settings);
         migrateSettingsForCurrentVersion(configPath);
         sanitizeSettingsForCurrentPackage(configPath);
       } catch (final IOException ex) {
@@ -2455,11 +2359,8 @@ public final class HictLauncherGui {
         appendLauncherLog("Could not save launcher settings to " + configPath + ": " + ex.getMessage());
         return;
       }
-      if (settingsFileMatches(configPath)) {
-        return;
-      }
-      try (var out = Files.newOutputStream(configPath)) {
-        this.settings.store(out, "HiCT portable launcher settings");
+      try {
+        LauncherSettingsStore.saveIfChanged(configPath, this.settings);
       } catch (final IOException ex) {
         appendLauncherLog("Could not save launcher settings to " + configPath + ": " + ex.getMessage());
       }
@@ -2496,8 +2397,8 @@ public final class HictLauncherGui {
     }
 
     private void persistSettingsMigration(final Path configPath) {
-      try (var out = Files.newOutputStream(configPath)) {
-        this.settings.store(out, "HiCT portable launcher settings");
+      try {
+        LauncherSettingsStore.write(configPath, this.settings);
       } catch (final IOException ex) {
         appendLogEarly("Could not persist launcher settings migration to " + configPath + ": " + ex.getMessage());
       }
@@ -2536,33 +2437,6 @@ public final class HictLauncherGui {
       persistSettingsMigration(configPath);
     }
 
-    private boolean settingsFileMatches(final Path configPath) {
-      if (!Files.isRegularFile(configPath)) {
-        return false;
-      }
-      final var existing = new Properties();
-      try (var in = Files.newInputStream(configPath)) {
-        existing.load(in);
-      } catch (final IOException ex) {
-        return false;
-      }
-      return propertiesEqual(existing, this.settings);
-    }
-
-    private static boolean propertiesEqual(final Properties left, final Properties right) {
-      final var leftNames = left.stringPropertyNames();
-      final var rightNames = right.stringPropertyNames();
-      if (!leftNames.equals(rightNames)) {
-        return false;
-      }
-      for (final var name : leftNames) {
-        if (!Objects.equals(left.getProperty(name), right.getProperty(name))) {
-          return false;
-        }
-      }
-      return true;
-    }
-
     private boolean isManagedVersionScopedSetting(final String key) {
       return VERSION_SCOPED_SETTING_KEYS.contains(key);
     }
@@ -2587,41 +2461,8 @@ public final class HictLauncherGui {
       return "true".equalsIgnoreCase(value) || "1".equals(value) || "yes".equalsIgnoreCase(value);
     }
 
-    /**
-     * One location for both load and save, independent of the DATA_DIR being edited:
-     * HICT_LAUNCHER_CONFIG, else the default data folder when writable, else a per-user file.
-     */
     private Path settingsPath() {
-      final var explicit = System.getenv("HICT_LAUNCHER_CONFIG");
-      if (explicit != null && !explicit.isBlank()) {
-        return normalizePath(explicit);
-      }
-      final var dataDir = defaultDataDir();
-      if (canWriteDirectory(dataDir)) {
-        return dataDir.resolve(".hict-launcher.properties");
-      }
-      return userConfigDirectory().resolve("HiCT").resolve("launcher.properties");
-    }
-
-    private static boolean canWriteDirectory(final Path directory) {
-      Path candidate = directory;
-      while (candidate != null && !Files.exists(candidate)) {
-        candidate = candidate.getParent();
-      }
-      return candidate != null && Files.isDirectory(candidate) && Files.isWritable(candidate);
-    }
-
-    private static Path userConfigDirectory() {
-      final var home = Path.of(System.getProperty("user.home", "."));
-      if (isWindows()) {
-        final var appData = System.getenv("APPDATA");
-        return appData != null && !appData.isBlank() ? normalizePath(appData) : home.resolve("AppData").resolve("Roaming");
-      }
-      if (isMac()) {
-        return home.resolve("Library").resolve("Application Support");
-      }
-      final var xdg = System.getenv("XDG_CONFIG_HOME");
-      return xdg != null && !xdg.isBlank() ? normalizePath(xdg) : home.resolve(".config");
+      return LauncherSettingsStore.path(defaultDataDir());
     }
 
     private void appendLog(final String message) {
@@ -2769,148 +2610,6 @@ public final class HictLauncherGui {
         : normalizePath(explicit);
     }
 
-    private static List<BrowserBundle> detectBrowserBundles(final Path root) {
-      final var bundles = new ArrayList<BrowserBundle>();
-      final var rootBundle = detectBrowserBundle(root);
-      if (rootBundle != null) {
-        bundles.add(rootBundle);
-      }
-      if (Files.isDirectory(root)) {
-        try (var children = Files.list(root)) {
-          children
-            .filter(Files::isDirectory)
-            .sorted()
-            .map(LauncherWindow::detectBrowserBundle)
-            .filter(Objects::nonNull)
-            .forEach(bundles::add);
-        } catch (final IOException ignored) {
-          // No bundled browser is still a valid portable configuration.
-        }
-      }
-      bundles.sort(Comparator.comparingInt(BrowserBundle::priority).thenComparing(BrowserBundle::name));
-      return List.copyOf(bundles);
-    }
-
-    private static BrowserBundle detectBrowserBundle(final Path root) {
-      final var manifest = root.resolve("manifest.json");
-      if (!Files.isRegularFile(manifest)) {
-        return null;
-      }
-      try {
-        final var manifestText = Files.readString(manifest);
-        final var name = Objects.requireNonNullElse(extractJsonString(manifestText, "name"), "Bundled browser");
-        final var engine = Objects.requireNonNullElse(extractJsonString(manifestText, "engine"), "unknown");
-        final var priority = extractJsonInt(manifestText, "priority", defaultBrowserPriority(engine));
-        final var command = extractJsonString(manifestText, "command");
-        if (command == null || command.isBlank()) {
-          return null;
-        }
-        final var executable = root.resolve(command.replace('/', java.io.File.separatorChar)).normalize();
-        if (!Files.isRegularFile(executable)) {
-          return null;
-        }
-        return new BrowserBundle(name, engine, priority, root, executable, extractJsonStringArray(manifestText, "arguments"));
-      } catch (final IOException ignored) {
-        return null;
-      }
-    }
-
-    private static int defaultBrowserPriority(final String engine) {
-      final var normalized = engine.toLowerCase(Locale.ROOT);
-      if (normalized.contains("tauri")) {
-        return 10;
-      }
-      if (normalized.contains("electron") || normalized.contains("chromium")) {
-        return 50;
-      }
-      return 100;
-    }
-
-    private static boolean isTauriBundle(final BrowserBundle bundle) {
-      final var normalized = (bundle.engine() + " " + bundle.name()).toLowerCase(Locale.ROOT);
-      return normalized.contains("tauri");
-    }
-
-    private static boolean isElectronBundle(final BrowserBundle bundle) {
-      final var normalized = (bundle.engine() + " " + bundle.name()).toLowerCase(Locale.ROOT);
-      return normalized.contains("electron") || normalized.contains("chromium");
-    }
-
-    private static String browserBundleNames(final List<BrowserBundle> bundles) {
-      return bundles.stream()
-        .map(bundle -> bundle.name() + " [" + bundle.engine() + "]")
-        .reduce((left, right) -> left + ", " + right)
-        .orElse("none");
-    }
-
-    private static String extractJsonString(final String text, final String key) {
-      final var pattern = Pattern.compile(JSON_STRING_FIELD_PATTERN.pattern().formatted(Pattern.quote(key)));
-      final Matcher matcher = pattern.matcher(text);
-      if (!matcher.find()) {
-        return null;
-      }
-      return matcher.group(1)
-        .replace("\\\\", "\\")
-        .replace("\\\"", "\"");
-    }
-
-    private static int extractJsonInt(final String text, final String key, final int fallback) {
-      final var pattern = Pattern.compile("\"%s\"\\s*:\\s*(-?\\d+)".formatted(Pattern.quote(key)));
-      final Matcher matcher = pattern.matcher(text);
-      if (!matcher.find()) {
-        return fallback;
-      }
-      try {
-        return Integer.parseInt(matcher.group(1));
-      } catch (final NumberFormatException ignored) {
-        return fallback;
-      }
-    }
-
-    private static List<String> extractJsonStringArray(final String text, final String key) {
-      final var pattern = Pattern.compile("\"%s\"\\s*:\\s*\\[(.*?)]".formatted(Pattern.quote(key)), Pattern.DOTALL);
-      final Matcher matcher = pattern.matcher(text);
-      if (!matcher.find()) {
-        return List.of();
-      }
-      final var values = new ArrayList<String>();
-      final Matcher valueMatcher = Pattern.compile("\"((?:\\\\.|[^\"])*)\"").matcher(matcher.group(1));
-      while (valueMatcher.find()) {
-        values.add(unescapeJsonString(valueMatcher.group(1)));
-      }
-      return List.copyOf(values);
-    }
-
-    private static String unescapeJsonString(final String value) {
-      final var result = new StringBuilder(value.length());
-      boolean escaping = false;
-      for (int i = 0; i < value.length(); i++) {
-        final var ch = value.charAt(i);
-        if (!escaping) {
-          if (ch == '\\') {
-            escaping = true;
-          } else {
-            result.append(ch);
-          }
-          continue;
-        }
-        result.append(switch (ch) {
-          case '"', '\\', '/' -> ch;
-          case 'b' -> '\b';
-          case 'f' -> '\f';
-          case 'n' -> '\n';
-          case 'r' -> '\r';
-          case 't' -> '\t';
-          default -> ch;
-        });
-        escaping = false;
-      }
-      if (escaping) {
-        result.append('\\');
-      }
-      return result.toString();
-    }
-
     private static String resolveJavaExecutable() {
       final var javaHome = Path.of(System.getProperty("java.home"));
       final var executableName = isWindows() ? "java.exe" : "java";
@@ -3001,21 +2700,6 @@ public final class HictLauncherGui {
         return "macos_x86_64";
       }
       return "linux_x86_64";
-    }
-
-    private static String nativeProcessingPlatformDirectory() {
-      final var arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
-      final var is64Bit = arch.contains("64") || "amd64".equals(arch) || "x86_64".equals(arch);
-      if (!is64Bit) {
-        return null;
-      }
-      if (isWindows()) {
-        return "windows_64";
-      }
-      if (isMac()) {
-        return "macos_64";
-      }
-      return "linux_64";
     }
 
     private static boolean isWindows() {
