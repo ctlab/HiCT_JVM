@@ -17,7 +17,7 @@ P256_SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107
 ALGORITHM = "ecdsa-p256-sha256"
 
 
-def public_key(path, openssl="openssl"):
+def public_key(path):
     key_id = path.name.removesuffix(".pub.pem")
     identifier = KEY_ID.fullmatch(key_id)
     if not identifier or path.is_symlink() or not path.is_file() or path.stat().st_size > 1024:
@@ -25,13 +25,9 @@ def public_key(path, openssl="openssl"):
     pem = path.read_bytes()
     if not PUBLIC_KEY.fullmatch(pem):
         raise ValueError(f"{path.name} must contain a single public-key PEM block")
-    try:
-        spki = subprocess.run(
-            [openssl, "pkey", "-pubin", "-pubout", "-outform", "DER"],
-            input=pem, capture_output=True, check=True, timeout=10,
-        ).stdout
-    except subprocess.CalledProcessError as error:
-        raise ValueError(f"Cannot read public key {path.name}") from error
+    # PEM already contains the SPKI bytes. Decode those directly so OpenSSL and
+    # LibreSSL re-encoding differences cannot change the owner's fingerprint.
+    spki = base64.b64decode(b"".join(pem.splitlines()[1:-1]), validate=True)
     if not spki.startswith(P256_SPKI_PREFIX) or len(spki) != len(P256_SPKI_PREFIX) + 64:
         raise ValueError(f"{path.name} must use an uncompressed ECDSA P-256 public key")
 

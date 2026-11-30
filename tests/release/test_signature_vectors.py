@@ -33,9 +33,10 @@ def run(args, *, env=None, output=None, expected=0, test_warning=False):
 def entry(directory, identifier, openssl):
     private = directory / "disposable.pem"
     public = directory / f"{identifier}.pub.pem"
-    run([openssl, "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-out", private])
-    run([openssl, "pkey", "-in", private, "-pubout", "-out", public])
-    return private, KEYRING.public_key(public, openssl)
+    run([openssl, "ecparam", "-name", "prime256v1", "-param_enc", "named_curve", "-genkey", "-noout", "-out", private])
+    run([openssl, "ec", "-in", private, "-pubout", "-conv_form", "uncompressed",
+         "-param_enc", "named_curve", "-out", public])
+    return private, KEYRING.public_key(public)
 
 
 def change_byte(data):

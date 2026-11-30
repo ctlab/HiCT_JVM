@@ -10,6 +10,8 @@ import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -55,10 +57,33 @@ public final class ConversionChildProcess {
         checkCancelled(cancelled);
         runProcess(builder, logger, processSink, cancelled);
       } finally {
-        JobArtifacts.remove(exportScratch);
+        removeScratch(exportScratch);
       }
     } finally {
-      JobArtifacts.remove(scratch);
+      removeScratch(scratch);
+    }
+  }
+
+  private static void removeScratch(Path directory) throws IOException {
+    // The Windows loader or disk scanner can briefly retain a DLL after process exit.
+    // Clear and restore the cancellation interrupt so it cannot skip scratch cleanup.
+    boolean restoreInterrupt = Thread.interrupted();
+    try {
+      for (int attempt = 0; ; attempt++) {
+        try {
+          JobArtifacts.remove(directory);
+          return;
+        } catch (AccessDeniedException | DirectoryNotEmptyException blocked) {
+          if (attempt == 6) throw blocked;
+          try {
+            Thread.sleep(25L * (attempt + 1));
+          } catch (InterruptedException interrupted) {
+            restoreInterrupt = true;
+          }
+        }
+      }
+    } finally {
+      if (restoreInterrupt) Thread.currentThread().interrupt();
     }
   }
 
