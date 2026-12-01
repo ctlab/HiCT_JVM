@@ -50,7 +50,7 @@ import ru.itmo.ctlab.hict.hict_library.domain.ContigDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.ContigHideType;
 import ru.itmo.ctlab.hict.hict_library.domain.QueryLengthUnit;
 import ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions;
-import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.SimpleLinearGradient;
+import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.MultiStopGradient;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.AssemblyInfoDTO;
@@ -63,7 +63,6 @@ import ru.itmo.ctlab.hict.hict_server.handlers.util.TileStatisticHolder;
 import ru.itmo.ctlab.hict.hict_server.tracks.Track1DManager;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 
-import java.awt.Color;
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
@@ -1198,8 +1197,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
     layer.bindResultSet(setId);
     if (previous == null && kind == Kind.MODDOTPLOT) {
       var floor = Double.isFinite(identityFloor) ? Math.clamp(identityFloor, 0, 99.99) : 80;
-      var color = new SimpleLinearGradient(8, new Color(68, 1, 84, 0), new Color(0xfde725),
-        floor, 100, 1, null, null, "viridis");
+      var color = MultiStopGradient.blueYellowRed(floor);
       layer.setVisualization(new SimpleVisualizationOptions(0, 0, false, false, false, color));
     }
     synchronized (map) {

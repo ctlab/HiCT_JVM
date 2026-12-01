@@ -89,12 +89,8 @@ public class SimpleLinearGradientDTO extends ColormapDTO {
   }
 
   public static @NotNull SimpleLinearGradientDTO fromEntity(final @NotNull SimpleLinearGradient cmap, final @NotNull ChunkedFile chunkedFile) {
-//    final String startHEX = String.format("#%02x%02x%02x%02x", cmap.getStartColor().getRed(), cmap.getStartColor().getGreen(), cmap.getStartColor().getBlue(), cmap.getStartColor().getAlpha());
-//    final String endHEX = String.format("#%02x%02x%02x%02x", cmap.getEndColor().getRed(), cmap.getEndColor().getGreen(), cmap.getEndColor().getBlue(), cmap.getEndColor().getAlpha());
-
     return new SimpleLinearGradientDTO(
-      String.format(Locale.US, "rgba(%d,%d,%d,%f)", cmap.getStartColor().getRed(), cmap.getStartColor().getGreen(), cmap.getStartColor().getBlue(), ((double) cmap.getStartColor().getAlpha() / 255.0d)),
-      String.format(Locale.US, "rgba(%d,%d,%d,%f)", cmap.getEndColor().getRed(), cmap.getEndColor().getGreen(), cmap.getEndColor().getBlue(), ((double) cmap.getEndColor().getAlpha() / 255.0d)),
+      formatRgba(cmap.getStartColor()), formatRgba(cmap.getEndColor()),
       cmap.getMinSignal(),
       cmap.getMaxSignal(), cmap.getGamma(), cmap.getCurve(), cmap.getCurveMode(), cmap.getPalette()
     );
@@ -111,29 +107,21 @@ public class SimpleLinearGradientDTO extends ColormapDTO {
   }
 
   public @NotNull SimpleLinearGradient toEntity() {
-    final var startColorMatcher = RGBA_EXTRACT_PATTERN.matcher(this.startColorRGBAString);
-    final var endColorMatcher = RGBA_EXTRACT_PATTERN.matcher(this.endColorRGBAString);
-    final var startMatches = startColorMatcher.matches();
-    final var endMatches = endColorMatcher.matches();
-    assert startMatches : "Wrong start RGBA color?";
-    assert endMatches : "Wrong end RGBA color?";
-    return new SimpleLinearGradient(
-      32,
-      new Color(
-        Integer.parseInt(startColorMatcher.group("red")),
-        Integer.parseInt(startColorMatcher.group("green")),
-        Integer.parseInt(startColorMatcher.group("blue")),
-        alphaChannel(startColorMatcher.group("alpha"))
-      ),
-      new Color(
-        Integer.parseInt(endColorMatcher.group("red")),
-        Integer.parseInt(endColorMatcher.group("green")),
-        Integer.parseInt(endColorMatcher.group("blue")),
-        alphaChannel(endColorMatcher.group("alpha"))
-      ),
-      this.minSignal,
-      this.maxSignal, this.gamma == null ? 1.0d : this.gamma, this.curve, this.curveMode, this.palette
-    );
+    return new SimpleLinearGradient(32, parseRgba(startColorRGBAString), parseRgba(endColorRGBAString),
+      minSignal, maxSignal, gamma == null ? 1.0d : gamma, curve, curveMode, palette);
+  }
+
+  static String formatRgba(Color color) {
+    return String.format(Locale.US, "rgba(%d,%d,%d,%f)", color.getRed(), color.getGreen(), color.getBlue(),
+      color.getAlpha() / 255.0d);
+  }
+
+  static Color parseRgba(String value) {
+    if (value == null) throw new IllegalArgumentException("Missing RGBA color");
+    final var rgba = RGBA_EXTRACT_PATTERN.matcher(value);
+    if (!rgba.matches()) throw new IllegalArgumentException("Invalid RGBA color");
+    return new Color(Integer.parseInt(rgba.group("red")), Integer.parseInt(rgba.group("green")),
+      Integer.parseInt(rgba.group("blue")), alphaChannel(rgba.group("alpha")));
   }
 
   private static int alphaChannel(String value) {

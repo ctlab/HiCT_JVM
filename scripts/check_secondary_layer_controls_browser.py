@@ -53,7 +53,7 @@ def run_checks(page, url, api, output, primary, secondary, identity):
     page.evaluate("async ([name, url]) => window.__hictBenchmark.open(name, url)", [primary, api])
     check.settle()
     sidebar = page.locator(".sidebar")
-    upper = sidebar.get_by_role("textbox", name="Upper signal threshold")
+    upper = sidebar.get_by_label("Upper signal threshold", exact=True)
     expect(upper).to_be_visible()
     primary_upper = upper.input_value()
 
@@ -62,7 +62,7 @@ def run_checks(page, url, api, output, primary, secondary, identity):
     assert attached.ok, attached.text()
     secondary_id = attached.json()["id"]
     expect(check.layer_row(secondary)).to_have_attribute("aria-selected", "true")
-    secondary_limit = sidebar.get_by_role("spinbutton", name="Upper", exact=True)
+    secondary_limit = sidebar.get_by_role("spinbutton", name="Upper signal threshold", exact=True)
     expect(secondary_limit).to_have_value("275", timeout=12_000)
     secondary_limit.fill("12")
     secondary_limit.press("Tab")
@@ -107,7 +107,7 @@ def run_checks(page, url, api, output, primary, secondary, identity):
     expect(sidebar.get_by_text("Displayed signal", exact=True)).to_have_count(0)
     expect(sidebar.get_by_label("Normalization", exact=True)).to_have_count(0)
     expect(sidebar.get_by_text("Square-root coverage", exact=True)).to_have_count(0)
-    expect(sidebar.get_by_role("combobox", name="Palette", exact=True)).to_be_visible()
+    expect(sidebar.get_by_role("combobox", name="Colours", exact=True)).to_be_visible()
     expect(sidebar.get_by_label("Region outlines", exact=True)).to_be_visible()
     page.screenshot(path=str(output / "identity-controls.png"))
 

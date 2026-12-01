@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Exercise per-layer drafts, palette presets, visible histograms and the stop editor."""
+
+import argparse
+import io
+import json
+import math
+from pathlib import Path
+from urllib.parse import urlencode
+
+from PIL import Image
+from playwright.sync_api import expect, sync_playwright
+
+from check_layers_after_reverse_browser import ONE, TWO, fixtures
+from sequence_browser_harness import BrowserCheck, configure_test_api
+
+
+PRESETS = {
+    "Black": ("00000000", "000000"),
+    "Blue–Yellow–Red": ("2c7bb6", "ffffbf", "d7191c"),
+    "White–Blue–Red": ("ffffff", "2c7bb6", "d7191c"),
+    "Viridis": ("440154", "3b528b", "21918c", "5ec962", "fde725"),
+    "Red": ("ffffff", "a70327"),
+    "Blue": ("2563eb00", "2563eb"),
+    "Grey": ("ffffff", "000000"),
+}
+
+
+def rgba(value):
+    return tuple(bytes.fromhex(value + ("ff" if len(value) == 6 else "")))
+
+
+def blend(stops, position):
+    index = next((index for index, (p, _) in enumerate(stops) if p >= position), len(stops) - 1)
+    if index == 0:
+        return stops[0][1]
+    left, a = stops[index - 1]
+    right, b = stops[index]
+    mix = min(1, (position - left) / (right - left))
+    return tuple(math.floor(x + (y - x) * mix + .5) for x, y in zip(a, b))
+
+
+def run(args):
+    args.output.mkdir(parents=True, exist_ok=True)
+    fixtures(args.data_dir)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 1100})
+        page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
+        configure_test_api(page, args.api)
+        check = BrowserCheck(page, args.output)
+
+        def post(path, data=None):
+            response = page.request.post(args.api + path, data=data or {})
+            assert response.ok, (response.status, response.text())
+            return response.json()
+
+        def options(source):
+            return post("/get_visualization_options?" + urlencode({"source": source}))
+
+        def pixel(source, x, y):
+            query = urlencode(dict(source=source, half="full", bpResolution=100,
+                                   gridBpResolution=100, row=y // 100, col=x // 100,
+                                   format="PNG_BY_PIXELS", rows=1, cols=1))
+            response = page.request.get(args.api + "/get_tile?" + query)
+            assert response.ok, response.text()
+            with Image.open(io.BytesIO(response.body())) as image:
+                return image.convert("RGBA").getpixel((0, 0))
+
+        post("/open", {"filename": "structural.hict.hdf5"})
+        post("/load_agp", {"agpFilename": "reversal.agp"})
+        post("/link_fasta", {"fastaFilename": "reversal.fa"})
+        post("/secondary/open", {"filename": "reversal-moddotplot.hict.hdf5"})
+        post("/sequence/overlays/open", {"filename": "reversal-dotplot.hict.hdf5"})
+        sources = {row["kind"]: row for row in post("/sources/list")["sources"]}
+        dotplot, modplot, primary = (sources[k] for k in ("DOTPLOT", "MODDOTPLOT", "HIC"))
+        for source in (dotplot, modplot):
+            post("/sources/update", {"id": source["id"], "half": "FULL"})
+        assert pixel(dotplot["id"], ONE, TWO) == (0, 0, 0, 255)
+        primary_before = options(primary["id"])
+        dotplot_before = options(dotplot["id"])
+        old_dotplot = pixel(dotplot["id"], ONE, TWO)
+
+        page.goto(args.url)
+        page.wait_for_function("window.__hictBenchmark")
+        check.menu("File", "Join running session")
+        check.settle()
+        layers = page.get_by_role("region", name="Layers", exact=True)
+        sidebar = page.locator(".layer-settings")
+        row = lambda entry: layers.get_by_role("option").filter(has_text=entry["displayName"])
+        colours = sidebar.get_by_role("combobox", name="Colours", exact=True)
+        fit = sidebar.get_by_role("button", name="Fit levels", exact=True)
+
+        def apply(source):
+            with page.expect_response(lambda response: "/set_visualization_options?" in response.url
+                                      and source["id"] in response.url) as response:
+                sidebar.get_by_role("button", name="Apply", exact=True).click()
+            assert response.value.ok, response.value.text()
+            check.settle()
+
+        row(dotplot).click()
+        expect(colours).to_have_value("Black")
+        row(modplot).click()
+        expect(colours).to_have_value("Blue–Yellow–Red")
+        expect(sidebar.get_by_label("Transparent below Lower")).to_be_checked()
+        expect(sidebar.get_by_text("Identity range (%)", exact=True)).to_be_visible()
+        expect(sidebar.get_by_label("Normalization", exact=True)).to_have_count(0)
+        page.evaluate("""() => {
+            const m=window.__hictBenchmark.manager(), l=m.viewAndLayersManager;
+            l.restoreViewPosition({centerBp:[399000,399000],resolution:100/l.coordinateBaseBp});
+            m.getMap().renderSync();
+        }""")
+        check.settle()
+        expect(fit).to_be_enabled()
+        expect(sidebar.get_by_role("group", name="Visible signal range")).to_be_visible()
+        sidebar.get_by_role("group", name="Slider scale").get_by_role("button", name="Log", exact=True).click()
+        expect(sidebar.get_by_role("group", name="Slider scale").get_by_role("button", name="Log", exact=True))             .to_have_attribute("aria-pressed", "true")
+
+        verified = {}
+        for name, colors in PRESETS.items():
+            previous = options(modplot["id"])["colormap"]
+            colours.select_option(name)
+            assert options(modplot["id"])["colormap"] == previous, "A draft changed the rendered layer"
+            apply(modplot)
+            stops = [(index / (len(colors) - 1), rgba(color)) for index, color in enumerate(colors)]
+            expected = blend(stops, (91 - 80) / (100 - 80))
+            actual = pixel(modplot["id"], ONE, TWO)
+            assert all(abs(a - b) <= 1 for a, b in zip(actual, expected)), (name, actual, expected)
+            verified[name] = actual
+
+        colours.select_option("Blue–Yellow–Red")
+        colours.select_option("Custom")
+        editor = sidebar.get_by_role("group", name="Gradient stops", exact=True)
+        editor.get_by_role("button", name="Add stop").click()
+        editor.get_by_role("slider", name="Stop 2 position").press("ArrowRight")
+        expect(editor.get_by_role("slider")).to_have_count(4)
+        apply(modplot)
+        custom = options(modplot["id"])["colormap"]
+        assert len(custom["stops"]) == 4 and abs(custom["stops"][1]["position"] - .26) < 1e-9, custom
+        stops = []
+        for stop in custom["stops"]:
+            r, g, b, a = map(float, stop["colorRGBAString"][5:-1].split(","))
+            stops.append((stop["position"], (int(r), int(g), int(b), math.floor(a * 255 + .5))))
+        for signal, point in ((99, (ONE, ONE)), (91, (ONE, TWO)), (96, (TWO, TWO))):
+            assert pixel(modplot["id"], *point) == blend(stops, (signal - 80) / 20)
+        expect(colours).to_have_value("Custom")
+        sidebar.get_by_role("button", name="Manage…", exact=True).click()
+        sidebar.get_by_label("Preset name").fill("Four stops")
+        sidebar.get_by_role("button", name="Save", exact=True).click()
+        colours.select_option("Grey")
+        apply(modplot)
+        sidebar.get_by_label("Visualization preset").select_option(label="Four stops")
+        apply(modplot)
+        assert options(modplot["id"])["colormap"] == custom
+
+        fit.click()
+        expect(sidebar.get_by_label("Lower signal threshold")).not_to_have_value("80")
+        assert options(modplot["id"])["colormap"] == custom
+        apply(modplot)
+        assert options(modplot["id"])["colormap"]["minSignal"] >= 91
+        assert options(primary["id"]) == primary_before
+        assert options(dotplot["id"]) == dotplot_before and pixel(dotplot["id"], ONE, TWO) == old_dotplot
+        row(dotplot).click()
+        expect(sidebar.get_by_label("Visualization preset").locator("option")).to_have_count(1)
+        assert not check.errors, check.errors
+        (args.output / "layer-colours.json").write_text(json.dumps({
+            "palettes": verified, "customStops": custom["stops"],
+            "viewportFit": True, "layerIsolation": True, "presetScope": True,
+        }, indent=2))
+        page.locator(".layer-settings").screenshot(path=str(args.output / "layer-colours.png"))
+        browser.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--api", required=True)
+    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    run(parser.parse_args())

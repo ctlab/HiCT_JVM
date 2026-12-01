@@ -53,6 +53,7 @@ import ru.itmo.ctlab.hict.hict_library.visualization.DistanceExpectedNormalizer;
 import ru.itmo.ctlab.hict.hict_library.visualization.SignalDisplayMode;
 import ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions;
 import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.SimpleLinearGradient;
+import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.MultiStopGradient;
 import ru.itmo.ctlab.hict.hict_library.visualization.TileVisualizationProcessor;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
@@ -951,7 +952,8 @@ public class TileHandlersHolder extends HandlersHolder {
       return sequenceScaleTile(map, requestedChunkedFile, requestedSource, resolutionDescriptor,
         startRowPx, endRowPx, startColPx, endColPx, options, renderPipelineConfig, track1DManager, format, stats,
         chunkedFile, capture, half, !isLegacyAlias(requestedSourceParam),
-        requestedChunkedFile != chunkedFile && layer.kind() == SourceRegistry.Kind.HIC && !isLegacyAlias(requestedSourceParam));
+        isLegacyAlias(requestedSourceParam) ? null : layer.id(),
+        statisticsInstance + ":" + getScheduler(ctx).currentGeneration(RequestTaskScheduler.CancellationDomain.TILE));
     }
 
     if (isSequenceOnly(requestedChunkedFile)
@@ -1121,9 +1123,9 @@ public class TileHandlersHolder extends HandlersHolder {
       case COMPARISON -> new SimpleVisualizationOptions(0, 0, false, false, false,
         new SimpleLinearGradient(8, Color.WHITE, new Color(168, 18, 39), 0, 2));
       case DOTPLOT -> new SimpleVisualizationOptions(0, 0, false, false, false,
-        new SimpleLinearGradient(8, new Color(255, 255, 255, 0), Color.RED, 0, 1));
+        MultiStopGradient.black());
       case MODDOTPLOT -> new SimpleVisualizationOptions(0, 0, false, false, false,
-        new SimpleLinearGradient(8, new Color(255, 255, 255, 0), new Color(167, 3, 39), 80, 100));
+        MultiStopGradient.blueYellowRed(80));
     };
   }
 
@@ -1256,10 +1258,10 @@ public class TileHandlersHolder extends HandlersHolder {
     ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions options,
     RenderPipelineConfig pipeline, Track1DManager tracks, TileFormat format,
     TileStatisticHolder statistics, ChunkedFile primary, RenderCaptureRegistry.Capture capture, Half half,
-    boolean declaredUnits, boolean namedContactLayer
+    boolean declaredUnits, @Nullable String layerId, String tileRevision
   ) {
-    final var layerSignalRange = namedContactLayer && format == TileFormat.JSON_PNG_WITH_RANGES
-      ? new DoubleSummaryStatistics() : null;
+    final var nativeSignals = layerId != null && format == TileFormat.JSON_PNG_WITH_RANGES
+      ? new TileSignalStatistics() : null;
     final BufferedImage image;
     if (isSequenceOnly(file)) {
       image = new BufferedImage(Math.toIntExact(colEndBp-colStartBp), Math.toIntExact(rowEndBp-rowStartBp), BufferedImage.TYPE_INT_ARGB);
@@ -1273,16 +1275,8 @@ public class TileHandlersHolder extends HandlersHolder {
         image = projection.render(matrix -> {
           final var expected = "PRIMARY".equals(source) ? capturedExpectedProfile(capture, map, file, matrix, options, false) : null;
           var signal = declaredUnits ? layerSignalInDeclaredUnits(file, matrix) : matrix;
-          return file.tileVisualizationProcessor().visualizeTile(signal, options, expected, layerSignalRange == null
-            ? null : values -> {
-              for (int row = 0; row < values.length; row++) {
-                for (int col = 0; col < values[row].length; col++) {
-                  if (signal.isComputed(row, col) && Double.isFinite(values[row][col])) {
-                    layerSignalRange.accept(values[row][col]);
-                  }
-                }
-              }
-            });
+          return file.tileVisualizationProcessor().visualizeTile(signal, options, expected, nativeSignals == null
+            ? null : values -> nativeSignals.traditional(values, (row, col) -> !signal.isComputed(row, col)));
         });
       }
     }
@@ -1301,9 +1295,9 @@ public class TileHandlersHolder extends HandlersHolder {
       .put("contactValuesInterpolated", false).put("startRowBp", rowStartBp).put("endRowBp", rowEndBp)
       .put("startColBp", colStartBp).put("endColBp", colEndBp);
     final var json = encoded.jsonBody() == null ? null : new JsonObject(encoded.jsonBody()).put("displayGrid", grid);
-    if (json != null && layerSignalRange != null && layerSignalRange.getCount() > 0) {
-      json.put("layerSignalRange", new JsonObject()
-        .put("min", layerSignalRange.getMin()).put("max", layerSignalRange.getMax()));
+    if (json != null && nativeSignals != null) {
+      json.put("nativeSignals", JsonObject.mapFrom(nativeSignals.snapshot(layerId, nativeBp, tileRevision))
+        .put("countSemantics", "NATIVE_SOURCE_CELLS"));
     }
     return new TileResponsePayload(encoded.contentType(), json == null ? null : json.encode(), encoded.binaryBody(),
       Map.of("x-hict-display-grid", "SEQUENCE_BP", "x-hict-source-bp-resolution", Long.toString(nativeBp)));

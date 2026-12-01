@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add per-layer histograms, colour curves and editable gradients. New dotplots use Black and ModDotPlot uses Blue–Yellow–Red. Existing session colours are retained.
+
 - Render matching dotplot grids more efficiently after scaffold edits and retain exact landmarks through Undo. Record per-layer tile timing and native read volume.
 
 - Select the bundled generic native-processing library on Apple silicon and report its load error if it cannot be used.

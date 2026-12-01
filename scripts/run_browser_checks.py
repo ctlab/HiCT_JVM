@@ -35,6 +35,7 @@ def main():
         "check_menu_surfaces_browser.py": ["--file", "structural.hict.hdf5"],
         "check_structural_edits_browser.py": [],
         "check_layers_after_reverse_browser.py": [],
+        "check_layer_colours_browser.py": [],
         "check_ui_crawl_browser.py": ["--file", "structural.hict.hdf5", "--track", "dense.bed"],
         "check_layout_rules_browser.py": [
             "--file", "structural.hict.hdf5", "--fasta", "structural.fa",
@@ -100,7 +101,8 @@ def main():
                                 command = [sys.executable, str(SCRIPTS / name),
                                     "--url", f"http://127.0.0.1:{web.server_port}",
                                     "--api", server.url, "--output", str(out / "screens"), *options]
-                                if name in ("check_batch_conversion_browser.py", "check_layers_after_reverse_browser.py"):
+                                if name in ("check_batch_conversion_browser.py", "check_layers_after_reverse_browser.py",
+                                            "check_layer_colours_browser.py"):
                                     command += ["--data-dir", str(data)]
                                 if name == "check_idle_coverage_browser.py" and sys.platform == "linux":
                                     command += ["--server-pid", str(server.process.pid)]

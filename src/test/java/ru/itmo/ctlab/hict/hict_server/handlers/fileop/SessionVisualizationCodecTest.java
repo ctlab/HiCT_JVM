@@ -7,6 +7,10 @@ import ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions;
 import ru.itmo.ctlab.hict.hict_library.visualization.SignalDisplayMode;
 import ru.itmo.ctlab.hict.hict_library.visualization.CoolerWeightsNaNPolicy;
 import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.SimpleLinearGradient;
+import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.MultiStopGradient;
+import ru.itmo.ctlab.hict.hict_server.dto.symmetric.visualization.ColormapDTO;
+import ru.itmo.ctlab.hict.hict_server.dto.symmetric.visualization.MultiStopGradientDTO;
+import java.util.List;
 import ru.itmo.ctlab.hict.hict_server.handlers.tiles.RenderPipelineConfig;
 import java.awt.Color;
 import static org.junit.jupiter.api.Assertions.*;
@@ -51,6 +55,32 @@ class SessionVisualizationCodecTest {
         assertEquals(pipeline.evaluateArgb(true, context, original), pipeline.evaluateArgb(true, context, restored));
       }
     }
+  }
+
+  @Test void preservesMultipleStopsWithAlphaThroughSessionAndRequestCodecs() {
+    var stops = List.of(new MultiStopGradient.Stop(0, new Color(0, 4, 20, 18)),
+      new MultiStopGradient.Stop(.25, new Color(10, 50, 200, 51)),
+      new MultiStopGradient.Stop(.75, new Color(200, 80, 10, 147)),
+      new MultiStopGradient.Stop(1, new Color(255, 255, 180, 255)));
+    var original = new MultiStopGradient(8, stops, 4, 8, 1, null, null, true);
+    assertEquals(new Color(0, 0, 0, 0), original.mapSignal(3.5));
+    assertEquals(stops.get(0).color(), original.mapSignal(4));
+    assertEquals(stops.get(1).color(), original.mapSignal(5));
+    assertEquals(new Color(105, 65, 105, 99), original.mapSignal(6));
+    assertEquals(stops.getLast().color(), original.mapSignal(8.5));
+    var dto = JsonObject.mapFrom(MultiStopGradientDTO.fromEntity(original));
+    var restoredRequest = (MultiStopGradient) ColormapDTO.fromJSONObject(new JsonObject(dto.encode())).toEntity();
+    var saved = SessionVisualizationCodec.encode(new SimpleVisualizationOptions(0, 0, false, false, false, original));
+    var restoredSession = (MultiStopGradient) SessionVisualizationCodec.decode(new JsonObject(saved.encode())).getColormap();
+    for (var restored : List.of(restoredRequest, restoredSession)) {
+      assertEquals(stops, restored.getStops());
+      assertTrue(restored.isTransparentBelowLower());
+      for (double signal : new double[]{3.5, 4, 4.2, 5, 6, 6.75, 8, 8.1}) {
+        assertEquals(original.mapSignal(signal), restored.mapSignal(signal));
+      }
+    }
+    dto.getJsonArray("stops").getJsonObject(1).put("position", 0);
+    assertThrows(IllegalArgumentException.class, () -> ColormapDTO.fromJSONObject(dto));
   }
 
   @Test void rejectsValuesThatTheLegacyDtoWouldCoerceOrReplace() {

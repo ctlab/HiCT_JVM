@@ -3459,10 +3459,11 @@ components:
       additionalProperties: true
       properties:
         colormap:
-          type: object
-          additionalProperties: true
-          properties:
-            curveMode: { $ref: '#/components/schemas/ColorCurveMode' }
+          oneOf:
+            - $ref: '#/components/schemas/SimpleLinearGradient'
+            - $ref: '#/components/schemas/MultiStopGradient'
+          discriminator:
+            propertyName: colormapType
         diagonalMask:
           type: object
           description: Display-only mask and exclusion from viewport and exact signal statistics.
@@ -3478,6 +3479,46 @@ components:
           description: Publish this pipeline together with the visualization options.
           allOf:
             - $ref: '#/components/schemas/RenderPipelineConfig'
+    SimpleLinearGradient:
+      type: object
+      required: [colormapType, startColorRGBAString, endColorRGBAString, minSignal, maxSignal]
+      additionalProperties: true
+      properties:
+        colormapType: {type: string, enum: [SimpleLinearGradient]}
+        minSignal: {type: number}
+        maxSignal: {type: number}
+        startColorRGBAString: {type: string}
+        endColorRGBAString: {type: string}
+        curveMode: {$ref: '#/components/schemas/ColorCurveMode'}
+    MultiStopGradient:
+      type: object
+      description: Signal limits and curve map each value to a position on a two-to-five-stop RGBA gradient. Stops must be strictly increasing.
+      required: [colormapType, minSignal, maxSignal, stops]
+      properties:
+        colormapType: {type: string, enum: [MultiStopGradient]}
+        minSignal: {type: number}
+        maxSignal: {type: number}
+        gamma: {type: number, minimum: 0.05, maximum: 100, default: 1}
+        curve:
+          type: array
+          nullable: true
+          maxItems: 128
+          items: {type: number, minimum: 0, maximum: 1}
+        curveMode:
+          allOf:
+            - $ref: '#/components/schemas/ColorCurveMode'
+          nullable: true
+        transparentBelowLower: {type: boolean, default: false}
+        stops:
+          type: array
+          minItems: 2
+          maxItems: 5
+          items:
+            type: object
+            required: [position, colorRGBAString]
+            properties:
+              position: {type: number, minimum: 0, maximum: 1}
+              colorRGBAString: {type: string, example: 'rgba(44,123,182,1)'}
     ColorCurveMode:
       type: string
       enum: [smooth-value, smooth-log]
@@ -3521,6 +3562,10 @@ components:
         image:
           type: string
           description: data:image/png;base64,...
+        nativeSignals:
+          type: object
+          description: Signal statistics for the named layer's stored source-bin cells used in a base-pair tile. These counts do not describe the expanded base grid.
+          additionalProperties: true
         displayGrid:
           type: object
           description: >-
