@@ -158,18 +158,21 @@ def run(args):
             expect(row.locator(".layer-resolution-size")).to_have_text(re.compile(r"^\d+(\.\d+)? (?:bp|kb|Mb)$"))
             expect(row.locator(".layer-resolution-path")).to_have_text(re.compile(r"native|projected|shown at|base-pair"))
             expect(row.locator(".layer-resolution-time")).to_have_text(re.compile(r"^\d+ ms$"))
-            assert row.evaluate("""row => {
-                const popup = row.closest('.ol-mouse-position').firstElementChild.getBoundingClientRect();
-                const map = row.closest('#hic-contact-map').getBoundingClientRect();
+            page.wait_for_function("""layerId => {
+                const map = document.getElementById('hic-contact-map');
+                const popup = map?.querySelector('.hict-map-info');
+                const row = popup?.querySelector(`.hict-layer-resolution[data-layer-id="${CSS.escape(layerId)}"]`);
+                if (!row) return false;
+                const popupBounds = popup.getBoundingClientRect();
                 const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1
                     && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
-                return contains(map, popup)
+                return contains(map.getBoundingClientRect(), popupBounds)
                     && [...row.querySelectorAll('.layer-resolution-details > span')].every(part =>
                         part.getClientRects().length > 0
-                            && [...part.getClientRects()].every(rect => contains(popup, rect))
+                            && [...part.getClientRects()].every(rect => contains(popupBounds, rect))
                             && part.scrollWidth <= part.clientWidth + 1
                     );
-            }"""), row.text_content()
+            }""", arg=layer_id, timeout=10_000)
         page.wait_for_function("""() => {
             const info = document.querySelector('.hict-map-info');
             const legend = document.querySelector('#hic-contact-map .hict-legend');

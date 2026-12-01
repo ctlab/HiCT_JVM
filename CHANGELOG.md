@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Measure packaged fine-layer reversal over three matched browser runs while keeping the same p95 limits.
+
+- Check layer resolution bounds against the current Info overlay while tile telemetry updates.
+
 - Verify FASTA handoffs and dotplot continuation in browser CI with the real sequence tools.
 
 - Keep plot overviews on shared map resolutions while retaining efficient fine-level zoom.

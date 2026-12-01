@@ -45,11 +45,36 @@ def percentile(values, quantile=.95):
     return values[math.ceil(len(values) * quantile) - 1]
 
 
+def summarize_timings(groups):
+    summary = []
+    for (phase, zoom, kind), group in sorted(groups.items()):
+        summary.append(dict(phase=phase, zoom=zoom, kind=kind, count=len(group),
+                            serverP95Ms=percentile(float(tile["headers"]["x-hict-tile-ms"]) for tile in group),
+                            wallP95Ms=percentile(tile["elapsedMs"] for tile in group),
+                            readCellsP95=percentile(int(tile["headers"]["x-hict-tile-read-cells"]) for tile in group),
+                            nativeBp=sorted({int(tile["headers"]["x-hict-tile-native-bp"]) for tile in group}),
+                            paths=sorted({tile["headers"]["x-hict-tile-path"] for tile in group})))
+    return summary
+
+
+def assert_timing_limits(summary, browser_timings):
+    groups = {(row["phase"], row["zoom"], row["kind"]): row for row in summary}
+    assert groups, "No browser tile telemetry collected"
+    for (phase, zoom, kind), row in groups.items():
+        if phase != "after":
+            continue
+        previous = groups.get(("before", zoom, kind))
+        assert previous, (zoom, kind)
+        assert row["serverP95Ms"] <= min(300, 1.5 * previous["serverP95Ms"]), (previous, row)
+    assert all(max(report["longTasks"], default=0) <= 200 for report in browser_timings), browser_timings
+
+
 def run(url, api, evidence, snapshot, start, border, check_limits=False, synthetic=False,
         capture_diagnostics=False):
     evidence.mkdir(parents=True, exist_ok=True)
     tiles, zooms, browser_timings = [], [], {}
     starts = {}
+    sparse_tile_requests = {}
     phase, zoom = "attach", None
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -68,17 +93,19 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             if urlsplit(request.url).path == "/get_tile":
                 starts[request] = phase, zoom, time.monotonic()
 
+        def append_tile(edit, scale, begun, params, response, failure=None, probe=False):
+            headers = response.headers if response else {}
+            tiles.append(dict(phase=edit, zoom=scale, params=params, elapsedMs=(time.monotonic()-begun)*1000,
+                              failure=failure, status=response.status if response else None, probe=probe,
+                              headers={key: value for key, value in headers.items()
+                                       if key.startswith("x-hict-") and key != "x-hict-tile-statistics"}))
+
         def finish_request(request):
             if request not in starts:
                 return
             edit, scale, begun = starts.pop(request)
-            response = request.response()
-            headers = response.headers if response else {}
             params = {key: values[0] for key, values in parse_qs(urlsplit(request.url).query).items()}
-            tiles.append(dict(phase=edit, zoom=scale, params=params, elapsedMs=(time.monotonic()-begun)*1000,
-                              failure=request.failure, status=response.status if response else None,
-                              headers={key: value for key, value in headers.items()
-                                       if key.startswith("x-hict-") and key != "x-hict-tile-statistics"}))
+            append_tile(edit, scale, begun, params, request.response(), request.failure)
 
         page.on("request", begin_request)
         page.on("requestfinished", finish_request)
@@ -134,6 +161,26 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
         profile.send("Profiler.enable")
         profile.send("Profiler.setSamplingInterval", {"interval": 2000})
 
+        def sample_sparse_zoom():
+            # A coarse layer can request only one new tile while the finer
+            # dotplot zooms. Sample those same tiles on both sides of the edit
+            # so a single request cannot stand in for the 95th percentile.
+            if phase == "before":
+                for (edit, label, kind), samples in group_timings().items():
+                    if edit == phase and label == zoom and len(samples) < 32:
+                        sparse_tile_requests[label, kind] = sorted(
+                            (tile["params"] for tile in samples), key=urlencode)
+            for (label, kind), requests in sparse_tile_requests.items():
+                if label != zoom:
+                    continue
+                for index in range(32):
+                    params = {**requests[index % len(requests)], "qaSample": f"{phase}-{kind}-{label}-{index}"}
+                    began = time.monotonic()
+                    response = page.request.get(api + "/get_tile?" + urlencode(params))
+                    assert response.ok and response.headers.get("x-hict-cancelled") != "true", params
+                    append_tile(phase, label, began, params, response, probe=True)
+                    response.dispose()
+
         def measure_navigation():
             nonlocal zoom
             page.evaluate(PROBE_JAVASCRIPT)
@@ -148,6 +195,16 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                     for offset in offsets:
                         view = navigate(scale, border + offset, border + offset)
                         settle()
+                    if synthetic:
+                        # Sample more distinct tiles near the same scaffold border,
+                        # especially when the previous zoom reused the native grid.
+                        span = max(1, round(scale * page.viewport_size["width"]))
+                        for offset in (-4 * span, -2 * span, 2 * span, 4 * span):
+                            navigate(scale, border + offset, border + offset)
+                            settle()
+                        view = navigate(scale, border + offsets[-1], border + offsets[-1])
+                        settle()
+                        sample_sparse_zoom()
                     zooms.append(dict(phase=phase, zoom=zoom, targetBpPerPixel=scale,
                                       browserMs=(time.monotonic() - began) * 1000, **view))
                     if scale < 1:
@@ -192,7 +249,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             (evidence / f"{stage}-pixels.json").write_text(json.dumps(output, indent=2))
             return output
 
-        def write_summary():
+        def group_timings():
             groups = defaultdict(list)
             for tile in tiles:
                 headers = tile["headers"]
@@ -201,16 +258,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                 kind = sources.get(tile["params"].get("source", ""), {}).get("kind")
                 if kind:
                     groups[(tile["phase"], tile["zoom"], kind)].append(tile)
-            summary = []
-            for (edit, label, kind), group in sorted(groups.items()):
-                summary.append(dict(phase=edit, zoom=label, kind=kind, count=len(group),
-                                    serverP95Ms=percentile(float(tile["headers"]["x-hict-tile-ms"]) for tile in group),
-                                    wallP95Ms=percentile(tile["elapsedMs"] for tile in group),
-                                    readCellsP95=percentile(int(tile["headers"]["x-hict-tile-read-cells"]) for tile in group),
-                                    nativeBp=sorted({int(tile["headers"]["x-hict-tile-native-bp"]) for tile in group}),
-                                    paths=sorted({tile["headers"]["x-hict-tile-path"] for tile in group})))
-            (evidence / "tile-summary.json").write_text(json.dumps(summary, indent=2))
-            return summary
+            return groups
 
         def verify_diagnostics():
             with page.expect_download(timeout=45_000) as saved:
@@ -278,18 +326,16 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             (evidence / "tile-requests.json").write_text(json.dumps(tiles, indent=2))
             (evidence / "navigation.json").write_text(json.dumps(zooms, indent=2))
             (evidence / "browser-timings.json").write_text(json.dumps(browser_timings, indent=2))
-            summary = write_summary()
+            groups = group_timings()
+            summary = summarize_timings(groups)
+            (evidence / "tile-summary.json").write_text(json.dumps(summary, indent=2))
+            page.remove_listener("request", begin_request)
+            page.remove_listener("requestfinished", finish_request)
+            page.remove_listener("requestfailed", finish_request)
             browser.close()
         if check_limits:
-            groups = {(row["phase"], row["zoom"], row["kind"]): row for row in summary}
-            assert groups, "No browser tile telemetry collected"
-            for (edit, label, kind), row in groups.items():
-                if edit != "after":
-                    continue
-                previous = groups.get(("before", label, kind))
-                assert previous, (label, kind)
-                assert row["serverP95Ms"] <= min(300, 1.5 * previous["serverP95Ms"]), (previous, row)
-            assert all(max(report["longTasks"], default=0) <= 200 for report in browser_timings.values()), browser_timings
+            assert_timing_limits(summary, list(browser_timings.values()))
+        return groups, browser_timings
 
 
 if __name__ == "__main__":

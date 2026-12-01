@@ -2,7 +2,9 @@
 """Exercise fine-grid reversal and Undo in a packaged runtime on a synthetic assembly."""
 
 import argparse
+from collections import defaultdict
 import hashlib
+import json
 import math
 from contextlib import contextmanager
 from functools import partial
@@ -16,7 +18,7 @@ import h5py
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from check_fine_layer_reversal_browser import FINE_LEVELS, run
+from check_fine_layer_reversal_browser import FINE_LEVELS, assert_timing_limits, run, summarize_timings
 from check_packaged_converter import api, server
 from sequence_analysis.overlay_store import OverlayWriter
 
@@ -151,8 +153,23 @@ def main():
             snapshot = prepare(port, paths)
             address = f"http://127.0.0.1:{port}"
             with web_url(address, args.webui) as web:
-                run(web, address, out, snapshot, START, BORDER,
-                    check_limits=not args.measure_only, synthetic=True)
+                if args.measure_only:
+                    run(web, address, out, snapshot, START, BORDER, synthetic=True)
+                else:
+                    groups = defaultdict(list)
+                    browser_timings = []
+                    # Sample matched edits with fresh browsers. At some zooms a
+                    # single viewport serves fewer than 20 tiles, making p95
+                    # the maximum and too sensitive to one delayed request.
+                    for index in range(1, 4):
+                        trial_groups, trial_browser_timings = run(
+                            web, address, out / f"trial-{index}", snapshot, START, BORDER, synthetic=True)
+                        for key, samples in trial_groups.items():
+                            groups[key].extend(samples)
+                        browser_timings.extend(trial_browser_timings.values())
+                    summary = summarize_timings(groups)
+                    (out / "tile-summary.json").write_text(json.dumps(summary, indent=2))
+                    assert_timing_limits(summary, browser_timings)
 
 
 if __name__ == "__main__":
