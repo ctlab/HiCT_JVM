@@ -98,6 +98,30 @@ def run(args):
             assert response.value.ok, response.value.text()
             check.settle()
 
+        def check_range_order(source):
+            row(source).click()
+            lower = sidebar.get_by_label("Lower signal threshold", exact=True)
+            upper = sidebar.get_by_label("Upper signal threshold", exact=True)
+            rail = sidebar.get_by_role("group", name="Signal thresholds", exact=True)
+            histogram = sidebar.get_by_role("group", name="Viewport signal histogram", exact=True)
+            knobs = [rail.get_by_role("slider", name=f"{edge} threshold", exact=True)
+                     for edge in ("Lower", "Upper")]
+            for locator in (lower, upper, rail, histogram, *knobs):
+                expect(locator).to_be_visible()
+            low, high, slider, chart = (locator.bounding_box()
+                                         for locator in (lower, upper, rail, histogram))
+            assert max(low["y"] + low["height"], high["y"] + high["height"]) <= slider["y"], (
+                low, high, slider,
+            )
+            for knob in knobs:
+                handle = knob.bounding_box()
+                assert handle["y"] + handle["height"] <= chart["y"], (handle, chart)
+            sidebar.locator(".layer-signal-settings:has(> .signal-range)").screenshot(
+                path=str(args.output / f"threshold-order-{source['kind'].lower()}.png"))
+
+        for source in (primary, dotplot, modplot):
+            check_range_order(source)
+
         row(dotplot).click()
         expect(colours).to_have_value("Black")
         row(modplot).click()

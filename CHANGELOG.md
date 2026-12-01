@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Place the colour rail immediately below Lower and Upper and above the histogram for all map layers.
+
 - Generate another region from the same dotplot dialog. Pick the next region on the map while keeping your settings and result-set summary.
 
 - Return to the same Dotplot, ModDotPlot or Find sequences dialog with its selection and settings after linking FASTA or closing the file picker.
