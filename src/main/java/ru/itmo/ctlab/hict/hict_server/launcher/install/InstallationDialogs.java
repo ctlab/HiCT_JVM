@@ -2,8 +2,12 @@ package ru.itmo.ctlab.hict.hict_server.launcher.install;
 
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.FormBuilder;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherIcon;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.PathField;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.ScrollableWidthPanel;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
+import com.formdev.flatlaf.ui.FlatEmptyBorder;
+import com.formdev.flatlaf.util.UIScale;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.KeyringVerifier;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.SignatureVerifier;
 
@@ -11,9 +15,7 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Desktop;
-import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.awt.Font;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
@@ -116,7 +118,7 @@ public final class InstallationDialogs {
   }
 
   private void buildFooter() {
-    footer.setBorder(BorderFactory.createEmptyBorder(5, 16, 10, 16));
+    footer.setBorder(new FlatEmptyBorder(5, 16, 10, 16));
     var note = text(PORTABLE_NOTE, true);
     var popup = new JPopupMenu();
     var hide = new JMenuItem("Don’t show again");
@@ -128,7 +130,7 @@ public final class InstallationDialogs {
     icon.setComponentPopupMenu(popup);
     footer.add(icon, BorderLayout.WEST);
     footer.add(note, BorderLayout.CENTER);
-    footer.add(button("Install…", () -> chooseInstallation(launcher, false)), BorderLayout.EAST);
+    footer.add(buttons(button("Install…", () -> chooseInstallation(launcher, false))), BorderLayout.SOUTH);
     updateFooter();
   }
 
@@ -149,22 +151,22 @@ public final class InstallationDialogs {
 
   private void chooseInstallation(Window owner, boolean first) {
     if (!checkStopped(owner)) return;
-    var dialog = dialog(owner, "HiCT", 560);
-    var form = new FormBuilder();
+    var dialog = dialog(owner, "HiCT");
+    var form = new FormBuilder(1);
     form.add(logoHeading("Welcome to HiCT"));
     form.add(text("How do you want to use it on this computer?", true));
     var install = new JRadioButton("Install for this user", true);
-    install.setFont(install.getFont().deriveFont(Font.BOLD));
+    install.putClientProperty("FlatLaf.style", "font: bold");
     var portable = new JRadioButton("Use portable");
-    portable.setFont(portable.getFont().deriveFont(Font.BOLD));
+    portable.putClientProperty("FlatLaf.style", "font: bold");
     var modes = new ButtonGroup();
     modes.add(install);
     modes.add(portable);
 
-    var installOptions = new FormBuilder();
+    var installOptions = new FormBuilder(1);
     var recommendation = new JLabel("Recommended");
     recommendation.setForeground(new Color(23, 128, 61));
-    recommendation.setFont(recommendation.getFont().deriveFont(Font.BOLD));
+    recommendation.putClientProperty("FlatLaf.style", "font: bold");
     var installHeading = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
     installHeading.add(install);
     installHeading.add(recommendation);
@@ -174,13 +176,23 @@ public final class InstallationDialogs {
     var dock = new JCheckBox("Keep HiCT in the Dock", true);
     boolean mac = manager.paths().platform() == InstallPaths.Platform.MAC;
     var desktop = new JCheckBox(desktopLabel(), !mac);
-    installOptions.add(menu);
-    if (mac) installOptions.add(dock);
-    installOptions.add(desktop);
+    var area = LauncherSizing.workArea(owner);
+    int shortcutWidth = menu.getPreferredSize().width + desktop.getPreferredSize().width + UIScale.scale(38);
+    if (!mac && area.height * .9 < UIScale.scale(330)
+        && shortcutWidth < Math.min(area.width * .9, UIScale.scale(560))) {
+      var shortcuts = new JPanel(new FlowLayout(FlowLayout.LEADING, UIScale.scale(4), 0));
+      shortcuts.add(menu);
+      shortcuts.add(desktop);
+      installOptions.add(shortcuts);
+    } else {
+      installOptions.add(menu);
+      if (mac) installOptions.add(dock);
+      installOptions.add(desktop);
+    }
     var installCard = option(installOptions.panel());
     form.add(installCard);
 
-    var portableOption = new FormBuilder();
+    var portableOption = new FormBuilder(1);
     portableOption.add(portable);
     portableOption.add(text("Runs from this folder. Nothing is added to the system. You can install it later.", true));
     var portableCard = option(portableOption.panel());
@@ -232,11 +244,11 @@ public final class InstallationDialogs {
       if (first) chooseData.accept(installation.defaultData(currentData.get(), portableDefault.get(), false));
       dialog.dispose();
     });
-    show(dialog, form.panel(), actions(text("You can change this later in Settings → Installation.", true), primary), primary);
+    show(dialog, 560, form.panel(), footerNote(text("You can change this later in Settings → Installation.", true), primary), primary);
   }
 
   private void install(Window owner, InstallManager.Options settings) {
-    var dialog = dialog(owner, "HiCT", 520);
+    var dialog = dialog(owner, "HiCT");
     var form = new FormBuilder();
     var title = logoHeading("Installing HiCT…");
     form.add(title);
@@ -246,7 +258,7 @@ public final class InstallationDialogs {
     log.setEditable(false);
     log.setFocusable(false);
     log.setOpaque(false);
-    form.add(log);
+    form.add(ScrollableWidthPanel.scroll(log));
     var next = text("", true);
     form.add(next);
     var start = primary("Start HiCT", () -> {});
@@ -278,6 +290,7 @@ public final class InstallationDialogs {
           start.setEnabled(true);
           open.setEnabled(true);
           closeOnEscape(dialog, dialog::dispose);
+          LauncherSizing.fit(dialog, owner, 520, LauncherSizing.currentSize(), true);
         } catch (InterruptedException failure) {
           Thread.currentThread().interrupt();
           failedInstall(dialog, title, start, next, failure, settings);
@@ -286,7 +299,7 @@ public final class InstallationDialogs {
         }
       }
     }.execute();
-    show(dialog, form.panel(), footerActions, start);
+    show(dialog, 520, form.panel(), footerActions, start);
   }
 
   private void failedInstall(JDialog dialog, JLabel title, JButton action, JTextArea next, Throwable problem,
@@ -440,7 +453,7 @@ public final class InstallationDialogs {
       return;
     }
     String name = portable ? "Switch HiCT to portable?" : "Uninstall HiCT for this user?";
-    var dialog = dialog(owner, name, 500);
+    var dialog = dialog(owner, name);
     var form = new FormBuilder();
     form.add(heading(name));
     form.add(heading("Removed"));
@@ -494,7 +507,7 @@ public final class InstallationDialogs {
       });
     });
     closeOnEscape(dialog, () -> { if (cancel.isEnabled()) dialog.dispose(); });
-    show(dialog, form.panel(), buttons(cancel, action), action);
+    show(dialog, 500, form.panel(), buttons(cancel, action), action);
   }
 
   private static String updateSummary() {
@@ -563,28 +576,23 @@ public final class InstallationDialogs {
     }
   }
 
-  private static JDialog dialog(Window owner, String title, int width) {
+  private static JDialog dialog(Window owner, String title) {
     var dialog = new JDialog(owner, title, JDialog.ModalityType.APPLICATION_MODAL);
     dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
-    dialog.setMinimumSize(new Dimension(Math.min(480, width), 300));
-    dialog.setPreferredSize(new Dimension(width, 455));
     return dialog;
   }
 
-  private static void show(JDialog dialog, JPanel form, JPanel footer, JButton primary) {
+  private static void show(JDialog dialog, int width, JPanel form, JPanel footer, JButton primary) {
     var content = new JPanel(new BorderLayout(0, 8));
-    content.setBorder(BorderFactory.createEmptyBorder(14, 16, 12, 16));
-    var viewport = new ScrollableWidthPanel(new BorderLayout());
-    viewport.add(form, BorderLayout.NORTH);
-    var scroll = ScrollableWidthPanel.scroll(viewport);
-    scroll.setBorder(BorderFactory.createEmptyBorder());
-    content.add(scroll, BorderLayout.CENTER);
+    content.setBorder(new FlatEmptyBorder(8, 12, 6, 12));
+    content.add(form, BorderLayout.CENTER);
     content.add(footer, BorderLayout.SOUTH);
     dialog.setContentPane(content);
     dialog.getRootPane().setDefaultButton(primary);
-    dialog.pack();
-    dialog.setLocationRelativeTo(dialog.getOwner());
+    float ownerSize = LauncherSizing.currentSize();
+    LauncherSizing.fit(dialog, dialog.getOwner(), width, ownerSize, true);
     dialog.setVisible(true);
+    LauncherSizing.apply(ownerSize);
   }
 
   private static void closeOnEscape(JDialog dialog, Runnable close) {
@@ -610,7 +618,7 @@ public final class InstallationDialogs {
     if (selected) border = new Color(37, 99, 235);
     panel.setBorder(BorderFactory.createCompoundBorder(
       BorderFactory.createLineBorder(border == null ? new Color(208, 213, 221) : border, 1, true),
-      BorderFactory.createEmptyBorder(7, 10, 5, 10)));
+      new FlatEmptyBorder(2, 8, 1, 8)));
   }
 
   private static JPanel actions(JComponent left, JComponent right) {
@@ -622,16 +630,22 @@ public final class InstallationDialogs {
     return panel;
   }
 
-  private static JPanel buttons(JButton first, JButton second) {
+  private static JPanel footerNote(JComponent note, JButton primary) {
+    var footer = new JPanel(new BorderLayout());
+    footer.add(note, BorderLayout.NORTH);
+    footer.add(buttons(primary), BorderLayout.SOUTH);
+    return footer;
+  }
+
+  private static JPanel buttons(JButton... buttons) {
     var row = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
-    row.add(first);
-    row.add(second);
+    for (var button : buttons) row.add(button);
     return row;
   }
 
   private static JLabel heading(String label) {
     var heading = new JLabel(label);
-    heading.setFont(heading.getFont().deriveFont(Font.BOLD, heading.getFont().getSize2D() + 2));
+    heading.putClientProperty("FlatLaf.style", "font: bold +2");
     return heading;
   }
 
@@ -643,7 +657,8 @@ public final class InstallationDialogs {
   }
 
   private static JTextArea text(String value, boolean muted) {
-    var text = new JTextArea(value, 1, 22);
+    var text = new WrappedText(value, null);
+    text.setColumns(22);
     text.setFont(UIManager.getFont("Label.font"));
     text.setLineWrap(true);
     text.setWrapStyleWord(true);

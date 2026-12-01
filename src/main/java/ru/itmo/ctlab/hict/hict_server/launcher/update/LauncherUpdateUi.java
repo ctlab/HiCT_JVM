@@ -1,5 +1,9 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.update;
 
+import com.formdev.flatlaf.ui.FlatEmptyBorder;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
+
 import io.vertx.core.json.JsonObject;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallManager;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
@@ -53,6 +57,7 @@ public final class LauncherUpdateUi {
     void browse(URI uri);
     void open(Path path);
     void log(String message);
+    default void layoutChanged() {}
   }
 
   private enum RestartChoice { SAVE, DISCARD, CANCEL }
@@ -234,14 +239,7 @@ public final class LauncherUpdateUi {
     banner.repaint();
     updateStableSwitch();
     updateCheckStatus();
-    if (banner.isVisible() && owner.isShowing() && owner.getGraphicsConfiguration() != null) {
-      var bounds = owner.getGraphicsConfiguration().getBounds();
-      int height = Math.min(bounds.height - 30, 350 + banner.getPreferredSize().height);
-      if (height > owner.getHeight()) {
-        owner.setSize(owner.getWidth(), height);
-        owner.setLocation(owner.getX(), Math.max(bounds.y, Math.min(owner.getY(), bounds.y + bounds.height - height)));
-      }
-    }
+    host.layoutChanged();
   }
 
   private boolean shouldShowLatest() {
@@ -516,6 +514,7 @@ public final class LauncherUpdateUi {
 
       @Override protected void done() {
         progress.dialog.dispose();
+        LauncherSizing.apply(progress.ownerSize);
         try {
           Path downloaded = get();
           if (restart) host.closeAfterHandoff();
@@ -552,6 +551,7 @@ public final class LauncherUpdateUi {
 
   private static final class DownloadDialog {
     final JDialog dialog;
+    final float ownerSize = LauncherSizing.currentSize();
     final JButton cancel = new JButton("Cancel");
     final JLabel signing = new JLabel("Verifying the HiCT release key…");
     final JLabel action = new JLabel("Checking for an update…");
@@ -577,9 +577,7 @@ public final class LauncherUpdateUi {
       dialog.addWindowListener(new WindowAdapter() {
         @Override public void windowClosing(WindowEvent event) { if (cancel.isEnabled()) cancel.doClick(); }
       });
-      dialog.pack();
-      dialog.setSize(Math.max(420, dialog.getWidth()), dialog.getHeight());
-      dialog.setLocationRelativeTo(owner);
+      LauncherSizing.fit(dialog, owner, 460, ownerSize, true);
     }
 
     void begin(UpdateClient.Offer offer) {
@@ -614,7 +612,7 @@ public final class LauncherUpdateUi {
   private static JPanel card(String title, String message, JPanel controls) {
     var panel = new JPanel(new BorderLayout(0, 4));
     panel.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(new Color(117, 149, 189)),
-      BorderFactory.createEmptyBorder(8, 10, 4, 10)));
+      new FlatEmptyBorder(8, 10, 4, 10)));
     if (!title.isEmpty()) {
       var heading = text(title);
       heading.setFont(heading.getFont().deriveFont(Font.BOLD));
@@ -626,11 +624,7 @@ public final class LauncherUpdateUi {
   }
 
   private static JTextArea text(String value) {
-    var label = new JTextArea(value);
-    label.setLineWrap(true);
-    label.setWrapStyleWord(true);
-    label.setEditable(false);
-    label.setOpaque(false);
+    var label = new WrappedText(value, null);
     label.setFont(new JLabel().getFont());
     label.setColumns(32);
     label.setAlignmentX(Component.LEFT_ALIGNMENT);

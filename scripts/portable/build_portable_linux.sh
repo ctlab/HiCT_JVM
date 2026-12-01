@@ -356,13 +356,24 @@ if [[ "$#" -eq 0 ]]; then
   export HICT_LAUNCHER_MODE="${HICT_LAUNCHER_MODE:-gui}"
 fi
 
+start_gui_launcher() {
+  if [[ -n "${DISPLAY:-}" && -z "${GDK_SCALE:-}" && -z "${QT_SCALE_FACTOR:-}" ]] && command -v xrdb >/dev/null 2>&1; then
+    HICT_LINUX_DESKTOP_SCALE="$(xrdb -query 2>/dev/null | awk '$1 == "Xft.dpi:" && $2 >= 96 && $2 <= 384 { print $2 / 96; exit }')" || true
+    export HICT_LINUX_DESKTOP_SCALE
+  fi
+  exec "${APP_HOME}/runtime/bin/java" -jar "${APP_HOME}/lib/hict.jar" "$@"
+}
+
 case "${1:-}" in
-  launcher|install|--install|uninstall|--uninstall|use-version|list-versions|install-status)
+  launcher)
+    start_gui_launcher "$@"
+    ;;
+  install|--install|uninstall|--uninstall|use-version|list-versions|install-status)
     exec "${APP_HOME}/runtime/bin/java" -jar "${APP_HOME}/lib/hict.jar" "$@"
     ;;
 esac
 if [[ "$#" -eq 0 && "${HICT_LAUNCHER_MODE}" == gui && -n "${DISPLAY:-${WAYLAND_DISPLAY:-}}" ]]; then
-  exec "${APP_HOME}/runtime/bin/java" -jar "${APP_HOME}/lib/hict.jar" "$@"
+  start_gui_launcher "$@"
 fi
 
 mkdir -p "${DATA_DIR}"

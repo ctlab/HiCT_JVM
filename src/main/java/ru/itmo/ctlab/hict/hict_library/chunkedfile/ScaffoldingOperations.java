@@ -51,6 +51,11 @@ public class ScaffoldingOperations {
   final ChunkedFile chunkedFile;
 
   public void reverseSelectionRangeBp(final long queriedStartBpIncl, final long queriedEndBpExcl) {
+    reverseSelectionRangeBp(queriedStartBpIncl, queriedEndBpExcl, false);
+  }
+
+  public void reverseSelectionRangeBp(final long queriedStartBpIncl, final long queriedEndBpExcl,
+                                      final boolean exactContig) {
     final var contigTree = this.chunkedFile.getContigTree();
     final var scaffoldTree = this.chunkedFile.getScaffoldTree();
     final var contigLock = contigTree.getRootLock();
@@ -58,7 +63,9 @@ public class ScaffoldingOperations {
     try {
       contigLock.writeLock().lock();
       scaffoldLock.writeLock().lock();
-      final var range = resolveSelectionWithScaffolds(queriedStartBpIncl, queriedEndBpExcl, contigTree, scaffoldTree);
+      final var range = exactContig
+        ? requireExactContig(queriedStartBpIncl, queriedEndBpExcl, contigTree)
+        : resolveSelectionWithScaffolds(queriedStartBpIncl, queriedEndBpExcl, contigTree, scaffoldTree);
       if (range == null) {
         return;
       }
@@ -66,7 +73,7 @@ public class ScaffoldingOperations {
       if (es.segment() != null) {
         final var newSegmentNode = es.segment().cloneBuilder().needsChangingDirection(!es.segment().isNeedsChangingDirection()).build().push().updateSizes();
         contigTree.commitExposedSegment(new ContigTree.Node.ExposedSegment(es.less(), newSegmentNode, es.greater()));
-        scaffoldTree.reverseSelectionRange(range.startBp(), range.endBpExcl());
+        if (!exactContig) scaffoldTree.reverseSelectionRange(range.startBp(), range.endBpExcl());
       }
     } finally {
       scaffoldLock.writeLock().unlock();

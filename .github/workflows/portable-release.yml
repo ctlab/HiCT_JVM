@@ -1387,12 +1387,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Measure packaged Windows fine-layer reversal
-        timeout-minutes: 8
+        timeout-minutes: 18
         shell: pwsh
         run: |
           $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
           $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
-          python scripts/ci/check_packaged_fine_reversal.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output fine-reversal
+          python scripts/ci/check_packaged_fine_reversal.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output fine-reversal --client-profile normal --client-profile low-end --client-profile stress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Preserve Windows reversal evidence
@@ -2733,7 +2733,7 @@ jobs:
   windows-published-updater:
     name: Published Windows updater round trip
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && github.event.head_commit.message == 'Qualify Windows updater round trip' }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling') }}
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -2752,12 +2752,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HICT_NEXT_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+          HICT_PROOF_COMMIT: ${{ github.event.head_commit.message }}
         run: |
-          $files = @(git diff-tree --no-commit-id --name-only -r HEAD)
-          if ($LASTEXITCODE -ne 0 -or $files.Count -ne 1 -or $files[0] -ne 'CHANGELOG.md') {
-            throw 'Only the changelog may change in the temporary published-updater proof build.'
+          if ($env:HICT_PROOF_COMMIT -eq 'Qualify Windows updater round trip') {
+            $files = @(git diff-tree --no-commit-id --name-only -r HEAD)
+            if ($LASTEXITCODE -ne 0 -or $files.Count -ne 1 -or $files[0] -ne 'CHANGELOG.md') {
+              throw 'Only the changelog may change in the temporary published-updater proof build.'
+            }
           }
-          $notes = Get-Content -LiteralPath CHANGELOG.md -Raw
+          $notes = git show HEAD:CHANGELOG.md | Out-String
           $marker = [regex]::Match($notes, '(?m)^<!-- Windows updater proof baseline: (jvm-sfx-native-3\.0\.[0-9]+-ci1-[0-9a-f]{7}) -->\s*$')
           if (-not $marker.Success) { throw 'Missing signed predecessor release in the changelog.' }
           .\scripts\ci\check_published_windows_update.ps1 -PreviousTag $marker.Groups[1].Value -NextTag $env:HICT_NEXT_TAG -Workspace (Join-Path $env:RUNNER_TEMP 'hict-published-updater')

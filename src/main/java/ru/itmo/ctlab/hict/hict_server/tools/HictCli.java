@@ -24,6 +24,7 @@ import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkLoadOptions;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkConversionPipeline;
 import ru.itmo.ctlab.hict.hict_server.MainVerticle;
 import ru.itmo.ctlab.hict.hict_server.launcher.HictLauncherGui;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.LauncherDpi;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.CheckUpdateCommand;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.VerifySignatureCommand;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.VerifyEmbeddedKeyringCommand;
@@ -144,6 +145,8 @@ public class HictCli implements Runnable {
       System.exit(CommandLine.ExitCode.USAGE);
       return;
     }
+    if ((args.length == 0 && launcherGuiRequested()) || (args.length > 0 && "launcher".equals(args[0])))
+      LauncherDpi.configureBeforeAwt();
     final CommandLine commandLine = new CommandLine(new HictCli())
       .setCaseInsensitiveEnumValuesAllowed(true)
       .setParameterExceptionHandler(HictCli::handleParameterException)
@@ -331,18 +334,17 @@ public class HictCli implements Runnable {
   }
 
   private static boolean shouldUseLauncherGui() {
-    final var mode = firstNonBlank(
-      System.getProperty("HICT_LAUNCHER_MODE"),
-      System.getenv("HICT_LAUNCHER_MODE")
-    );
-    if (!"gui".equalsIgnoreCase(mode)) {
-      return false;
-    }
+    if (!launcherGuiRequested()) return false;
     if (GraphicsEnvironment.isHeadless()) {
       System.err.println("HICT_LAUNCHER_MODE=gui was requested, but this Java runtime is headless; starting the server instead.");
       return false;
     }
     return true;
+  }
+
+  private static boolean launcherGuiRequested() {
+    return "gui".equalsIgnoreCase(firstNonBlank(System.getProperty("HICT_LAUNCHER_MODE"),
+      System.getenv("HICT_LAUNCHER_MODE")));
   }
 
   private static String firstNonBlank(final String... values) {

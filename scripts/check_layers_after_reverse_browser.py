@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import h5py
 from PIL import Image
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from sequence_analysis.overlay_store import OverlayWriter
 from sequence_browser_harness import BrowserCheck, configure_test_api
@@ -39,7 +39,7 @@ def physical_bin(source, resolution, position):
     raise AssertionError(f"Fixture landmark outside chromosome {chromosome}")
 
 
-def fixtures(data):
+def fixtures(data, multi_contig_scaffold=False):
     source = data / "structural.hict.hdf5"
     assert data == data.resolve() and data.is_relative_to("/tmp") and not source.is_symlink()
     fasta = data / "reversal.fa"
@@ -54,8 +54,13 @@ def fixtures(data):
                 stream.write(seq[start:start + 80] + b"\n")
     agp = data / "reversal.agp"
     with agp.open("x") as stream:
-        for name in names:
-            stream.write(f"scf_{name}\t1\t{CHROMOSOME_LENGTH}\t1\tW\t{name}\t1\t{CHROMOSOME_LENGTH}\t+\n")
+        for index, name in enumerate(names):
+            joined = multi_contig_scaffold and index >= 2
+            scaffold = "scf_three_four" if joined else f"scf_{name}"
+            part = index - 1 if joined else 1
+            start = (part - 1) * CHROMOSOME_LENGTH
+            stream.write(f"{scaffold}\t{start + 1}\t{start + CHROMOSOME_LENGTH}\t{part}\tW\t"
+                         f"{name}\t1\t{CHROMOSOME_LENGTH}\t+\n")
     with h5py.File(source) as template:
         assert list(template["contig_info/contig_name"].asstr()[:]) == list(names)
         for kind, unit, values in (
@@ -73,8 +78,9 @@ def fixtures(data):
 
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    fixtures(args.data_dir)
+    fixtures(args.data_dir, multi_contig_scaffold=True)
     records = []
+    entry_points = []
     tile_errors = []
     tiles = []
     with sync_playwright() as playwright:
@@ -173,6 +179,101 @@ def run(args):
             assert edit.value.ok, edit.value.text()
             check.settle()
 
+        def undo():
+            with page.expect_response("**/assembly/history/restore") as edit:
+                page.get_by_role("button", name="Undo", exact=True).click()
+            assert edit.value.ok, edit.value.text()
+            check.settle()
+            return edit.value.json()
+
+        def verify_entry_points():
+            sources = post("/sources/list", {})["sources"]
+            selected = page.get_by_role("region", name="Layers", exact=True)
+            for source in sources:
+                row = selected.locator(f'[data-layer-id="{source["id"]}"]')
+                row.locator(".thumb").click()
+                expect(row).to_have_attribute("aria-selected", "true")
+                for kind, (start, end) in {
+                    "contig": (800_000, 1_200_000),
+                    "scaffold": (800_000, 1_600_000),
+                    "multi-scaffold": (0, 800_000),
+                }.items():
+                    for entry in ("toolbar", "menu", "context", "keyboard"):
+                        bp = (start + end) // 2
+                        navigate([200, bp])
+                        at = page.evaluate("""([start, end, expand]) => {
+                            const m = window.__hictBenchmark.manager();
+                            const map = m.getMap();
+                            m.viewAndLayersManager.selectEntityRangeByBp(start, end, {expand});
+                            const bounds = map.getViewport().getBoundingClientRect();
+                            const point = map.getPixelFromCoordinate(map.getView().getCenter());
+                            return [bounds.x + point[0], bounds.y + point[1]];
+                        }""", [start, end, kind != "contig"])
+                        expected_range = {"startBP": start, "endBP": end}
+                        assert page.evaluate("""() => window.__hictBenchmark.manager()
+                            .viewAndLayersManager.getSelectedEntityRange()""") == expected_range
+                        with page.expect_response("**/reverse_selection_range") as edit:
+                            if entry == "toolbar":
+                                page.get_by_role("button", name="Reverse Selection", exact=True).click()
+                            elif entry == "menu":
+                                check.menu("Assembly", "Reverse selection")
+                            elif entry == "context":
+                                page.mouse.click(*at, button="right")
+                                menu = page.get_by_role("menu", name="Assembly actions", exact=True)
+                                menu.get_by_role("menuitem", name="Reverse selection", exact=True).click()
+                            else:
+                                page.keyboard.press("Shift+R")
+                        assert edit.value.ok, edit.value.text()
+                        payload = edit.value.request.post_data_json
+                        assert {key: payload[key] for key in expected_range} == expected_range, payload
+                        assert payload.get("exactContig", False) == (kind == "contig"), payload
+                        names = ["one", "two", "three", "four"]
+                        first, last = start // CHROMOSOME_LENGTH, end // CHROMOSOME_LENGTH
+                        expected = ([(name, 1) for name in names[:first]]
+                                    + [(name, 0) for name in reversed(names[first:last])]
+                                    + [(name, 1) for name in names[last:]])
+                        changed = edit.value.json()["assemblyInfo"]
+                        assert [(contig[1], contig[5]) for contig in changed["contigs"]] == expected, changed
+                        check.settle()
+                        restored = undo()["assemblyInfo"]
+                        assert [(contig[1], contig[5]) for contig in restored["contigs"]] == [
+                            (name, 1) for name in names
+                        ], restored
+                        entry_points.append(dict(source=source["kind"], selection=kind, entry=entry,
+                                                 startBp=start, endBp=end))
+
+        def rendered_levels():
+            return page.evaluate("""() => {
+                const manager = window.__hictBenchmark.manager();
+                const map = manager.getMap();
+                return Object.fromEntries(manager.viewAndLayersManager.inspectLayersAt(map.getView().getCenter())
+                    .map(item => [item.layer.kind, [item.nativeBp, item.sample?.metadata?.path, item.state]]));
+            }""")
+
+        def compare_fresh_agp(original):
+            reverse()
+            observe("before-agp-reopen", True, original)
+            expected_levels = rendered_levels()
+            assert set(expected_levels) == {"HIC", "DOTPLOT", "MODDOTPLOT"}, expected_levels
+            agp = page.request.post(args.api + "/get_agp_for_assembly", data={"preserveImportedGaps": True})
+            assert agp.ok, agp.text()
+            fresh = args.data_dir / "fresh-reversed.agp"
+            fresh.write_bytes(agp.body())
+            post("/open", {"filename": "structural.hict.hdf5"})
+            post("/load_agp", {"agpFilename": fresh.name})
+            post("/link_fasta", {"fastaFilename": "reversal.fa"})
+            post("/secondary/open", {"filename": "reversal-moddotplot.hict.hdf5"})
+            post("/sequence/overlays/open", {"filename": "reversal-dotplot.hict.hdf5"})
+            both.update({row["kind"]: row["id"] for row in post("/sources/list", {})["sources"] if not row["assembly"]})
+            for layer in both.values():
+                post("/sources/update", {"id": layer, "half": "FULL"})
+            page.reload()
+            page.wait_for_function("window.__hictBenchmark")
+            check.menu("File", "Join running session")
+            check.settle()
+            observe("fresh-agp", True, original)
+            assert rendered_levels() == expected_levels
+
         try:
             page.goto(args.url)
             page.wait_for_function("window.__hictBenchmark")
@@ -182,10 +283,7 @@ def run(args):
             observe("before", False, original)
             reverse()
             observe("reversed", True, original)
-            with page.expect_response("**/assembly/history/restore") as edit:
-                page.get_by_role("button", name="Undo", exact=True).click()
-            assert edit.value.ok, edit.value.text()
-            check.settle()
+            undo()
             observe("undo", False, original)
             reverse()
             observe("reversed-again", True, original)
@@ -193,11 +291,14 @@ def run(args):
                 requested = [tile for tile in tiles if tile.get("source") == identifier]
                 assert requested and any(t.get("sequenceScale") == "true" for t in requested)
                 assert {int(tile["bpResolution"]) for tile in requested} == set(LEVELS)
+            undo()
+            verify_entry_points()
+            compare_fresh_agp(original)
             assert not tile_errors and not check.errors, (tile_errors, check.errors)
         finally:
             (args.output / "layers-after-reverse.json").write_text(json.dumps({
                 "landmarks": records, "tileCounts": Counter(tile.get("source") for tile in tiles),
-                "tileErrors": tile_errors, "browserErrors": check.errors,
+                "tileErrors": tile_errors, "browserErrors": check.errors, "entryPoints": entry_points,
             }, indent=2))
             browser.close()
 

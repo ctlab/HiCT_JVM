@@ -1323,7 +1323,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/RangeRequest' }
+            schema: { $ref: '#/components/schemas/ReverseSelectionRequest' }
       responses:
         '200':
           description: Updated assembly info with version
@@ -3804,6 +3804,16 @@ components:
       properties:
         startBP: { type: integer, format: int64 }
         endBP: { type: integer, format: int64 }
+      required: [startBP, endBP]
+    ReverseSelectionRequest:
+      type: object
+      properties:
+        startBP: { type: integer, format: int64 }
+        endBP: { type: integer, format: int64 }
+        exactContig:
+          type: boolean
+          default: false
+          description: Reverse one whole contig in place, preserving its scaffold and neighboring contigs.
       required: [startBP, endBP]
     MoveSelectionRequest:
       type: object

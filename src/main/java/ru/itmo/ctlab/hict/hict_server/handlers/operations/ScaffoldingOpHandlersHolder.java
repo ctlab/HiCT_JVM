@@ -96,8 +96,13 @@ public class ScaffoldingOpHandlersHolder extends HandlersHolder {
           log.debug("Got ChunkedFile from map");
 
           validateRanges(chunkedFiles, request.startBP(), request.endBP(), null);
+          if (request.exactContig()) {
+            for (final var file : chunkedFiles.operationOrder()) {
+              file.scaffoldingOperations().validateExactContig(request.startBP(), request.endBP());
+            }
+          }
           for (final var file : chunkedFiles.operationOrder()) {
-            file.scaffoldingOperations().reverseSelectionRangeBp(request.startBP(), request.endBP());
+            file.scaffoldingOperations().reverseSelectionRangeBp(request.startBP(), request.endBP(), request.exactContig());
           }
           final var newVersion = incrementVersionAndResetTileStats(map, chunkedFile, scheduler);
           return CompactAssemblyInfoDTO.response(chunkedFile, newVersion, requestJSON.getValue("assemblyFormat"));

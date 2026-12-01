@@ -20,7 +20,7 @@ public final class WrappedText extends JTextArea {
 
   @Override public Dimension getPreferredSize() {
     var natural = super.getPreferredSize();
-    int width = availableWidth == null ? 0 : availableWidth.getAsInt();
+    int width = availableWidth == null ? getWidth() : availableWidth.getAsInt();
     if (width <= 0) return natural;
     var insets = getInsets();
     var text = getUI().getRootView(this);

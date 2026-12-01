@@ -13,7 +13,14 @@ import javax.swing.UIManager;
 
 public final class FormBuilder {
   private final JPanel form = new JPanel(new GridBagLayout());
+  private final int rowGap;
   private int row;
+
+  public FormBuilder() { this(8); }
+
+  public FormBuilder(int rowGap) {
+    this.rowGap = rowGap;
+  }
 
   public void add(JComponent component) {
     var constraints = new GridBagConstraints();
@@ -22,7 +29,7 @@ public final class FormBuilder {
     constraints.fill = GridBagConstraints.HORIZONTAL;
     constraints.weightx = 1;
     constraints.anchor = GridBagConstraints.NORTHWEST;
-    constraints.insets = new Insets(0, 0, 8, 0);
+    constraints.insets = new Insets(0, 0, rowGap, 0);
     form.add(component, constraints);
   }
 

@@ -18,7 +18,9 @@ import h5py
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from check_fine_layer_reversal_browser import FINE_LEVELS, assert_timing_limits, run, summarize_timings
+from check_fine_layer_reversal_browser import (
+    CLIENT_PROFILES, CLIENT_SCENARIOS, FINE_LEVELS, assert_timing_limits, run, summarize_timings,
+)
 from check_packaged_converter import api, server
 from sequence_analysis.overlay_store import OverlayWriter
 
@@ -137,6 +139,8 @@ def main():
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--measure-only", action="store_true")
+    parser.add_argument("--client-profile", action="append", choices=CLIENT_PROFILES,
+                        help="Add the three client scenarios for this profile")
     parser.add_argument("--webui", type=Path, help="Use a local WebUI build during development")
     parser.add_argument("--jar", type=Path, help="Use a local JVM candidate during development")
     args = parser.parse_args()
@@ -170,6 +174,11 @@ def main():
                     summary = summarize_timings(groups)
                     (out / "tile-summary.json").write_text(json.dumps(summary, indent=2))
                     assert_timing_limits(summary, browser_timings)
+                for profile in args.client_profile or []:
+                    for scenario in CLIENT_SCENARIOS:
+                        run(web, address, out / profile / scenario, snapshot, START, BORDER,
+                            synthetic=True, client_profile=profile, scenario=scenario,
+                            enforce_client_limits=not args.measure_only)
 
 
 if __name__ == "__main__":

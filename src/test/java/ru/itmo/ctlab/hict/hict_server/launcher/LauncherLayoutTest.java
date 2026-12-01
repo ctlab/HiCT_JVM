@@ -8,6 +8,7 @@ import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingDescriptor.Page;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.image.BufferedImage;
 import java.net.URLClassLoader;
@@ -30,6 +31,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class LauncherLayoutTest {
   private static final Set<String> PERFORMANCE_CONTROLS = Set.of("Automatic", "Light", "Heavy", "Custom",
     "Custom limits");
+  private static final WorkArea[] WORK_AREAS = {
+    new WorkArea(1366, 768, 1.5), new WorkArea(1920, 1080, 1.5),
+    new WorkArea(1920, 1080, 1), new WorkArea(3840, 2160, 2)
+  };
+
+  private record WorkArea(int width, int height, double displayScale) {
+    Dimension cappedSize() {
+      return new Dimension((int) (width * .9 / displayScale), (int) (height * .9 / displayScale));
+    }
+  }
 
   @TempDir Path home;
 
@@ -38,7 +49,7 @@ final class LauncherLayoutTest {
     var report = Files.createDirectories(Path.of("build/reports/launcher-layout")).toAbsolutePath();
     var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
     var classpath = runtimeClasspath();
-    for (String scale : new String[]{"1", "1.5", "2"}) {
+    for (String scale : new String[]{"1", "1.5", "2", "2.5", "3"}) {
       var output = report.resolve("scale-" + scale + ".txt");
       var process = new ProcessBuilder(java, "-Duser.home=" + home, "-Djava.awt.headless=true",
         "-Dflatlaf.uiScale=" + scale, "-cp", classpath, LauncherLayoutTest.class.getName(), report.toString(), scale)
@@ -51,7 +62,7 @@ final class LauncherLayoutTest {
       process.environment().put("HICT_LAUNCHER_CONFIG", home.resolve("launcher.properties").toString());
       var child = process.start();
       try {
-        assertTrue(child.waitFor(30, TimeUnit.SECONDS), "Headless layout pass exceeded 30 seconds");
+        assertTrue(child.waitFor(45, TimeUnit.SECONDS), "Headless layout pass exceeded 45 seconds");
         assertEquals(0, child.exitValue(), Files.readString(output, StandardCharsets.UTF_8));
       } finally {
         if (child.isAlive()) {
@@ -78,6 +89,21 @@ final class LauncherLayoutTest {
             settings.changePage(page);
             checkAndCapture(settings, width, Path.of(args[0], page.name().toLowerCase(java.util.Locale.ROOT) + name));
           }
+        }
+        for (var workArea : WORK_AREAS) {
+          var extent = workArea.cappedSize();
+          var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
+          var panel = launcher.createMainPanel();
+          var natural = panel.getPreferredSize();
+          if (natural.height > extent.height && UIScale.getUserScaleFactor() > 1.5f) {
+            UIScale.setZoomFactor(1.5f / UIScale.getUserScaleFactor());
+            SwingUtilities.updateComponentTreeUI(panel);
+          }
+          panel.setSize(Math.min(extent.width, UIScale.scale(560)), extent.height);
+          layOut(panel);
+          verify(panel);
+          verifyPrimaryAction(panel, panel, "Start HiCT");
+          UIScale.setZoomFactor(1);
         }
       });
     } catch (Throwable error) {
@@ -112,6 +138,28 @@ final class LauncherLayoutTest {
         layOut(container);
       }
     }
+  }
+
+  private static boolean primaryActionContained(Container root, Container parent, String text) {
+    for (var child : parent.getComponents()) {
+      if (!child.isVisible()) continue;
+      if (child instanceof AbstractButton button && text.equals(button.getText())) {
+        var bounds = SwingUtilities.convertRectangle(parent, child.getBounds(), root);
+        if (!root.contains(bounds.getLocation()) || bounds.x + bounds.width > root.getWidth()
+            || bounds.y + bounds.height > root.getHeight() || !button.isFocusable()
+            || button.getHeight() < button.getPreferredSize().height
+            || SwingUtilities.getAncestorOfClass(JScrollPane.class, button) != null) {
+          throw new AssertionError("Primary control clipped or outside the focus order: " + text + " at " + bounds);
+        }
+        return true;
+      }
+      if (child instanceof Container nested && primaryActionContained(root, nested, text)) return true;
+    }
+    return false;
+  }
+
+  private static void verifyPrimaryAction(Container root, Container parent, String text) {
+    if (!primaryActionContained(root, parent, text)) throw new AssertionError("Missing primary control: " + text);
   }
 
   private static void verify(Container parent) {

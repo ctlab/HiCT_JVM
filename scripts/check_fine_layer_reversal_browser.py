@@ -2,7 +2,7 @@
 """Measure tile and browser latency as fine overlay levels cross a scaffold edit."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import io
 import json
 import math
@@ -18,6 +18,22 @@ from sequence_browser_harness import BrowserCheck, configure_test_api
 
 FINE_LEVELS = (15, 60, 240, 960)
 ZOOM_LEVELS = (2000, 1000, 960, 480, 240, 77.9415067, 60, 29, 15, 2, 1 / 24, 15, 1000)
+CLIENT_PROFILES = {
+    "normal": (1, 1, 1536, 864),
+    "low-end": (4, 1.5, 1536, 864),
+    "stress": (6, 1.25, 1280, 720),
+}
+CLIENT_SCENARIOS = {
+    "A": ("HIC",),
+    "B": ("HIC", "MODDOTPLOT"),
+    "C": ("HIC", "MODDOTPLOT", "DOTPLOT"),
+}
+CLIENT_PAN = (
+    (1000, -3500), (1000, 11500), (480, -6000), (240, 9000),
+    (60, -12000), (29, 7000), (15, -6500), (2, 3000),
+    (1 / 24, -32000), (1 / 24, 0), (1 / 24, 32000),
+    (15, 900), (60, -3000), (240, 6000), (1000, -3500),
+)
 PROBE_JAVASCRIPT = """() => {
     const data = {longTasks: [], frames: []};
     const tasks = new PerformanceObserver(list => {
@@ -69,16 +85,80 @@ def assert_timing_limits(summary, browser_timings):
     assert all(max(report["longTasks"], default=0) <= 200 for report in browser_timings), browser_timings
 
 
+def cpu_bottom_up(profile):
+    nodes = {node["id"]: node for node in profile["nodes"]}
+    parents = {child: node_id for node_id, node in nodes.items() for child in node.get("children", ())}
+    totals = defaultdict(lambda: [0, 0])
+    for node_id, duration in zip(profile.get("samples", ()), profile.get("timeDeltas", ()), strict=True):
+        seen = set()
+        first = True
+        while node_id in nodes:
+            frame = nodes[node_id]["callFrame"]
+            key = (frame["functionName"], frame["url"], frame["lineNumber"], frame["columnNumber"])
+            if key not in seen:
+                totals[key][0] += duration if first else 0
+                totals[key][1] += duration
+                seen.add(key)
+            first = False
+            node_id = parents.get(node_id)
+    return [
+        dict(name=name, url=url, line=line, column=column, selfMs=own / 1000, totalMs=total / 1000)
+        for (name, url, line, column), (own, total) in sorted(
+            totals.items(), key=lambda item: item[1], reverse=True)
+    ]
+
+
+def client_metrics(timings, requests, tiles):
+    result = {}
+    for phase in ("before", "after"):
+        frames = timings[phase]["frames"]
+        assert frames, phase
+        steps = []
+        for index, (scale, _) in enumerate(CLIENT_PAN):
+            label = f"{index}-{scale:.5g}"
+            matched = [tile for tile in tiles if tile["phase"] == phase and tile["zoom"] == label]
+            durations = [tile["elapsedMs"] for tile in matched]
+            steps.append(dict(
+                zoom=label, requested=requests[phase, label], completed=len(matched),
+                cancelled=sum(bool(tile["failure"]) or tile["headers"].get("x-hict-cancelled") == "true"
+                              for tile in matched),
+                requestP95Ms=percentile(durations) if durations else None,
+            ))
+        result[phase] = dict(
+            frameP50Ms=percentile(frames, .5), frameP95Ms=percentile(frames),
+            frameMaxMs=max(frames), longestTaskMs=max(timings[phase]["longTasks"], default=0),
+            requestCount=sum(step["requested"] for step in steps),
+            durationMs=timings[phase]["durationMs"], heapBytes=timings[phase]["heapBytes"], steps=steps,
+        )
+    before, after = result["before"], result["after"]
+    assert before["requestCount"] and after["requestCount"], result
+    result["frameP95Ratio"] = after["frameP95Ms"] / before["frameP95Ms"]
+    result["requestRatio"] = after["requestCount"] / before["requestCount"]
+    result["failures"] = [
+        name for name, passed in (
+            ("frame p95 ≤ 50 ms", max(before["frameP95Ms"], after["frameP95Ms"]) <= 50),
+            ("long task ≤ 150 ms", max(before["longestTaskMs"], after["longestTaskMs"]) <= 150),
+            ("frame p95 ratio ≤ 1.3", result["frameP95Ratio"] <= 1.3),
+            ("tile requests per step ratio ≤ 1.2", result["requestRatio"] <= 1.2),
+        ) if not passed
+    ]
+    return result
+
+
 def run(url, api, evidence, snapshot, start, border, check_limits=False, synthetic=False,
-        capture_diagnostics=False):
+        capture_diagnostics=False, *, client_profile=None, scenario="C", enforce_client_limits=True,
+        sample_cpu=True):
     evidence.mkdir(parents=True, exist_ok=True)
     tiles, zooms, browser_timings = [], [], {}
     starts = {}
+    client_requests = Counter()
     sparse_tile_requests = {}
     phase, zoom = "attach", None
+    rate, dpr, width, height = CLIENT_PROFILES[client_profile] if client_profile else (1, 1, 1400, 900)
+    software = bool(client_profile and client_profile != "normal")
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1400, "height": 900})
+        browser = playwright.chromium.launch(args=["--disable-gpu", "--disable-gpu-rasterization"] if software else [])
+        page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=dpr)
         page.set_default_timeout(45_000)
         configure_test_api(page, api)
         page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
@@ -92,6 +172,8 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
         def begin_request(request):
             if urlsplit(request.url).path == "/get_tile":
                 starts[request] = phase, zoom, time.monotonic()
+                if client_profile and zoom is not None:
+                    client_requests[phase, zoom] += 1
 
         def append_tile(edit, scale, begun, params, response, failure=None, probe=False):
             headers = response.headers if response else {}
@@ -130,12 +212,12 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                     && map.renderComplete_;
             }""")
 
-        def navigate(scale, x, y):
-            return page.evaluate("""([scale, x, y]) => {
+        def navigate(scale, x, y, synchronous=True):
+            return page.evaluate("""([scale, x, y, synchronous]) => {
                 const manager = window.__hictBenchmark.manager();
                 const layers = manager.viewAndLayersManager;
                 layers.restoreViewPosition({centerBp:[x+.5,y+.5], resolution:scale / layers.coordinateBaseBp});
-                manager.getMap().renderSync();
+                if (synchronous) manager.getMap().renderSync();
                 const view = layers.captureViewPosition();
                 const renderedLayers = manager.getMap().getLayers().getArray()
                     .filter(layer => layer.getVisible() && layer.get('layerId'))
@@ -143,7 +225,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                                    nativeBp:layer.get('bpResolution'), projection:layer.get('projectionKey')}));
                 return {displayGrid:view.displayGrid, bpResolution:view.bpResolution,
                         centerBp:view.centerBp, renderedLayers};
-            }""", [scale, x, y])
+            }""", [scale, x, y, synchronous])
 
         # This action exercises edit reconciliation and scheduling in the same
         # browser instance that owns the layer stack.
@@ -160,6 +242,40 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
         profile = page.context.new_cdp_session(page)
         profile.send("Profiler.enable")
         profile.send("Profiler.setSamplingInterval", {"interval": 2000})
+        if client_profile:
+            profile.send("Emulation.setCPUThrottlingRate", {"rate": rate})
+
+        def measure_client_navigation():
+            nonlocal zoom
+            page.evaluate(PROBE_JAVASCRIPT)
+            if sample_cpu:
+                profile.send("Profiler.start")
+            started = time.monotonic()
+            try:
+                for index, (scale, offset) in enumerate(CLIENT_PAN):
+                    zoom = f"{index}-{scale:.5g}"
+                    view = navigate(scale, border + offset, border + offset, synchronous=False)
+                    zooms.append(dict(phase=phase, zoom=zoom, targetBpPerPixel=scale, **view))
+                    if scale < 1:
+                        assert view["displayGrid"] == "SEQUENCE_BP", view
+                    for x, y in ((width // 2 - 15, height // 2), (width // 2 + 15, height // 2 + 10)):
+                        page.mouse.move(x, y, steps=3)
+                    remaining = (started + index + 1) - time.monotonic()
+                    if remaining > 0:
+                        # Keep input cadence fixed rather than letting tile completion drive it.
+                        page.wait_for_timeout(remaining * 1000)
+            finally:
+                report = page.evaluate("window.finishFineLayerProbe()")
+                report["durationMs"] = (time.monotonic() - started) * 1000
+                report["heapBytes"] = profile.send("Runtime.getHeapUsage")["usedSize"]
+                browser_timings[phase] = report
+                if sample_cpu:
+                    cpu = profile.send("Profiler.stop")["profile"]
+                    (evidence / f"{phase}.cpuprofile").write_text(json.dumps(cpu))
+                    (evidence / f"{phase}-cpu-bottom-up.json").write_text(json.dumps(cpu_bottom_up(cpu), indent=2))
+            zoom = None
+            settle()
+            page.locator("#hic-contact-map").screenshot(path=str(evidence / f"{phase}.png"))
 
         def sample_sparse_zoom():
             # A coarse layer can request only one new tile while the finer
@@ -224,9 +340,11 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                            ("left", "right"), ("right", "left"),
                            ("moved", "moved"), ("moved", "right"), ("right", "moved"))
             output = {}
-            for kind in ("DOTPLOT", "MODDOTPLOT"):
+            for kind in CLIENT_SCENARIOS[scenario] if client_profile else ("DOTPLOT", "MODDOTPLOT"):
                 result = {}
-                for label, level in (("common", 1000), ("letters", 15 if kind == "DOTPLOT" else 1000)):
+                levels = (("common", 1000), ("coarse", 10000)) if kind == "HIC" else (
+                    ("common", 1000), ("letters", 15 if kind == "DOTPLOT" else 1000))
+                for label, level in levels:
                     result[label] = {}
                     for x, y in coordinates:
                         px, py = points[x], points[y]
@@ -240,7 +358,9 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                                 return [x,y].map(value =>
                                     Math.floor(m.contigDimensionHolder.getFractionalPxOfBp(value, bp)));
                             }""", [px, py, level])
-                            query.update(row=row, col=col, gridBpResolution=level)
+                            query.update(row=row, col=col)
+                            if kind != "HIC":
+                                query["gridBpResolution"] = level
                         response = page.request.get(api + "/get_tile?" + urlencode(query))
                         assert response.ok, response.text()
                         with Image.open(io.BytesIO(response.body())) as image:
@@ -283,9 +403,23 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             page.wait_for_function("window.__hictBenchmark")
             check.menu("File", "Join running session")
             settle()
-            page.get_by_role("region", name="Layers", exact=True).locator(
-                f'[role="option"][data-layer-id="{by_kind["DOTPLOT"]}"]').click()
-            expect(page.locator(".dotplot-region-outlines [data-region='2']")).to_be_visible()
+            layer_list = page.get_by_role("region", name="Layers", exact=True)
+            if client_profile:
+                assert page.evaluate("window.devicePixelRatio") == dpr
+                want = {by_kind[kind] for kind in CLIENT_SCENARIOS[scenario]}
+                for row in layer_list.get_by_role("option").all():
+                    eye = row.locator("button.eye")
+                    visible = eye.get_attribute("aria-label").startswith("Hide ")
+                    if visible != (row.get_attribute("data-layer-id") in want):
+                        eye.click()
+                settle()
+                shown = page.evaluate("""() => window.__hictBenchmark.manager().getMap().getLayers().getArray()
+                    .filter(layer => layer.getVisible() && layer.get('layerId')).map(layer => layer.get('layerId'))""")
+                assert set(shown) == want, (shown, want)
+            selected = ("HIC" if scenario == "A" else "MODDOTPLOT") if client_profile else "DOTPLOT"
+            layer_list.locator(f'[role="option"][data-layer-id="{by_kind[selected]}"]').click()
+            if not client_profile or scenario == "C":
+                expect(page.locator(".dotplot-region-outlines [data-region='2']")).to_be_visible()
             for phase in ("before", "after"):
                 zoom = None
                 if phase == "after":
@@ -297,12 +431,17 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                         edit = page.evaluate("window.finishFineLayerProbe()")
                         edit["wallMs"] = (time.monotonic() - started) * 1000
                         (evidence / "reversal-timing.json").write_text(json.dumps(edit, indent=2))
-                measure_navigation()
+                if client_profile:
+                    measure_client_navigation()
+                else:
+                    measure_navigation()
                 values = measure_pixels(phase)
                 if phase == "before":
                     baseline_pixels = values
                 elif synthetic:
                     for kind in ("DOTPLOT", "MODDOTPLOT"):
+                        if kind not in values:
+                            continue
                         for grid in ("common", "letters"):
                             original, reversed_ = baseline_pixels[kind][grid], values[kind][grid]
                             assert original["left-left"][3] and original["right-right"][3], (kind, grid, original)
@@ -335,6 +474,14 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             browser.close()
         if check_limits:
             assert_timing_limits(summary, list(browser_timings.values()))
+        if client_profile:
+            metrics = client_metrics(browser_timings, client_requests, tiles)
+            metrics.update(profile=client_profile, scenario=scenario, throttle=rate,
+                           devicePixelRatio=dpr, cssViewport=[width, height], softwareCompositing=software,
+                           sampledCpu=sample_cpu, exactUndo=True)
+            (evidence / "client-metrics.json").write_text(json.dumps(metrics, indent=2))
+            if client_profile == "low-end" and enforce_client_limits:
+                assert not metrics["failures"], metrics["failures"]
         return groups, browser_timings
 
 
@@ -347,6 +494,10 @@ if __name__ == "__main__":
     parser.add_argument("--start", type=int, required=True)
     parser.add_argument("--border", type=int, required=True)
     parser.add_argument("--check-limits", action="store_true")
+    parser.add_argument("--client-profile", choices=CLIENT_PROFILES)
+    parser.add_argument("--scenario", choices=CLIENT_SCENARIOS, default="C")
+    parser.add_argument("--measure-only", action="store_true", help="Record client limits without failing")
     args = parser.parse_args()
     run(args.url, args.api, args.output, json.loads(args.snapshot.read_text()),
-        args.start, args.border, args.check_limits)
+        args.start, args.border, args.check_limits, client_profile=args.client_profile,
+        scenario=args.scenario, enforce_client_limits=not args.measure_only)

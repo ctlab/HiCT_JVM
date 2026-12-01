@@ -29,6 +29,8 @@ def main():
         parser.add_argument("--" + key, required=True, type=Path)
     parser.add_argument("--webui-source", type=Path, default=ROOT.parent / "HiCT_WebUI")
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--check", action="append", default=[], metavar="SCRIPT",
+                        help="Run the named check script instead of the entire suite. Can be repeated.")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     checks = {
@@ -66,6 +68,13 @@ def main():
         "check_hidden_contig_selection_browser.py": True,
         "check_expected_figure_browser.py": False,
     }
+    if args.check:
+        selected = set(args.check)
+        unknown = selected - (checks.keys() | attached.keys())
+        if unknown:
+            parser.error("Unknown checks: " + ", ".join(sorted(unknown)))
+        checks = {name: options for name, options in checks.items() if name in selected}
+        attached = {name: needs_data for name, needs_data in attached.items() if name in selected}
     failures = []
     with tempfile.TemporaryDirectory(prefix="hict-browser-checks-", dir="/tmp") as scratch:
         scratch = Path(scratch)

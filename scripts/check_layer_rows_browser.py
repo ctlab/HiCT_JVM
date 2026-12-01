@@ -22,6 +22,18 @@ def run(args):
         page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
         configure_test_api(page, args.api)
         check = BrowserCheck(page, args.output)
+        tile_levels = {}
+
+        def record_tile_level(response):
+            if urlsplit(response.url).path != "/get_tile":
+                return
+            headers = response.headers
+            source_id = headers.get("x-hict-source-id")
+            native_bp = headers.get("x-hict-tile-native-bp")
+            if source_id and native_bp and response.ok:
+                tile_levels.setdefault(source_id, set()).add(native_bp)
+
+        page.on("response", record_tile_level)
 
         def post(path, data=None):
             response = page.request.post(args.api + path, data=data or {})
@@ -113,16 +125,16 @@ def run(args):
             manager.getMap().renderSync();
         }""")
 
-        def configure_resolutions(on, initial=False):
+        def configure_resolutions(on, info_visible=True, initial=False):
             check.menu("View", "Info settings…")
             settings = page.get_by_role("dialog", name="Info settings")
-            settings.get_by_label("Show Info overlay", exact=True).check()
+            settings.get_by_label("Show Info overlay", exact=True).set_checked(info_visible)
             advanced = settings.locator("details[data-advanced-id=info-settings]")
             if advanced.get_attribute("open") is None:
                 advanced.locator("summary").click()
             switch = settings.get_by_label("Layer resolutions", exact=True)
             if initial:
-                expect(switch).not_to_be_checked()
+                expect(switch).to_be_checked()
             switch.set_checked(on)
             settings.get_by_role("button", name="Done", exact=True).click()
 
@@ -138,15 +150,10 @@ def run(args):
             page.mouse.move(*coords)
             return coords
 
-        configure_resolutions(False, initial=True)
-        point_at_map()
-        info = page.locator(".ol-mouse-position")
-        info.get_by_role("button", name="More…", exact=True).click()
-        resolutions = info.locator(".hict-layer-resolution")
-        expect(resolutions).to_have_count(0)
-        configure_resolutions(True)
-        page.set_viewport_size({"width": 1000, "height": 900})
+        configure_resolutions(True, initial=True)
         coords = point_at_map()
+        info = page.locator("#hic-contact-map .hict-map-info")
+        resolutions = info.locator(".hict-layer-resolution")
         expect(resolutions).to_have_count(3)
         for index, layer_id in enumerate(after):
             row = resolutions.nth(index)
@@ -158,26 +165,53 @@ def run(args):
             expect(row.locator(".layer-resolution-size")).to_have_text(re.compile(r"^\d+(\.\d+)? (?:bp|kb|Mb)$"))
             expect(row.locator(".layer-resolution-path")).to_have_text(re.compile(r"native|projected|shown at|base-pair"))
             expect(row.locator(".layer-resolution-time")).to_have_text(re.compile(r"^\d+ ms$"))
-            page.wait_for_function("""layerId => {
-                const map = document.getElementById('hic-contact-map');
-                const popup = map?.querySelector('.hict-map-info');
-                const row = popup?.querySelector(`.hict-layer-resolution[data-layer-id="${CSS.escape(layerId)}"]`);
-                if (!row) return false;
-                const popupBounds = popup.getBoundingClientRect();
-                const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1
-                    && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
-                return contains(map.getBoundingClientRect(), popupBounds)
-                    && [...row.querySelectorAll('.layer-resolution-details > span')].every(part =>
-                        part.getClientRects().length > 0
-                            && [...part.getClientRects()].every(rect => contains(popupBounds, rect))
-                            && part.scrollWidth <= part.clientWidth + 1
-                    );
-            }""", arg=layer_id, timeout=10_000)
-        page.wait_for_function("""() => {
-            const info = document.querySelector('.hict-map-info');
-            const legend = document.querySelector('#hic-contact-map .hict-legend');
-            return info && legend && info.getBoundingClientRect().bottom <= legend.getBoundingClientRect().top;
-        }""")
+            expect(layers.locator(f'[data-layer-id="{layer_id}"] [data-layer-resolution]')).to_contain_text(
+                re.compile(r"\d+\s+(?:bp|kb|Mb) ·"))
+        info.get_by_role("button", name="More…", exact=True).click()
+        client = page.context.new_cdp_session(page)
+        for width, height, dpr in ((1280, 720, 1), (1536, 864, 1.5), (1920, 1080, 1)):
+            page.set_viewport_size({"width": width, "height": height})
+            client.send("Emulation.setDeviceMetricsOverride", {
+                "width": width, "height": height, "deviceScaleFactor": dpr, "mobile": False,
+            })
+            assert page.evaluate("devicePixelRatio") == dpr
+            for show_info in (True, False):
+                configure_resolutions(True, info_visible=show_info)
+                coords = point_at_map()
+                page.wait_for_function("""showInfo => {
+                    const map = document.getElementById('hic-contact-map');
+                    const panels = map?.querySelectorAll('.hict-map-info');
+                    if (panels?.length !== 1) return false;
+                    const popup = panels[0];
+                    if (popup.hidden || popup.classList.contains('hict-legend') === showInfo) return false;
+                    const rect = popup.getBoundingClientRect();
+                    const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1
+                        && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+                    const rows = [...popup.querySelectorAll('.hict-layer-resolution')];
+                    const section = popup.querySelector('.hict-info-position-section');
+                    const visible = section.getClientRects().length > 0;
+                    return visible === showInfo && contains(map.getBoundingClientRect(), rect)
+                        && rows.length === 3 && rows.every(row => row.dataset.nativeBp
+                            && contains(rect, row.getBoundingClientRect())
+                            && [...row.querySelectorAll('.layer-resolution-details > span')].every(part =>
+                                part.getClientRects().length > 0
+                                    && [...part.getClientRects()].every(box => contains(rect, box))
+                                    && part.scrollWidth <= part.clientWidth + 1));
+                }""", arg=show_info)
+                current_levels = page.evaluate("""() => {
+                    const manager = window.__hictBenchmark.manager();
+                    const center = manager.getMap().getView().getCenter();
+                    return Object.fromEntries(manager.viewAndLayersManager.inspectLayersAt(center).map(item =>
+                        [item.layer.id, String(item.sample?.metadata?.nativeBp ?? item.nativeBp)]));
+                }""")
+                for index, layer_id in enumerate(after):
+                    native_bp = resolutions.nth(index).get_attribute("data-native-bp")
+                    assert native_bp == current_levels[layer_id], (layer_id, native_bp, current_levels)
+                    assert native_bp in tile_levels.get(layer_id, ()), (layer_id, native_bp, tile_levels)
+                mode = "info" if show_info else "legend"
+                page.screenshot(path=str(args.output / f"layers-{width}x{height}-dpr{dpr}-{mode}.png"))
+        configure_resolutions(True)
+        coords = point_at_map()
         info.screenshot(path=str(args.output / "layer-resolutions.png"))
         requests = []
         def record_layer_request(request):
@@ -200,7 +234,8 @@ def run(args):
         shown = resolutions.all_text_contents()
         configure_resolutions(False)
         point_at_map()
-        expect(resolutions).to_have_count(0)
+        expect(resolutions).to_have_count(3)
+        expect(info.locator(".layer-resolution-size")).to_have_count(0)
         assert not check.errors, check.errors
         page.goto(args.url.rstrip("/") + "/?dev=1")
         page.wait_for_function("window.__hictBenchmark")

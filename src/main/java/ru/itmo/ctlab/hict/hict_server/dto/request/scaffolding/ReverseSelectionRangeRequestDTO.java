@@ -29,9 +29,15 @@ import ru.itmo.ctlab.hict.hict_server.dto.RequestJson;
 import org.jetbrains.annotations.NotNull;
 
 public record ReverseSelectionRangeRequestDTO(long startBP,
-                                              long endBP) {
+                                              long endBP,
+                                              boolean exactContig) {
 
   public static @NotNull ReverseSelectionRangeRequestDTO fromJSONObject(final @NotNull JsonObject json) {
-    return new ReverseSelectionRangeRequestDTO(RequestJson.requireLong(json, "startBP"), RequestJson.requireLong(json, "endBP"));
+    final var exact = json.getValue("exactContig");
+    if (exact != null && !(exact instanceof Boolean)) {
+      throw new IllegalArgumentException("exactContig must be a boolean");
+    }
+    return new ReverseSelectionRangeRequestDTO(RequestJson.requireLong(json, "startBP"),
+      RequestJson.requireLong(json, "endBP"), Boolean.TRUE.equals(exact));
   }
 }

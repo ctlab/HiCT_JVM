@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-<!-- Windows updater proof baseline: jvm-sfx-native-3.0.430-ci1-ec7e82b -->
+<!-- Windows updater proof baseline: jvm-sfx-native-3.0.431-ci1-2370a27 -->
+
+- Reverse a contig in place or reverse a scaffold selection from the toolbar, Assembly menu, map context menu or Shift+R while viewing any layer.
+
+- Combine layer colours and tile resolutions with Map Info. Show the current resolution in each Layers row.
+
+- Start the Launcher at Large size and select Compact or Extra large in Settings. Keep main controls and first-run choices visible when display scaling is enabled.
+
+- Verify mixed-grid assembly edits against AGP and profile packaged reversal on a throttled browser at laptop display scaling.
 
 - Qualify the signed Windows update and Go back in installed and portable modes.
 
