@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open the matching editor when an existing rendering graph was enabled by the API.
+
 - Preserve the original controls on a standalone map and add Linear and Log2 to the per-layer displayed signal controls.
 
 - Preserve the triangle editor and session format for legacy rendering graphs while keeping per-layer output chains available.

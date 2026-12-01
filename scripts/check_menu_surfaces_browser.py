@@ -176,6 +176,9 @@ def main():
                 if is_dialog:
                     dialog = target.get_by_role('dialog').filter(has=target.get_by_role('heading', name=case['heading'], exact=True))
                     assert dialog.count() == 1, (case['id'], dialog.count())
+                    if case['id'] == 'menu-06':
+                        # The file picker selects the single matching AGP when its listing arrives.
+                        expect(dialog.get_by_role('button', name='Load', exact=True)).to_be_enabled()
                     target.wait_for_function("heading => {const root=Array.from(document.querySelectorAll('[role=dialog]')).find(n=>Array.from(n.querySelectorAll('h1,h2,h3,h4,h5,h6')).some(h=>h.textContent.trim()===heading));return root && getComputedStyle(root).opacity==='1';}", arg=case['heading'])
                     dialog.evaluate("""node => {
                         const selector='a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
