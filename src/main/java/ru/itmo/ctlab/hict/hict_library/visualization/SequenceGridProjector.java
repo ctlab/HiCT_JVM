@@ -40,7 +40,7 @@ public final class SequenceGridProjector {
         throw new IllegalArgumentException("Sequence tile spans too many native bins; choose a coarser matrix resolution");
       checkCancelled(cancelled);
       final var matrix = file.matrixQueries().getSubmatrix(resolution, rowAxis.first, colAxis.first,
-        Math.addExact(rowAxis.last, 1), Math.addExact(colAxis.last, 1), false);
+        Math.addExact(rowAxis.last, 1), Math.addExact(colAxis.last, 1), false, file.hasComputedSequenceCoverage());
       return new Projection(matrix, relative(rowAxis), relative(colAxis), rows, cols, rowStartBp, colStartBp, cancelled);
     } finally {
       lock.unlock();
@@ -145,18 +145,40 @@ public final class SequenceGridProjector {
           throw new IllegalArgumentException("Native renderer returned inconsistent tile dimensions");
       }
       final var output = new int[width * height];
+      final var firstRow = new int[width];
+      final var secondRow = first == second ? firstRow : new int[width];
+      int renderedRow = -1;
       for (int row = 0; row < height; row++) {
         if ((row & 31) == 0) checkCancelled(cancelled);
-        if (rows[row] < 0) continue;
-        for (int col = 0; col < width; col++) if (cols[col] >= 0) {
-          final boolean upper = Math.addExact(rowStartBp, row) <= Math.addExact(colStartBp, col);
-          final var image = splitTriangles && hasUpper && !upper ? second : first;
-          output[row * width + col] = image.getRGB(cols[col], rows[row]);
+        final int nativeRow = rows[row];
+        if (nativeRow < 0) continue;
+        if (nativeRow != renderedRow) {
+          copyNativeColors(first, nativeRow, firstRow);
+          if (first != second) copyNativeColors(second, nativeRow, secondRow);
+          renderedRow = nativeRow;
         }
+        final int lowerWidth = first == second ? 0
+          : (int) Math.max(0L, Math.min(width, Math.addExact(rowStartBp, row) - colStartBp));
+        final int offset = row * width;
+        System.arraycopy(secondRow, 0, output, offset, lowerWidth);
+        System.arraycopy(firstRow, lowerWidth, output, offset + lowerWidth, width - lowerWidth);
       }
       checkCancelled(cancelled);
       result.setRGB(0, 0, width, height, output, 0, width);
       return result;
+    }
+
+    private void copyNativeColors(BufferedImage image, int row, int[] colors) {
+      int previousCol = -2;
+      int color = 0;
+      for (int i = 0; i < cols.length; i++) {
+        final int nativeCol = cols[i];
+        if (nativeCol != previousCol) {
+          color = nativeCol < 0 ? 0 : image.getRGB(nativeCol, row);
+          previousCol = nativeCol;
+        }
+        colors[i] = color;
+      }
     }
   }
 

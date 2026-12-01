@@ -41,6 +41,7 @@ import org.jetbrains.annotations.Nullable;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyBinGrid;
 import ru.itmo.ctlab.hict.hict_library.assembly.ProjectedMatrix;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.MatrixQueries;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.MatrixQueries.DoubleMatrix;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.MatrixQueries.MatrixWithWeights;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.SourceMetadata;
@@ -759,13 +760,24 @@ public class TileHandlersHolder extends HandlersHolder {
     final LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
     final var id = ctx.request().getParam("renderCapture");
     final var capture = id == null ? null : renderCaptures.require(id, captureStamp(map, getScheduler(ctx)));
-    final var response = computeTileResponse(ctx, capture);
-    if (capture != null && response != null) renderCaptures.validate(capture, captureStamp(map, getScheduler(ctx)));
-    return response;
+    final var measurement = new TileMeasurement();
+    final long started = System.nanoTime();
+    final var response = MatrixQueries.observeReads(measurement::addReadCells,
+      () -> computeTileResponse(ctx, capture, measurement));
+    if (response == null) return null;
+    if (capture != null) renderCaptures.validate(capture, captureStamp(map, getScheduler(ctx)));
+    final double elapsedMs = (System.nanoTime() - started) / 1_000_000.0;
+    final var headers = new HashMap<>(response.headers());
+    headers.put("x-hict-tile-ms", Double.toString(elapsedMs));
+    headers.put("x-hict-tile-read-cells", Long.toString(measurement.readCells));
+    log.debug("Tile source={} row={} col={} path={} nativeBp={} readCells={} ms={}",
+      ctx.request().getParam("source"), ctx.request().getParam("row"), ctx.request().getParam("col"),
+      headers.get("x-hict-tile-path"), headers.get("x-hict-tile-native-bp"), measurement.readCells, elapsedMs);
+    return new TileResponsePayload(response.contentType(), response.jsonBody(), response.binaryBody(), Map.copyOf(headers));
   }
 
   private TileResponsePayload computeTileResponse(final @NotNull io.vertx.ext.web.RoutingContext ctx,
-    RenderCaptureRegistry.Capture capture) {
+    RenderCaptureRegistry.Capture capture, TileMeasurement measurement) {
     final LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
     final var registry = SourceRegistry.get(map);
     final var sourceId = ctx.request().getParam("source");
@@ -779,7 +791,8 @@ public class TileHandlersHolder extends HandlersHolder {
         secondary = registry.secondary() == null ? null : registry.acquire("SECONDARY");
       }
       try (primary; secondary) {
-        var tile = computeTileResponse(ctx, capture, null, half == null ? Half.FULL : Half.parse(half));
+        final var tile = measurement.describe(renderTile(ctx, capture, null,
+          half == null ? Half.FULL : Half.parse(half), measurement));
         if (primary != null) primary.requireCurrent();
         if (secondary != null) secondary.requireCurrent();
         return tile;
@@ -796,7 +809,8 @@ public class TileHandlersHolder extends HandlersHolder {
       boolean cacheable = capture == null && format != TileFormat.JSON_PNG_WITH_RANGES;
       var response = cacheable ? readLayerTile(source, key) : null;
       if (response == null) {
-        response = computeTileResponse(ctx, capture, source, half == null ? source.half() : Half.parse(half));
+        response = measurement.describe(renderTile(ctx, capture, source,
+          half == null ? source.half() : Half.parse(half), measurement));
       }
       lease.requireCurrent();
       if (response == null) return null;
@@ -832,8 +846,8 @@ public class TileHandlersHolder extends HandlersHolder {
     return SourceRegistry.get(map).isCurrent(source, Long.parseLong(response.headers().get("x-hict-source-version")));
   }
 
-  private TileResponsePayload computeTileResponse(final @NotNull io.vertx.ext.web.RoutingContext ctx,
-    RenderCaptureRegistry.Capture capture, SourceHandle layer, Half half) {
+  private TileResponsePayload renderTile(final @NotNull io.vertx.ext.web.RoutingContext ctx,
+    RenderCaptureRegistry.Capture capture, SourceHandle layer, Half half, TileMeasurement measurement) {
     final var row = parseTileNumber(ctx, "row", "0", Long::parseLong);
     final var col = parseTileNumber(ctx, "col", "0", Long::parseLong);
     final var requestedVersion = parseTileNumber(ctx, "version", "0", Long::parseLong);
@@ -920,7 +934,9 @@ public class TileHandlersHolder extends HandlersHolder {
     } while ((currentVersion < version) && !stats.versionCounter().compareAndSet(currentVersion, version));
 
     final var resolutionDescriptor = ResolutionDescriptor.fromResolutionOrder(level);
+    measurement.nativeBp = resolutionLookupChunkedFile.getResolutions()[level];
     if (layer != null && layer.comparison() != null) {
+      measurement.path = "projected";
       return comparisonTile(map, layer, chunkedFile, resolutionDescriptor, visualizationForLayer(map, layer), half, format, stats,
         startRowPx, endRowPx, startColPx, endColPx, tileWidth, tileHeight);
     }
@@ -931,6 +947,7 @@ public class TileHandlersHolder extends HandlersHolder {
       if (!sourceSpecificRequest || ctx.request().getParam("gridBpResolution") != null
           || ctx.request().getParam("gridSampleFactor") != null)
         throw new io.vertx.ext.web.handler.HttpException(400, "Sequence-scale tiles require an explicit source and cannot use another projection grid");
+      measurement.path = "sequence-bp";
       return sequenceScaleTile(map, requestedChunkedFile, requestedSource, resolutionDescriptor,
         startRowPx, endRowPx, startColPx, endColPx, options, renderPipelineConfig, track1DManager, format, stats,
         chunkedFile, capture, half, !isLegacyAlias(requestedSourceParam),
@@ -954,6 +971,7 @@ public class TileHandlersHolder extends HandlersHolder {
           && compatibility.getBoolean("sharedReference", false))))) {
         throw new IllegalArgumentException("Primary-grid projection requires matching reference intervals");
       }
+      if (gridParam != null) measurement.path = "projected";
       final var gridFile = gridParam != null ? chunkedFile : requestedChunkedFile;
       final Integer gridOrder = gridParam != null
         ? gridFile.getResolutionToIndex().get(Long.parseLong(gridParam)) : Integer.valueOf(level);
@@ -2419,6 +2437,24 @@ public class TileHandlersHolder extends HandlersHolder {
   public record TileWithRanges(@NotNull String image, @NotNull TileSignalRanges ranges,
                                @Nullable TileSignalStatistics.Snapshot signals) {
     public TileWithRanges(String image, TileSignalRanges ranges) { this(image, ranges, null); }
+  }
+
+  private static final class TileMeasurement {
+    private long readCells;
+    private long nativeBp;
+    private String path = "native";
+
+    private void addReadCells(long cells) {
+      readCells += cells;
+    }
+
+    private TileResponsePayload describe(TileResponsePayload response) {
+      if (response == null) return null;
+      final var headers = new HashMap<>(response.headers());
+      headers.put("x-hict-tile-path", path);
+      headers.put("x-hict-tile-native-bp", Long.toString(nativeBp));
+      return new TileResponsePayload(response.contentType(), response.jsonBody(), response.binaryBody(), Map.copyOf(headers));
+    }
   }
 
   private record TileResponsePayload(@NotNull String contentType,

@@ -36,6 +36,7 @@ public final class AssemblyBinGrid {
   private final long resolution;
   private final List<Component> components;
   private final Map<String, List<Component>> bySource;
+  private final boolean unambiguousPixels;
 
   public AssemblyBinGrid(ChunkedFile file, ResolutionDescriptor descriptor) {
     this(file, descriptor, true);
@@ -67,6 +68,27 @@ public final class AssemblyBinGrid {
       return List.copyOf(pieces);
     });
     this.bySource = Map.copyOf(bySource);
+    unambiguousPixels = bySource.values().stream().allMatch(this::hasDistinctBins);
+  }
+
+  private boolean hasDistinctBins(List<Component> pieces) {
+    long previousEnd = Long.MIN_VALUE;
+    for (var piece : pieces) {
+      if (piece.start < previousEnd || piece.firstBin <= -resolution
+        || binStart(piece, piece.bins - 1) >= piece.end) return false;
+      previousEnd = piece.end;
+    }
+    return true;
+  }
+
+  /** A direct read is equivalent to interval projection only for one-to-one source pixels. */
+  boolean hasSameDirectLayout(AssemblyBinGrid other) {
+    return unambiguousPixels && other.unambiguousPixels && resolution == other.resolution
+      && components.equals(other.components);
+  }
+
+  boolean containsPixels(long start, long end) {
+    return start >= 0 && end > start && !components.isEmpty() && end <= components.getLast().endPixel();
   }
 
   public Bin binAt(long pixel) {

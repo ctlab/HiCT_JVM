@@ -1133,6 +1133,18 @@ paths:
             x-hict-cancelled:
               description: True when work was cancelled or the requested secondary source is absent.
               schema: { type: boolean }
+            x-hict-tile-ms:
+              description: Milliseconds spent processing this tile on the server, including cache lookup.
+              schema: {type: number, minimum: 0}
+            x-hict-tile-path:
+              description: Coordinate path used to render the tile.
+              schema: {type: string, enum: [native, projected, sequence-bp]}
+            x-hict-tile-native-bp:
+              description: Selected stored resolution in bases per bin.
+              schema: {type: integer, format: int64}
+            x-hict-tile-read-cells:
+              description: Number of logical native matrix cells read for this request. Cached tiles report zero.
+              schema: {type: integer, format: int64, minimum: 0}
             x-hict-display-grid:
               description: SEQUENCE_BP for an explicitly requested one-base display grid.
               schema: { type: string }

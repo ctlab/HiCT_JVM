@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Render matching dotplot grids more efficiently after scaffold edits and retain exact landmarks through Undo. Record per-layer tile timing and native read volume.
+
 - Select the bundled generic native-processing library on Apple silicon and report its load error if it cannot be used.
 
 - Verify that conversion cancellation stops the child and leaves no staged output, including when Windows needs longer to release private scratch files.

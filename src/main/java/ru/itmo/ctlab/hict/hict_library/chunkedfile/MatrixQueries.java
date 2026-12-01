@@ -42,6 +42,8 @@ import ru.itmo.ctlab.hict.hict_library.util.CommonUtils;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongConsumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @RequiredArgsConstructor
@@ -51,6 +53,20 @@ public class MatrixQueries {
   private static final boolean ASSERTIONS_ENABLED = MatrixQueries.class.desiredAssertionStatus();
   private final Map<Integer, BlockMetaRowCache> blockMetaRowCaches = new ConcurrentHashMap<>();
   private final BlockDataCache blockDataCache = new BlockDataCache(Long.getLong("HICT_BLOCK_DATA_CACHE_BYTES", 128L * 1024L * 1024L));
+
+  private static final ThreadLocal<LongConsumer> READ_OBSERVER = new ThreadLocal<>();
+
+  /** Observe logical native cells read by the current operation, excluding display padding. */
+  public static <T> T observeReads(LongConsumer observer, Supplier<T> operation) {
+    final var previous = READ_OBSERVER.get();
+    READ_OBSERVER.set(observer);
+    try {
+      return operation.get();
+    } finally {
+      if (previous == null) READ_OBSERVER.remove();
+      else READ_OBSERVER.set(previous);
+    }
+  }
 
   public MatrixQueries.MatrixWithWeights getSubmatrix(final @NotNull ResolutionDescriptor resolutionDescriptor, final long startRowIncl, final long startColIncl, final long endRowExcl, final long endColExcl, final boolean excludeHiddenContigs) {
     return getSubmatrix(resolutionDescriptor, startRowIncl, startColIncl, endRowExcl, endColExcl, excludeHiddenContigs, false);
@@ -67,6 +83,10 @@ public class MatrixQueries {
     final var startCol = CommonUtils.clamp(startColIncl, 0L, totalAssemblyLength);
     final var endCol = CommonUtils.clamp(endColExcl, 0L, totalAssemblyLength);
     final var symmetricQuery = (startRow == startCol) && (endRow == endCol);
+    final var observer = READ_OBSERVER.get();
+    if (observer != null && endRow > startRow && endCol > startCol) {
+      observer.accept((endRow - startRow) * (endCol - startCol));
+    }
 
 
     final var rowATUs = getATUsForRange(resolutionDescriptor, startRow, endRow, excludeHiddenContigs);

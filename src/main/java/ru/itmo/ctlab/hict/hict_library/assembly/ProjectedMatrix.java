@@ -57,6 +57,14 @@ public final class ProjectedMatrix {
   ) {
     final int rows = Math.toIntExact(rowEnd - rowStart);
     final int cols = Math.toIntExact(colEnd - colStart);
+    // Synchronized overlays often have identical stored bins, including after a reversal.
+    // Read those cells directly and keep the projection's reducer and coverage semantics.
+    if (sampleFactor == 1 && (long) rows * cols <= MAX_SOURCE_CELLS
+      && primaryGrid.containsPixels(rowStart, rowEnd) && primaryGrid.containsPixels(colStart, colEnd)
+      && primaryGrid.hasSameDirectLayout(nativeGrid)) {
+      return readAligned(nativeFile, primaryResolution, nativeResolution,
+        rowStart, colStart, rowEnd, colEnd, reducer, visibleOnly);
+    }
     final var rowBlocks = axis(primaryGrid, nativeGrid, rowStart, rows, sampleFactor);
     final var colBlocks = rowStart == colStart && rows == cols
       ? rowBlocks : axis(primaryGrid, nativeGrid, colStart, cols, sampleFactor);
@@ -97,6 +105,33 @@ public final class ProjectedMatrix {
     return new MatrixQueries.MatrixWithWeights(new MatrixQueries.DoubleMatrix(values), rowWeights, colWeights,
       rowStart, colStart, rowEnd, colEnd, visibleOnly ? QueryLengthUnit.PIXELS : QueryLengthUnit.BINS, primaryResolution,
       coverage);
+  }
+
+  private static MatrixQueries.MatrixWithWeights readAligned(
+    ChunkedFile file, ResolutionDescriptor primaryResolution, ResolutionDescriptor nativeResolution,
+    long rowStart, long colStart, long rowEnd, long colEnd, Reducer reducer, boolean visibleOnly
+  ) {
+    checkCancelled();
+    final var nativeCells = file.matrixQueries().getSubmatrix(nativeResolution, rowStart, colStart,
+      rowEnd, colEnd, visibleOnly, file.hasComputedSequenceCoverage());
+    final var raw = nativeCells.matrix();
+    final var coverage = nativeCells.computedCells() == null ? null : new BitSet();
+    final var values = new double[raw.rows()][raw.cols()];
+    for (int r = 0; r < raw.rows(); r++) {
+      checkCancelled();
+      for (int c = 0; c < raw.cols(); c++) {
+        final double value = raw.getAsDouble(r, c);
+        if (!nativeCells.isComputed(r, c) || !Double.isFinite(value)) continue;
+        if (coverage != null) coverage.set(r * raw.cols() + c);
+        values[r][c] = switch (reducer) {
+          case COUNTS -> value;
+          case IDENTITY -> Math.max(0, value);
+          case PRESENCE -> value > 0 ? 1 : 0;
+        };
+      }
+    }
+    return new MatrixQueries.MatrixWithWeights(new MatrixQueries.DoubleMatrix(values), nativeCells.rowWeights(),
+      nativeCells.colWeights(), rowStart, colStart, rowEnd, colEnd, nativeCells.units(), primaryResolution, coverage);
   }
 
   private static List<AxisBlock> axis(AssemblyBinGrid primary, AssemblyBinGrid nativeGrid, long start, int size, int factor) {

@@ -78,6 +78,29 @@ class AssemblyBinGridTest {
     }
   }
 
+  @Test
+  void identicalReversedGridsKeepTheSameSignalsAndWeightsAsIntervalProjection() throws Exception {
+    final var path = ReinforcementHdf5Fixture.create(directory, "reversed", List.of(4L, 10L));
+    try (var file = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(path, 1, 2))) {
+      file.getScaffoldingOperations().reverseSelectionRangeBp(0, ReinforcementHdf5Fixture.LENGTH);
+      final var level = ResolutionDescriptor.fromBpResolution(4, file);
+      final var grid = new AssemblyBinGrid(file, level);
+      for (var reducer : ProjectedMatrix.Reducer.values()) {
+        final var aligned = ProjectedMatrix.query(grid, grid, file, level, level, 0, 0, 5, 5, reducer);
+        // Including a pixel outside the grid forces interval projection with padding.
+        final var padded = ProjectedMatrix.query(grid, grid, file, level, level, -1, -1, 5, 5, reducer);
+        for (int row = 0; row < 5; row++) {
+          assertEquals(padded.rowWeights()[row + 1], aligned.rowWeights()[row], 1e-9);
+          assertEquals(padded.colWeights()[row + 1], aligned.colWeights()[row], 1e-9);
+          for (int column = 0; column < 5; column++) {
+            assertEquals(padded.matrix().getAsDouble(row + 1, column + 1),
+              aligned.matrix().getAsDouble(row, column), 1e-9);
+          }
+        }
+      }
+    }
+  }
+
   private static List<AssemblyBinGrid.Overlap> overlaps(AssemblyBinGrid grid, AssemblyBinGrid.Bin bin) {
     final var result = new ArrayList<AssemblyBinGrid.Overlap>();
     grid.overlaps(bin, result::add);
