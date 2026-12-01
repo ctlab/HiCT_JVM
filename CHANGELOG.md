@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify FASTA handoffs and dotplot continuation in browser CI with the real sequence tools.
+
 - Keep plot overviews on shared map resolutions while retaining efficient fine-level zoom.
 
 - Check native dotplot rendering at letter scale during the Linux package soak.

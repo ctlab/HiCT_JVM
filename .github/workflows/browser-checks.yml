@@ -11,7 +11,13 @@ permissions:
   contents: read
 
 jobs:
+  sequence-tools-linux:
+    uses: ./.github/workflows/sequence-tools.yml
+    with:
+      platform: linux_x86_64
+
   chromium:
+    needs: sequence-tools-linux
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -38,12 +44,28 @@ jobs:
           python -m pip install 'playwright==1.64.0' numpy pandas h5py cooler pillow
           python -m playwright install --with-deps chromium
           sudo apt-get install -y poppler-utils librsvg2-bin minimap2
+      - name: Download verified sequence tools
+        uses: actions/download-artifact@v5
+        with:
+          name: sequence-tools-linux_x86_64
+          path: sequence-tools-archive
+      - name: Extract and check the browser sequence tools
+        run: |
+          mkdir -p sequence-tools-dist
+          tar -xzf sequence-tools-archive/sequence-tools-linux_x86_64.tar.gz -C sequence-tools-dist
+          python scripts/ci/verify_sequence_cache.py sequence-tools-dist/linux_x86_64
       - name: Build the JAR and pinned browser assets
         run: ./gradlew shadowJar -PwebuiRef="$(tr -d '\r\n' < webui-revision.txt)"
       - name: Check browser labels against the pinned WebUI
         run: python scripts/check_browser_check_labels.py --webui build/webui/HiCT_WebUI
       - name: Run browser checks
         run: |
+          tools="$PWD/sequence-tools-dist/linux_x86_64"
+          HICT_MODDOTPLOT_BIN="$tools/$(jq -er '.commands["hict-moddotplot"]' "$tools/manifest.json")"
+          HICT_MODDOTPLOT_CLI_BIN="$tools/$(jq -er '.commands.moddotplot' "$tools/manifest.json")"
+          HICT_SEQKIT_BIN="$tools/$(jq -er '.commands.seqkit' "$tools/manifest.json")"
+          HICT_BLASTN_BIN="$tools/$(jq -er '.commands.blastn' "$tools/manifest.json")"
+          export HICT_MODDOTPLOT_BIN HICT_MODDOTPLOT_CLI_BIN HICT_SEQKIT_BIN HICT_BLASTN_BIN
           mapfile -t artifacts < <(find build/libs -name '*-fat.jar' -type f)
           test "${#artifacts[@]}" = 1
           python scripts/run_browser_checks.py --jar "${artifacts[0]}" \
