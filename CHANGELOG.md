@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep each layer’s resolution, tile path and server time readable in Map Info. Move the map legend below the expanded readout when needed.
+
 - Place the colour rail immediately below Lower and Upper and above the histogram for all map layers.
 
 - Generate another region from the same dotplot dialog. Pick the next region on the map while keeping your settings and result-set summary.

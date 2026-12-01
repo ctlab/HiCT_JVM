@@ -35,7 +35,11 @@ def run(args):
         post("/sequence/overlays/open", {"filename": "reversal-dotplot.hict.hdf5"})
         sources = post("/sources/list")["sources"]
         for source in sources:
-            post("/sources/update", {"id": source["id"], "half": "FULL"})
+            name = source["displayName"]
+            if source["kind"] == "DOTPLOT":
+                name = "Dotplot · mm2-plus AVX-512 default · detailed layer"
+            post("/sources/update", {"id": source["id"], "displayName": name, "half": "FULL"})
+            source["displayName"] = name
         names = {source["id"]: source["displayName"] for source in sources}
 
         page.goto(args.url)
@@ -141,11 +145,36 @@ def run(args):
         resolutions = info.locator(".hict-layer-resolution")
         expect(resolutions).to_have_count(0)
         configure_resolutions(True)
+        page.set_viewport_size({"width": 1000, "height": 900})
         coords = point_at_map()
         expect(resolutions).to_have_count(3)
         for index, layer_id in enumerate(after):
-            expect(resolutions.nth(index)).to_have_attribute("data-layer-id", layer_id)
-            expect(resolutions.nth(index)).to_contain_text(re.compile(r"\btile, .* · loaded · \d+ ms"))
+            row = resolutions.nth(index)
+            expect(row).to_have_attribute("data-layer-id", layer_id)
+            name = row.locator(".layer-resolution-name")
+            expect(name).to_have_attribute("title", names[layer_id])
+            if len(names[layer_id]) > 24:
+                expect(name).to_have_text(names[layer_id][:23] + "…")
+            expect(row.locator(".layer-resolution-size")).to_have_text(re.compile(r"^\d+(\.\d+)? (?:bp|kb|Mb)$"))
+            expect(row.locator(".layer-resolution-path")).to_have_text(re.compile(r"native|projected|shown at|base-pair"))
+            expect(row.locator(".layer-resolution-time")).to_have_text(re.compile(r"^\d+ ms$"))
+            assert row.evaluate("""row => {
+                const popup = row.closest('.ol-mouse-position').firstElementChild.getBoundingClientRect();
+                const map = row.closest('#hic-contact-map').getBoundingClientRect();
+                const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1
+                    && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+                return contains(map, popup)
+                    && [...row.querySelectorAll('.layer-resolution-details > span')].every(part =>
+                        part.getClientRects().length > 0
+                            && [...part.getClientRects()].every(rect => contains(popup, rect))
+                            && part.scrollWidth <= part.clientWidth + 1
+                    );
+            }"""), row.text_content()
+        page.wait_for_function("""() => {
+            const info = document.querySelector('.hict-map-info');
+            const legend = document.querySelector('#hic-contact-map .hict-legend');
+            return info && legend && info.getBoundingClientRect().bottom <= legend.getBoundingClientRect().top;
+        }""")
         info.screenshot(path=str(args.output / "layer-resolutions.png"))
         requests = []
         def record_layer_request(request):
