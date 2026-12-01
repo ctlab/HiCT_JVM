@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+<!-- Windows updater proof baseline: jvm-sfx-native-3.0.430-ci1-ec7e82b -->
+
+- Qualify the signed Windows update and Go back in installed and portable modes.
+
 - Measure packaged fine-layer reversal over three matched browser runs while keeping the same p95 limits.
 
 - Check layer resolution bounds against the current Info overlay while tile telemetry updates.
