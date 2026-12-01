@@ -45,6 +45,10 @@ def run_checks(page, url, api, output, primary, secondary, identity, dotplot, le
     expect(identity_settings.get_by_role("combobox", name="Colours", exact=True)).to_have_value("Blue–Yellow–Red")
     expect(page.get_by_text("Displayed signal", exact=True)).to_have_count(0)
     expect(page.get_by_label("Normalization", exact=True)).to_have_count(0)
+    identity_settings.get_by_role("combobox", name="Colours", exact=True).select_option("White–Blue–Red")
+    with page.expect_response(lambda response: "/set_visualization_options?" in response.url) as applied:
+        identity_settings.get_by_role("button", name="Apply", exact=True).click()
+    assert applied.value.ok, applied.value.text()
     attach(dotplot, dotplot=True)
     expect(rows).to_have_count(4)
     expect(page.get_by_label("Layer legend")).to_be_visible()
@@ -126,7 +130,7 @@ def run_checks(page, url, api, output, primary, secondary, identity, dotplot, le
     expect(row(secondary)).to_contain_text("70%")
     expect(row(identity)).to_contain_text("Hidden · no tiles are loaded")
     row(identity).click()
-    expect(page.locator(".layer-settings").get_by_role("combobox", name="Colours", exact=True)).to_have_value("Blue–Yellow–Red")
+    expect(page.locator(".layer-settings").get_by_role("combobox", name="Colours", exact=True)).to_have_value("White–Blue–Red")
     if legacy_session:
         check.menu("File", "Close map")
         page.get_by_role("heading", name="No contact map open").wait_for()

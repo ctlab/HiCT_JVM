@@ -178,8 +178,10 @@ result joins the Layers panel unless you chose to save it without displaying it.
 Extending a result updates that layer in place. **Comparison of two Hi-C layers…**
 uses each map's own normalization before computing the log ratio or difference.
 
-Select a layer and open **Visualization** for its range, histogram and colour
-curve. **Fit levels** uses that layer’s visible tiles. New Dotplot layers use
+Click a layer row and open **Visualization** for its range, histogram and colour
+curve. The standalone map keeps its main controls until you select its layer
+or open its pipeline. **Fit levels** uses the selected layer’s visible tiles.
+In a Hi-C layer, **Displayed signal** switches between **Linear** and **Log2**. New Dotplot layers use
 Black and new ModDotPlot layers use Blue–Yellow–Red. Choose a colour map in
 **Colours**, or choose **Custom…** to edit two to five stops. Click a swatch to
 change its colour or alpha, drag a stop to move it, use **+** to add one, or

@@ -47,7 +47,7 @@ def run(args):
         post("/secondary/open", {"filename": "reversal-moddotplot.hict.hdf5"})
         post("/sequence/overlays/open", {"filename": "reversal-dotplot.hict.hdf5"})
         sources = {row["kind"]: row for row in post("/sources/list")["sources"]}
-        dotplot, modplot = (sources[k] for k in ("DOTPLOT", "MODDOTPLOT"))
+        dotplot, modplot, primary = (sources[k] for k in ("DOTPLOT", "MODDOTPLOT", "HIC"))
         for source in (dotplot, modplot):
             post("/sources/update", {"id": source["id"], "half": "FULL"})
         assert set(pipeline()) == {source["id"] for source in sources.values()}
@@ -67,9 +67,9 @@ def run(args):
         row.click()
         sidebar.get_by_role("combobox", name="Colours", exact=True).select_option("White–Blue–Red")
 
-        def apply(panel):
+        def apply(panel, source=modplot):
             with page.expect_response(lambda response: "/set_visualization_options?" in response.url
-                                      and modplot["id"] in response.url) as request:
+                                      and source["id"] in response.url) as request:
                 panel.get_by_role("button", name="Apply", exact=True).click()
             assert request.value.ok, request.value.text()
 
@@ -91,6 +91,17 @@ def run(args):
         expect(sidebar.get_by_role("combobox", name="Colours", exact=True)).to_have_value("Custom")
         expect(sidebar.get_by_role("group", name="Gradient stops").get_by_role("slider")).to_have_count(4)
         standard_pixel = pixel(modplot["id"])
+
+        check.menu("View", "Rendering pipeline…")
+        dialog.get_by_role("button", name="Layer output for " + primary["displayName"], exact=True).click()
+        dialog.get_by_role("button", name="Displayed signal", exact=True).click()
+        transform = controls.get_by_role("group", name="Displayed signal", exact=True)
+        transform.get_by_role("button", name="Log2", exact=True).click()
+        apply(controls, primary)
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(sidebar.get_by_role("group", name="Displayed signal", exact=True).get_by_role(
+            "button", name="Log2", exact=True)).to_have_attribute("aria-pressed", "true")
+        row.click()
 
         check.menu("View", "Rendering pipeline…")
         dialog.get_by_role("button", name="Edit custom chain…", exact=True).click()

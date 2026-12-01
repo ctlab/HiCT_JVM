@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve the original controls on a standalone map and add Linear and Log2 to the per-layer displayed signal controls.
+
 - Preserve the triangle editor and session format for legacy rendering graphs while keeping per-layer output chains available.
 
 - Document colour maps, per-layer pipeline outputs, layer ordering and the Info readout in the user guide.
