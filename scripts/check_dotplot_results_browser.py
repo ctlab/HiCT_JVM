@@ -33,10 +33,11 @@ def check_results(browser, web, app, data, output):
     def sets():
         return json.loads(app.http("/sequence/overlays/list", {}))
 
-    def generate(start, end, bp, index, identity=None):
+    def generate(start, end, bp, index, identity=None, continuing=False):
         page.evaluate("""([start,end]) => window.__hictBenchmark.manager().viewAndLayersManager.setRegionBounds(
             {rowStart:start,rowEnd:end,columnStart:start,columnEnd:end})""", [start, end])
-        check.menu("Tools", "ModDotPlot…")
+        if not continuing:
+            check.menu("Tools", "ModDotPlot…")
         dialog = page.get_by_role("dialog", name="ModDotPlot", exact=True)
         if identity is not None:
             check.advanced()
@@ -55,7 +56,7 @@ def check_results(browser, web, app, data, output):
     first = generate(10_000, 80_000, 1000, 1)
     first_layer_id = sets()[0]["layerId"]
     first.get_by_role("button", name="Generate another region", exact=True).click()
-    finished = generate(500_000, 600_000, 2000, 2)
+    finished = generate(500_000, 600_000, 2000, 2, continuing=True)
     expect(finished.get_by_role("button", name="Save a copy…", exact=True)).to_be_visible()
     page.screenshot(path=str(output / "finished.png"))
     finished.get_by_role("button", name="Dotplot results…", exact=True).click()

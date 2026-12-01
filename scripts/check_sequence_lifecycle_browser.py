@@ -204,7 +204,8 @@ class OverlayFixture { public static void main(String[] a) {
                     assert unchanged['layerId'] == original_layer_id
                     check.errors.remove('Failed to load resource: the server responded with a status of 409 (Conflict)')
                     dialog.get_by_role('button', name='Display saved result', exact=True).click()
-                dialog.get_by_role('button', name='Generate another region', exact=True).click()
+                dialog.get_by_role('button', name='Generate another region', exact=True).wait_for()
+                dialog.get_by_role('button', name='Close', exact=True).last.click()
                 dialog.wait_for(state='hidden')
                 check.settle()
                 result, = json.loads(app.http('/sequence/overlays/list', {}))
@@ -472,8 +473,10 @@ class OverlayFixture { public static void main(String[] a) {
             assert response.value.status == 202, response.value.text()
             request = response.value.request.post_data_json
             assert request['scope'] == 'selection' and request['region']['rowEnd'] < 4000, request
-            page.get_by_role('dialog', name='ModDotPlot', exact=True).get_by_role(
-                'button', name='Generate another region', exact=True).click()
+            dialog = page.get_by_role('dialog', name='ModDotPlot', exact=True)
+            dialog.get_by_role('button', name='Generate another region', exact=True).wait_for()
+            dialog.get_by_role('button', name='Close', exact=True).last.click()
+            dialog.wait_for(state='hidden')
             check.settle()
             assert json.loads(app.http('/render_pipeline/get', {})) == previous_pipeline, 'Do not link now must retain the current display'
         def alignment_dotplot():
@@ -500,7 +503,8 @@ class OverlayFixture { public static void main(String[] a) {
             with page.expect_response(lambda r:'/sequence/dotplot/jobs' in r.url) as response:
                 dialog.get_by_role('button',name='Generate',exact=True).click()
             assert response.value.status==202,response.value.text()
-            dialog.get_by_role('button', name='Generate another region', exact=True).click()
+            dialog.get_by_role('button', name='Generate another region', exact=True).wait_for()
+            dialog.get_by_role('button', name='Close', exact=True).last.click()
             dialog.wait_for(state='hidden');check.settle()
             jobs=[j for j in json.loads(app.http('/sequence/jobs/list',{})) if j['kind']=='dotplot']
             assert len(jobs)==1 and jobs[0]['status']=='finished',jobs
