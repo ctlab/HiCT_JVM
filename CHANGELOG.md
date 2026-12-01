@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify that conversion cancellation stops the child and leaves no staged output, including when Windows needs longer to release private scratch files.
+
 - Keep FASTA-only and sequence-analysis inputs until their jobs have published, and report temporary-file cleanup independently of the result.
 
 - Publish completed conversions before temporary-file cleanup. On Windows, reuse a versioned native DLL cache, retry locked scratch in the background, and remove retired files on the next start.

@@ -135,7 +135,8 @@ class ConversionChildProcessTest {
     assertEquals("failed", job.getString("status"), job.encode());
     assertTrue(job.getString("error").contains("exited with code"), job.encode());
     assertFalse(worker.isAlive());
-    assertClean(probe);
+    assertUnpublished(probe);
+    awaitScratchRemoval(probe);
     assertEquals(200, api.get("/convert/jobs").statusCode());
   }
 
@@ -155,8 +156,9 @@ class ConversionChildProcessTest {
         if (handle.isAlive()) handle.onExit().get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
         assertFalse(handle.isAlive(), "Surviving process " + handle.pid());
       }
-      assertClean(probe);
+      assertUnpublished(probe);
       assertTrue(System.nanoTime() <= deadline, "Cancellation exceeded five seconds");
+      awaitScratchRemoval(probe);
     } finally {
       if (tool.isAlive()) tool.destroyForcibly();
       if (worker.isAlive()) worker.destroyForcibly();
@@ -191,10 +193,18 @@ class ConversionChildProcessTest {
     return parent.children().filter(p -> p.pid() == pid && p.isAlive()).findFirst().orElseThrow();
   }
 
-  private void assertClean(JsonObject probe) {
+  private void assertUnpublished(JsonObject probe) {
     assertFalse(Files.exists(api.tempDataDir.resolve("result.hict.hdf5")));
     assertFalse(Files.exists(Path.of(probe.getString("staged")).getParent()));
-    assertFalse(Files.exists(Path.of(probe.getString("scratch"))));
+  }
+
+  private static void awaitScratchRemoval(JsonObject probe) throws InterruptedException {
+    var scratch = Path.of(probe.getString("scratch"));
+    var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(65);
+    while (Files.exists(scratch) && System.nanoTime() < deadline) {
+      Thread.sleep(100);
+    }
+    assertFalse(Files.exists(scratch), "Retired scratch should be removed: " + scratch);
   }
 
   private void submit(String filename) throws Exception {
