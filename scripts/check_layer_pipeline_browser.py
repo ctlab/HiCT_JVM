@@ -85,7 +85,7 @@ def run(args):
         colours.select_option("Custom")
         editor = controls.get_by_role("group", name="Gradient stops")
         editor.get_by_role("button", name="Add stop").click()
-        editor.get_by_role("slider", name="Stop 2 position").press("ArrowRight")
+        editor.get_by_role("slider", name=f"Stop {2} position").press("ArrowRight")
         apply(controls)
         dialog.get_by_role("button", name="Close", exact=True).click()
         expect(sidebar.get_by_role("combobox", name="Colours", exact=True)).to_have_value("Custom")

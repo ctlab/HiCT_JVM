@@ -132,7 +132,7 @@ def run(args):
         colours.select_option("Custom")
         editor = sidebar.get_by_role("group", name="Gradient stops", exact=True)
         editor.get_by_role("button", name="Add stop").click()
-        editor.get_by_role("slider", name="Stop 2 position").press("ArrowRight")
+        editor.get_by_role("slider", name=f"Stop {2} position").press("ArrowRight")
         expect(editor.get_by_role("slider")).to_have_count(4)
         apply(modplot)
         custom = options(modplot["id"])["colormap"]
