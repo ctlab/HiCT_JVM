@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep plot overviews on shared map resolutions while retaining efficient fine-level zoom.
+
 - Check native dotplot rendering at letter scale during the Linux package soak.
 
 - Prepare optional Authenticode signing for the portable Windows EXE and document how to verify HiCT release signatures.
