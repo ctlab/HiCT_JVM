@@ -38,6 +38,7 @@ def main():
         "check_layer_colours_browser.py": [],
         "check_layer_pipeline_browser.py": [],
         "check_layer_rows_browser.py": [],
+        "check_region_analysis_browser.py": [],
         "check_ui_crawl_browser.py": ["--file", "structural.hict.hdf5", "--track", "dense.bed"],
         "check_layout_rules_browser.py": [
             "--file", "structural.hict.hdf5", "--fasta", "structural.fa",

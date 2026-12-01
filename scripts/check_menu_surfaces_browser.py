@@ -242,10 +242,8 @@ def main():
                     child = target.get_by_role('dialog').filter(has=target.get_by_role('heading', name='Select FASTA file', exact=True))
                     child.locator('.btn-close').first.click()
                     target.get_by_role('heading', name='Select FASTA file', exact=True).wait_for(state='hidden')
-                    result['recoveryCancellation'] = 'FASTA picker closes and the recovery flow exits'
-                    target.get_by_role('link', name=case['menu'], exact=True).click()
-                    action.click()
                     target.get_by_role('heading', name=case['heading'], exact=True).wait_for()
+                    result['recoveryCancellation'] = 'FASTA picker closes and returns to the tool'
 
                 if is_dialog:
                     header_buttons = dialog.locator('button.btn-close:visible')

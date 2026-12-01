@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return to the same Dotplot, ModDotPlot or Find sequences dialog with its selection and settings after linking FASTA or closing the file picker.
+
 - Keep built-in Hi-C presets, zoom scaling and coverage normalization available in named layer settings. Preserve preset drafts during loading and support Escape in the layer pipeline editor.
 
 - Open the matching editor when an existing rendering graph was enabled by the API.
