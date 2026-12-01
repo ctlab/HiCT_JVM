@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prepare optional Authenticode signing for the portable Windows EXE and document how to verify HiCT release signatures.
+
 - Keep Windows update keys verifiable, explain update-check failures in the Launcher and offer the signed EXE to portable EXE users.
 
 - Reduce mixed-resolution dotplot reads at intermediate zooms and keep independently oriented layers aligned at base scale after scaffold edits. Add Help → Save diagnostics… for tile and browser timings.

@@ -350,6 +350,7 @@ installation, pass `--install --data <folder>` to the `.run` or `.exe`, or run
 package. When installing a release file with `hict install --from`, place its
 detached `.sig` alongside it. If the signature is missing, pass
 `--download-signature <release-tag>` to fetch it from GitHub.
+Use `hict verify-signature` or the PowerShell installer's verifier to check HiCT's detached release signature. The **Digital Signatures** tab in Windows Explorer shows the EXE's embedded Authenticode signature when present. [Microsoft Authenticode guidance](https://learn.microsoft.com/en-us/windows/win32/seccrypto/time-stamping-authenticode-signatures)
 
 Use `hict install-status --json` to view the current version and data folder.
 Use `hict list-versions`, `hict use-version <version>`, and

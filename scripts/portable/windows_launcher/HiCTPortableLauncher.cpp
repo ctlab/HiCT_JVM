@@ -7,6 +7,7 @@
  *
  * File layout:
  *   launcher.exe || 7zr.exe || payload.7z || manifest.json || u64(manifestSize) || magic
+ * Authenticode may append a PE certificate table after the aligned footer.
  *
  * The launcher prefers a per-user cache and can also use a cache next to the
  * EXE or under the OS temp directory.
@@ -375,6 +376,32 @@ std::uint64_t parseJsonUInt64(const std::string &json, const std::string &key) {
   return value;
 }
 
+std::uint64_t footerEnd(FILE *file, std::uint64_t totalSize) {
+  IMAGE_DOS_HEADER dos{};
+  const auto dosBytes = readSegment(file, 0, sizeof(dos));
+  std::memcpy(&dos, dosBytes.data(), sizeof(dos));
+  if (dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0
+      || static_cast<std::uint64_t>(dos.e_lfanew) + sizeof(IMAGE_NT_HEADERS64) > totalSize) {
+    throw std::runtime_error("Invalid portable launcher PE header.");
+  }
+  IMAGE_NT_HEADERS64 pe{};
+  const auto peBytes = readSegment(file, dos.e_lfanew, sizeof(pe));
+  std::memcpy(&pe, peBytes.data(), sizeof(pe));
+  if (pe.Signature != IMAGE_NT_SIGNATURE || pe.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC
+      || pe.FileHeader.SizeOfOptionalHeader != sizeof(pe.OptionalHeader)
+      || pe.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_SECURITY) {
+    throw std::runtime_error("Invalid portable launcher PE optional header.");
+  }
+  const auto certificate = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY];
+  const std::uint64_t offset = certificate.VirtualAddress; // This is a file offset, not an RVA.
+  if (offset == 0 && certificate.Size == 0) return totalSize;
+  if (offset < static_cast<std::uint64_t>(dos.e_lfanew) + sizeof(pe) || offset % 8 != 0
+      || offset > totalSize || certificate.Size < 8 || certificate.Size != totalSize - offset) {
+    throw std::runtime_error("Invalid portable launcher PE certificate table.");
+  }
+  return offset;
+}
+
 Manifest readManifest(const std::wstring &selfPath) {
   FILE *file = nullptr;
   if (_wfopen_s(&file, selfPath.c_str(), L"rb") != 0 || file == nullptr) {
@@ -382,7 +409,7 @@ Manifest readManifest(const std::wstring &selfPath) {
   }
 
   try {
-    const auto totalSize = fileSize(file);
+    const auto totalSize = footerEnd(file, fileSize(file));
     const std::size_t magicSize = std::strlen(kFooterMagic);
     if (totalSize < magicSize + 8) {
       throw std::runtime_error("Launcher metadata footer is missing.");

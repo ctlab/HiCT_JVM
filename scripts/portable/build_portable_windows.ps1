@@ -299,7 +299,14 @@ function Build-CustomPortableExe {
   }
   $out = [System.IO.File]::Create($ExePath)
   try {
-    foreach ($bytes in @($stubBytes, $extractorBytes, $payloadBytes, $manifestBytes, $manifestLengthBytes, $magicBytes)) {
+    foreach ($bytes in @($stubBytes, $extractorBytes, $payloadBytes)) {
+      $out.Write($bytes, 0, $bytes.Length)
+    }
+    # SignTool can append the PE certificate table directly after the footer.
+    $end = $out.Position + $manifestBytes.Length + $manifestLengthBytes.Length + $magicBytes.Length
+    $padding = [byte[]]::new([int]((8 - ($end % 8)) % 8))
+    $out.Write($padding, 0, $padding.Length)
+    foreach ($bytes in @($manifestBytes, $manifestLengthBytes, $magicBytes)) {
       $out.Write($bytes, 0, $bytes.Length)
     }
   }

@@ -1315,6 +1315,31 @@ jobs:
         shell: pwsh
         run: .\scripts\portable\build_portable_windows.ps1
 
+      - name: Exercise optional Authenticode configuration
+        shell: pwsh
+        run: |
+          $sample = New-TemporaryFile
+          try {
+            $before = (Get-FileHash -LiteralPath $sample.FullName).Hash
+            .\scripts\portable\sign_windows_exe.ps1 -Path $sample.FullName
+            $env:HICT_WINDOWS_AUTHENTICODE_PFX_BASE64 = $env:HICT_WINDOWS_AUTHENTICODE_PFX_PASSWORD = 'dry-run'
+            .\scripts\portable\sign_windows_exe.ps1 -Path $sample.FullName -DryRun
+            if ((Get-FileHash -LiteralPath $sample.FullName).Hash -ne $before) { throw 'The Authenticode dry run changed the file.' }
+          } finally {
+            Remove-Item -LiteralPath $sample.FullName -Force
+          }
+
+      - name: Sign the Windows EXE when Authenticode credentials are available
+        if: ${{ github.event_name == 'release' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.create_windows_exe == 'true') }}
+        shell: pwsh
+        env:
+          HICT_WINDOWS_AUTHENTICODE_PFX_BASE64: ${{ secrets.HICT_WINDOWS_AUTHENTICODE_PFX_BASE64 }}
+          HICT_WINDOWS_AUTHENTICODE_PFX_PASSWORD: ${{ secrets.HICT_WINDOWS_AUTHENTICODE_PFX_PASSWORD }}
+        run: |
+          $version = (Get-Content -LiteralPath 'version.txt' -Raw).Trim()
+          $base = "build/distributions/HiCT-$version-windows-x86_64"
+          .\scripts\portable\sign_windows_exe.ps1 -Path "$base.exe" -Checksums "$base.sha256"
+
       - name: Verify chunk codec in the Windows package
         shell: pwsh
         run: |
