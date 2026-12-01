@@ -157,6 +157,8 @@ def continue_dotplot(page, check, args, tool, entry):
     dialog.screenshot(path=str(check.output / f"{tool}-{entry}-next-region.png"))
     second_job, second_region = submit(2)
     expect(dialog).to_have_attribute("data-continuity", "original")
+    expect(continuation).to_be_enabled()
+    dialog.screenshot(path=str(check.output / f"{tool}-{entry}-finished.png"))
     assert first_region["columnEnd"] < second_region["columnStart"], (first_region, second_region)
 
     jobs = page.request.post(f"{args.api}/sequence/jobs/list", data={}).json()
