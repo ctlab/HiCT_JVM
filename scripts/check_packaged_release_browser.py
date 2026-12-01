@@ -15,10 +15,31 @@ import time
 from urllib.request import urlopen
 from zipfile import ZipFile
 
+from sequence_analysis.overlay_store import OverlayWriter, SEQUENCE_STRIPE_WIDTH
+
 
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def prepare_fine_soak_dotplot(primary, output):
+    import h5py
+    import numpy as np
+
+    with h5py.File(primary, "r") as source:
+        assert len(source["contig_info/contig_length_bp"]) == 1
+        resolutions = sorted({1, 15, 60, 240, 960, *map(int, source["resolutions"])})
+        with OverlayWriter(primary, output, resolutions, {"kind": "alignment-dotplot"},
+                           unit="alignment_sample_count", scale=1) as writer:
+            for level in resolutions:
+                base = f"resolutions/{level}"
+                width = (int(source[f"{base}/treap_coo"].attrs["dense_submatrix_size"])
+                         if base in source else SEQUENCE_STRIPE_WIDTH)
+                bins = [divmod(index, width) for index in range(900 // level, 1100 // level + 1)]
+                writer.patch(level, bins, bins, np.full((len(bins), len(bins)), 10))
+                writer.record_coverage(level, bins, bins, {"fixture": "fine-grid-soak"})
+    return resolutions
 
 
 def main():
@@ -110,6 +131,11 @@ def main():
         for name, units in (("mixed-soak-contacts", None), ("mixed-soak-dotplot", "ALIGNMENT_SAMPLE_COUNT"),
                             ("mixed-soak-identity", "IDENTITY_PERCENT")):
             filename = f"{name}.hict.hdf5"
+            if units == "ALIGNMENT_SAMPLE_COUNT":
+                evidence["fineDotplotResolutions"] = prepare_fine_soak_dotplot(
+                    data / "mixed-primary.hict.hdf5", data / filename)
+                layer_files.extend(("--layer-file", filename))
+                continue
             shutil.copyfile(data / "mixed-primary.hict.hdf5", data / filename)
             if units is not None:
                 with h5py.File(data / filename, "r+") as layer:
@@ -279,7 +305,7 @@ def main():
                     "--server-pid",
                     str(server.pid),
                     "--native-memory",
-                ] + (["--layers", str(args.layers), *layer_files] if args.layers else []),
+                ] + (["--layers", str(args.layers), "--require-fine-dotplot", *layer_files] if args.layers else []),
             )
             assert hashes == {
                 p.name: sha256(p) for p in data.glob("*.hdf5")

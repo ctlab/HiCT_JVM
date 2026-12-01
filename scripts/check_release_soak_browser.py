@@ -160,6 +160,8 @@ def main():
                         help="Run the frame and tile-budget check or a full soak with this many visible layers")
     parser.add_argument("--layer-file", action="append", default=[],
                         help="Attach a compatible source from the server data directory. Repeat for each extra layer.")
+    parser.add_argument("--require-fine-dotplot", action="store_true",
+                        help="Check native fine-resolution dotplot levels and rendering in the first cycle.")
     parser.add_argument(
         "--server-pid",
         type=int,
@@ -281,6 +283,29 @@ def main():
                     kinds = sorted(source["kind"] for source in sources)
                     assert kinds == ["DOTPLOT", "HIC", "HIC", "MODDOTPLOT"], kinds
                     result["layerKinds"] = kinds
+                    if cycle == 0 and args.require_fine_dotplot:
+                        dotplot = next(source for source in sources if source["kind"] == "DOTPLOT")
+                        levels = dotplot["compatibility"]["secondaryResolutions"]
+                        assert {1, 15, 60, 240, 960}.issubset(levels), levels
+                        result["fineDotplotResolutions"] = sorted(levels)
+                        page.evaluate("""() => {
+                            const manager = window.__hictBenchmark.manager(), layers = manager.viewAndLayersManager;
+                            layers.restoreViewPosition({centerBp: [1000.5, 1000.5],
+                                resolution: 1 / (24 * layers.coordinateBaseBp)});
+                            manager.getMap().renderSync();
+                        }""")
+                        page.wait_for_function("""id => {
+                            const manager = window.__hictBenchmark.manager(), map = manager.getMap();
+                            const layer = map.getLayers().getArray().find(layer => layer.get('layerId') === id);
+                            const pivot = map.getPixelFromCoordinate(map.getView().getCenter());
+                            return layer?.getVisible() && layer.get('bpResolution') === 1 && layer.getData(pivot)?.[3] > 0;
+                        }""", arg=dotplot["id"])
+                        result["fineDotplotNativeTilePainted"] = True
+                        page.evaluate("""() => {
+                            const manager = window.__hictBenchmark.manager(), layers = manager.viewAndLayersManager;
+                            layers.restoreViewPosition({centerBp: [1000.5, 1000.5],
+                                resolution: layers.getPixelResolutionForBpResolution(4) / 4});
+                        }""")
                 elif sequence:
                     if overlay_file is None:
                         cold_start = time.monotonic()

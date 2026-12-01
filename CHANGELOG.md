@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check native dotplot rendering at letter scale during the Linux package soak.
+
 - Prepare optional Authenticode signing for the portable Windows EXE and document how to verify HiCT release signatures.
 
 - Keep Windows update keys verifiable, explain update-check failures in the Launcher and offer the signed EXE to portable EXE users.
