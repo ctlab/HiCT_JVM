@@ -24,7 +24,9 @@ import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkLoadOptions;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkConversionPipeline;
 import ru.itmo.ctlab.hict.hict_server.MainVerticle;
 import ru.itmo.ctlab.hict.hict_server.launcher.HictLauncherGui;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.CheckUpdateCommand;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.VerifySignatureCommand;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.VerifyEmbeddedKeyringCommand;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallationCommands;
 import ru.itmo.ctlab.hict.hict_server.util.BuildVersion;
 
@@ -58,6 +60,8 @@ import java.util.regex.Pattern;
     HictCli.Convert.class,
     HictCli.CheckToolchains.class,
     VerifySignatureCommand.class,
+    VerifyEmbeddedKeyringCommand.class,
+    CheckUpdateCommand.class,
     InstallationCommands.Install.class,
     InstallationCommands.Uninstall.class,
     InstallationCommands.UseVersion.class,

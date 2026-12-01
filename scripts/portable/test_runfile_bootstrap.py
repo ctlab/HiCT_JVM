@@ -284,6 +284,7 @@ class RunfileBootstrap(unittest.TestCase):
             export HICT_PORT=18765 AUTO_OPEN_BROWSER=false HICT_JAVA_OPTS=-Xmx512m
             mkdir -p "$HOME" "$TMPDIR" "$DATA_DIR"
             sh /input/HiCT.run --hict-extract-only /tmp/hict-out >&2
+            /tmp/hict-out/HiCT-*/bin/hict verify-update-keyring >&2
             /tmp/hict-out/HiCT-*/bin/hict start-server >/tmp/hict-server.log 2>&1 &
             child=$!
             trap 'kill "$child" 2>/dev/null || true' EXIT

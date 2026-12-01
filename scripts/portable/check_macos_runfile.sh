@@ -17,5 +17,7 @@ env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$restricted_path" \
 root="$work/extracted/HiCT-$version-darwin-$arch"
 test -x "$root/bin/hict"
 env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$restricted_path" \
+  "$root/bin/hict" verify-update-keyring
+env -i HOME="$work/home" TMPDIR="$work/tmp" PATH="$restricted_path" \
   "$python" "$scripts/check_packaged_server.py" "$root/bin/hict" "$version"
 bash "$scripts/verify_macos_portable.sh" "$root" "$arch" "$report" 12.0

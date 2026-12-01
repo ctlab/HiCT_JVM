@@ -549,6 +549,7 @@ jobs:
           version="$(tr -d '[:space:]' < version.txt)"
           jar_path="build/libs/hict_server-${version}-fat.jar"
           python scripts/toolchains/verify_packaged_tools.py --jar "$jar_path"
+          java -jar "$jar_path" verify-update-keyring
 
       - name: Validate fat JAR
         run: scripts/ci/validate_linux_component.sh fatjar
@@ -847,6 +848,8 @@ jobs:
       HICT_WINDOWS_EXE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_exe_mode || 'custom' }}
       HICT_REQUIRE_NATIVE_PROCESSING_VARIANTS: "1"
     steps:
+      - name: Preserve checkout bytes on Windows
+        run: git config --global core.autocrlf false
       - name: Checkout
         uses: actions/checkout@v5
       - name: Identify runner image
@@ -1376,6 +1379,15 @@ jobs:
           if-no-files-found: ignore
           overwrite: ${{ github.run_attempt != '1' }}
 
+      - name: Verify every bundled tool in the packaged JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < version.txt)"
+          jar_path="build/libs/hict_server-${version}-fat.jar"
+          python scripts/toolchains/verify_packaged_tools.py --jar "$jar_path"
+          java -jar "$jar_path" verify-update-keyring
+
       - name: Exercise both Windows packages with a redirected runtime
         shell: pwsh
         run: |
@@ -1463,6 +1475,8 @@ jobs:
                 }
               }
               Assert-BuildIdentity $exe
+              & $exe verify-update-keyring
+              if ($LASTEXITCODE -ne 0) { throw "The extracted EXE keyring did not verify." }
               Assert-NativeConversion $exe "EXE"
             }
             $zip = Join-Path $downloads "$basename-portable.zip"
@@ -1471,6 +1485,8 @@ jobs:
             $launcher = Get-ChildItem -LiteralPath $zipRoot -Recurse -Filter "HiCT.cmd" | Select-Object -First 1
             if (-not $launcher) { throw "The Windows ZIP does not contain HiCT.cmd." }
             Assert-BuildIdentity $launcher.FullName
+            & $launcher.FullName verify-update-keyring
+            if ($LASTEXITCODE -ne 0) { throw "The extracted ZIP keyring did not verify." }
             Assert-NativeConversion $launcher.FullName "ZIP"
             if ((Test-Path -LiteralPath $exe) -and $env:HICT_WINDOWS_EXE_MODE -eq "custom") {
               .\scripts\portable\check_windows_standard_user.ps1 -Workspace $workspace -ZipLauncher $launcher.FullName -Exe $exe -Version $version
@@ -1478,14 +1494,6 @@ jobs:
           } finally {
             Remove-Item -Recurse -Force -LiteralPath $workspace
           }
-
-      - name: Verify every bundled tool in the packaged JAR
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(tr -d '[:space:]' < version.txt)"
-          jar_path="build/libs/hict_server-${version}-fat.jar"
-          python scripts/toolchains/verify_packaged_tools.py --jar "$jar_path"
 
       - name: Stop Gradle daemons
         if: ${{ always() }}
@@ -1726,6 +1734,15 @@ jobs:
 
       - name: Build macOS Apple Silicon portable package
         run: ./scripts/portable/build_portable_darwin_arm64.sh
+      - name: Verify every bundled tool in the packaged JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < version.txt)"
+          jar_path="build/libs/hict_server-${version}-fat.jar"
+          python scripts/toolchains/verify_packaged_tools.py --jar "$jar_path"
+          java -jar "$jar_path" verify-update-keyring
+
       - name: Qualify the Apple Silicon runfile with the macOS system PATH
         run: |
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
@@ -1780,14 +1797,6 @@ jobs:
           path: |
             build/portable/**/share/doc/macos-compatibility.json
             build/distributions/macos-arm64-extracted-audit.json
-      - name: Verify every bundled tool in the packaged JAR
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(tr -d '[:space:]' < version.txt)"
-          jar_path="build/libs/hict_server-${version}-fat.jar"
-          python scripts/toolchains/verify_packaged_tools.py --jar "$jar_path"
-
       - name: Upload macOS Apple Silicon HiCT native processing artifact
         uses: actions/upload-artifact@v6
         with:
@@ -2034,6 +2043,15 @@ jobs:
 
       - name: Build macOS Intel portable package
         run: ./scripts/portable/build_portable_darwin_x86_64.sh
+      - name: Verify every bundled tool in the packaged JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < version.txt)"
+          jar_path="build/libs/hict_server-${version}-fat.jar"
+          python scripts/toolchains/verify_packaged_tools.py --jar "$jar_path"
+          java -jar "$jar_path" verify-update-keyring
+
       - name: Qualify the Intel runfile with the macOS system PATH
         run: |
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
@@ -2088,14 +2106,6 @@ jobs:
           path: |
             build/portable/**/share/doc/macos-compatibility.json
             build/distributions/macos-x86_64-extracted-audit.json
-      - name: Verify every bundled tool in the packaged JAR
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="$(tr -d '[:space:]' < version.txt)"
-          jar_path="build/libs/hict_server-${version}-fat.jar"
-          python scripts/toolchains/verify_packaged_tools.py --jar "$jar_path"
-
       - name: Upload macOS Intel HiCT native processing artifact
         uses: actions/upload-artifact@v6
         with:
@@ -2694,3 +2704,35 @@ jobs:
           files: release-dist/*
           fail_on_unmatched_files: true
           overwrite_files: false
+
+  windows-published-updater:
+    name: Published Windows updater round trip
+    needs: [prepare-release, publish-release-assets]
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && github.event.head_commit.message == 'Qualify Windows updater round trip' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Disable Windows checkout line-ending conversion
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Check the exact signed predecessor and successor
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HICT_NEXT_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+        run: |
+          $files = @(git diff-tree --no-commit-id --name-only -r HEAD)
+          if ($LASTEXITCODE -ne 0 -or $files.Count -ne 1 -or $files[0] -ne 'CHANGELOG.md') {
+            throw 'Only the changelog may change in the temporary published-updater proof build.'
+          }
+          $notes = Get-Content -LiteralPath CHANGELOG.md -Raw
+          $marker = [regex]::Match($notes, '(?m)^<!-- Windows updater proof baseline: (jvm-sfx-native-3\.0\.[0-9]+-ci1-[0-9a-f]{7}) -->\s*$')
+          if (-not $marker.Success) { throw 'Missing signed predecessor release in the changelog.' }
+          .\scripts\ci\check_published_windows_update.ps1 -PreviousTag $marker.Groups[1].Value -NextTag $env:HICT_NEXT_TAG -Workspace (Join-Path $env:RUNNER_TEMP 'hict-published-updater')

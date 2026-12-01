@@ -28,7 +28,10 @@ import java.util.logging.Logger;
 
 public final class UpdateClient {
   public enum Channel { STABLE, DEVELOPMENT }
-  public enum State { AVAILABLE, OLDER_STABLE, CURRENT, NOT_CONFIGURED, OFFLINE, EXPIRED, UNSIGNED_RELEASE, NEW_MAJOR, WITHDRAWN, BLOCKED }
+  public enum State {
+    AVAILABLE, OLDER_STABLE, CURRENT, NOT_CONFIGURED, OFFLINE, EXPIRED, UNSIGNED_RELEASE, NEW_MAJOR, WITHDRAWN, BLOCKED,
+    KEYRING_INVALID, TLS_FAILURE, RATE_LIMITED, GITHUB_UNAVAILABLE, TIMED_OUT, CHECK_FAILED
+  }
 
   public static final URI RELEASE_PAGE = GitHubUpdateTransport.RELEASES;
   private static final String STABLE_ALIAS = "latest-master";
@@ -37,7 +40,11 @@ public final class UpdateClient {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final Logger LOG = Logger.getLogger(UpdateClient.class.getName());
 
-  public record Check(State state, String version, String detail, Offer offer) {}
+  public record Check(State state, String version, String detail, Offer offer, String message) {
+    public Check(State state, String version, String detail, Offer offer) {
+      this(state, version, detail, offer, "");
+    }
+  }
 
   public static final class Offer {
     private final ManifestVerifier.Manifest manifest;
@@ -60,6 +67,7 @@ public final class UpdateClient {
     }
 
     public String version() { return manifest.version(); }
+    public String assetName() { return asset.name(); }
     public long bytes() { return asset.size(); }
     public List<String> notes() { return manifest.notes(); }
     public URI releasePage() { return URI.create(RELEASE_PAGE + "/tag/" + manifest.tag()); }
@@ -127,10 +135,18 @@ public final class UpdateClient {
   }
 
   private UpdateClient(URI origin, InstallPaths paths, String runningVersion) throws IOException, GeneralSecurityException {
-    this(transport(origin, runningVersion), new UpdateKeyrings(paths.root(), KeyringVerifier.testOrEmbedded()),
+    this(transport(origin, runningVersion), new UpdateKeyrings(paths.root(), loadEmbeddedKeys()),
       Clock.systemUTC(), origin == null ? UnaryOperator.identity() : url -> origin.resolve(url.getRawPath()
         + (url.getRawQuery() == null ? "" : "?" + url.getRawQuery())),
       platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace());
+  }
+
+  private static KeyringVerifier.Keyring loadEmbeddedKeys() throws GeneralSecurityException {
+    try {
+      return KeyringVerifier.testOrEmbedded();
+    } catch (IOException | RuntimeException invalid) {
+      throw new GeneralSecurityException("Could not read the embedded HiCT update keys", invalid);
+    }
   }
 
   private static URI updateEndpoint() throws IOException {
@@ -189,6 +205,11 @@ public final class UpdateClient {
   }
 
   public Check check(Channel channel, String installed, long installedBuild) throws InterruptedException {
+    return check(channel, installed, installedBuild, false);
+  }
+
+  public Check check(Channel channel, String installed, long installedBuild, boolean preferWindowsExe)
+    throws InterruptedException {
     var running = UpdateVersion.parse(installed);
     try {
       var keys = keyrings.load(running.major());
@@ -232,8 +253,14 @@ public final class UpdateClient {
         }
         var manifest = ManifestVerifier.verify(document, signature, keys, signatureChannel(channel), tag, installed,
           installedBuild, clock, olderStableTag);
-        var asset = manifest.assets().stream().filter(item -> item.platform().equals(platform)
-          && item.name().equals(expectedPackage(manifest.version()))).findFirst();
+        var asset = manifest.assets().stream()
+          .filter(item -> item.platform().equals(platform) && item.name().equals(expectedPackage(manifest.version())))
+          .findFirst();
+        if (preferWindowsExe && platform.equals("windows-x86_64")) {
+          var exe = manifest.assets().stream().filter(item -> item.platform().equals("windows-x86_64-exe")
+            && item.name().equals("HiCT-" + manifest.version() + "-windows-x86_64.exe")).findFirst();
+          if (exe.isPresent()) asset = exe;
+        }
         if (asset.isEmpty()) return result(State.CURRENT, null, "No package was published for this platform.");
         boolean olderStable = manifest.tag().equals(olderStableTag)
           && UpdateVersion.parse(manifest.version()).compareTo(running) < 0;
@@ -255,8 +282,8 @@ public final class UpdateClient {
       }
     } catch (GeneralSecurityException invalid) {
       return result(State.BLOCKED, null, invalid.getMessage());
-    } catch (IOException offline) {
-      return result(State.OFFLINE, null, offline.getMessage());
+    } catch (IOException failure) {
+      return UpdateCheckFailure.classify(failure);
     }
   }
 

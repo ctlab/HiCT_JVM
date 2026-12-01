@@ -100,6 +100,13 @@ def notes(repo, tag, version, source, run_id, assets, changes):
             "(https://learn.microsoft.com/en-us/windows/security/operating-system-security/"
             "virus-and-threat-protection/microsoft-defender-smartscreen/)",
         ]
+        if tag.startswith("jvm-sfx-native-3.0."):
+            lines += [
+                "",
+                "Windows users of HiCT 3.0.419 through 3.0.427 should download this build manually once. "
+                "Those builds could not verify their embedded update keys. The new Launcher can check for "
+                "signed updates again.",
+            ]
     if any(filename.endswith(".run") and "-darwin-" in filename for _, filename in downloads):
         lines += [
             "", "### macOS security warning", "",

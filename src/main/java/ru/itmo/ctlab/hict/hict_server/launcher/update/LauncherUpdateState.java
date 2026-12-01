@@ -41,8 +41,10 @@ public final class LauncherUpdateState {
     } catch (IOException invalid) {
       state = new JsonObject();
     }
+    String detail = result.detail();
     state.put("current", current).put("channel", wireChannel(channel)).put("checkedAt", time.toString())
-      .put("result", result.state().name()).put("version", result.version()).put("detail", result.detail());
+      .put("result", result.state().name()).put("version", result.version()).put("message", result.message())
+      .put("detail", detail.length() <= 4096 ? detail : detail.substring(0, 4096));
     state.put("available", result.state() == UpdateClient.State.AVAILABLE ? result.version() : null);
     write(state);
   }

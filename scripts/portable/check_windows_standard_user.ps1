@@ -106,6 +106,20 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Standard-user installation failed." }
   $root = Join-Path $env:LOCALAPPDATA "Programs\HiCT"
   $starter = Join-Path $root "HiCT.exe"
+  foreach ($mode in @(@{ Name = "portable-exe"; Path = $config.Exe; Suffix = "-windows-x86_64.exe" },
+                       @{ Name = "installed"; Path = $starter; Suffix = "-windows-x86_64-portable.zip" })) {
+    $lines = & $mode.Path check-update --channel DEVELOPMENT
+    $exitCode = $LASTEXITCODE
+    $lines | Write-Host
+    $status = $lines | Where-Object { $_ -match '^\{"current":' } | Select-Object -Last 1 | ConvertFrom-Json
+    if ($exitCode -ne 0 -or $status.mode -ne $mode.Name -or $status.current -ne $config.Version -or
+        $status.state -notin @("AVAILABLE", "CURRENT")) {
+      throw "The packaged $($mode.Name) updater could not check the real GitHub release channel."
+    }
+    if ($status.state -eq "AVAILABLE" -and $status.asset -ne "HiCT-$($status.version)$($mode.Suffix)") {
+      throw "The packaged $($mode.Name) updater offered $($status.asset)."
+    }
+  }
   $registry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HiCT"
   $entry = Get-ItemProperty -LiteralPath $registry
   if ($entry.InstallLocation -ne $root -or $entry.DisplayVersion -ne $config.Version -or $entry.EstimatedSize -le 0) {

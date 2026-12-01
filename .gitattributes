@@ -1,0 +1,17 @@
+# Release trust inputs and installer payloads are verified byte for byte.
+/src/main/resources/update/** -text
+**/hict-keyring*.json -text
+*.sig -text
+*.spki -text
+*.sha256 -text
+*.sha512 -text
+/scripts/install/install-hict.sh -text
+/scripts/install/install-hict.ps1 -text
+
+# Keep build and embedded browser identities consistent across runners.
+/version.txt -text
+/version-series.txt -text
+/webui-revision.txt -text
+**/backend-revision.txt -text
+**/webui-revision.txt -text
+**/update-build-number.txt -text

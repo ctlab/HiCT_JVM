@@ -24,6 +24,22 @@ class UpdaterSecurityTest {
   @TempDir Path scratch;
 
   @Test
+  void releaseKeyringVerifiesFromItsEmbeddedBytesAndRejectsLineEndingChanges() throws Exception {
+    var embedded = KeyringVerifier.embedded();
+    assertTrue(embedded.sequence() > 0);
+    var recovery = embedded.keys().stream().filter(key -> key.role().equals("recovery")).findFirst().orElseThrow();
+    try (var keyring = KeyringVerifier.class.getResourceAsStream("/update/hict-keyring.json");
+         var signature = KeyringVerifier.class.getResourceAsStream("/update/hict-keyring.json.sig")) {
+      assertNotNull(keyring);
+      assertNotNull(signature);
+      var changed = new String(keyring.readAllBytes(), StandardCharsets.UTF_8).replace("\n", "\r\n")
+        .getBytes(StandardCharsets.UTF_8);
+      var detached = signature.readAllBytes();
+      assertThrows(GeneralSecurityException.class,
+        () -> KeyringVerifier.verifyEmbedded(recovery.spki(), changed, detached));
+    }
+  }
+  @Test
   void comparesHiCt3VersionsAcrossChannelsNumerically() {
     var beforeStable = UpdateVersion.parse("3.0.612-ci1-ab12cd3");
     var stable = UpdateVersion.parse("3.1.0");

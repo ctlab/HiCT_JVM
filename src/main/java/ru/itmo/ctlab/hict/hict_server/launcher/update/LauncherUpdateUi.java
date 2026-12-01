@@ -68,6 +68,7 @@ public final class LauncherUpdateUi {
   private final boolean disabled = "1".equals(System.getenv("HICT_UPDATE_DISABLE"));
   private final JPanel banner = new JPanel(new BorderLayout());
   private final JPanel stableSwitch = new JPanel();
+  private final JPanel checkStatus = new JPanel();
   private final JPanel footer = new JPanel(new BorderLayout(5, 0));
   private final WrappedText footerText = new WrappedText("", this::footerTextWidth);
   private final JButton forceCheck;
@@ -88,6 +89,8 @@ public final class LauncherUpdateUi {
     banner.setBorder(BorderFactory.createEmptyBorder(2, 16, 4, 16));
     stableSwitch.setLayout(new BoxLayout(stableSwitch, BoxLayout.Y_AXIS));
     stableSwitch.setAlignmentX(Component.LEFT_ALIGNMENT);
+    checkStatus.setLayout(new BoxLayout(checkStatus, BoxLayout.Y_AXIS));
+    checkStatus.setAlignmentX(Component.LEFT_ALIGNMENT);
     footer.setBorder(BorderFactory.createEmptyBorder(0, 16, 8, 16));
     forceCheck = button("Check now", () -> check(true));
     footer.add(footerText, BorderLayout.CENTER);
@@ -134,7 +137,7 @@ public final class LauncherUpdateUi {
         && LauncherUpdateState.wireChannel(activeChannel).equals(stored.getString("channel"))) {
         checkedAt = Instant.parse(stored.getString("checkedAt"));
         latest = new UpdateClient.Check(UpdateClient.State.valueOf(stored.getString("result")),
-          stored.getString("version"), stored.getString("detail", ""), null);
+          stored.getString("version"), stored.getString("detail", ""), null, stored.getString("message", ""));
       }
       receipt = readLastReceipt();
     } catch (IOException | RuntimeException invalid) {
@@ -169,7 +172,7 @@ public final class LauncherUpdateUi {
     refresh();
     new SwingWorker<UpdateClient.Check, Void>() {
       @Override protected UpdateClient.Check doInBackground() throws Exception {
-        return client().check(channel, current, UpdateClient.installedBuildNumber());
+        return client().check(channel, current, UpdateClient.installedBuildNumber(), operations.preferWindowsExe());
       }
 
       @Override protected void done() {
@@ -183,7 +186,7 @@ public final class LauncherUpdateUi {
         } catch (InterruptedException interrupted) {
           Thread.currentThread().interrupt();
         } catch (ExecutionException unavailable) {
-          latest = new UpdateClient.Check(UpdateClient.State.OFFLINE, null, detail(unavailable), null);
+          latest = UpdateCheckFailure.classify(unavailable.getCause());
         }
         if (latest != null) {
           activeChannel = channel;
@@ -206,7 +209,13 @@ public final class LauncherUpdateUi {
     String status = disabled ? "Update checks are off" : checking ? "Checking for updates…" : "";
     if (!checking && !disabled && latest != null) {
       status = switch (latest.state()) {
-        case OFFLINE -> "Couldn’t check for updates (offline)";
+        case OFFLINE -> "You're offline";
+        case KEYRING_INVALID -> "Update keys could not be verified";
+        case TLS_FAILURE -> "Secure connection blocked";
+        case RATE_LIMITED -> "GitHub rate limit reached";
+        case GITHUB_UNAVAILABLE -> "GitHub is having problems";
+        case TIMED_OUT -> "Update check timed out";
+        case CHECK_FAILED -> "Couldn't check for updates";
         case EXPIRED -> "Couldn’t check for updates";
         case NOT_CONFIGURED -> KeyringVerifier.UNCONFIGURED;
         case CURRENT, UNSIGNED_RELEASE -> "Up to date";
@@ -224,6 +233,7 @@ public final class LauncherUpdateUi {
     banner.revalidate();
     banner.repaint();
     updateStableSwitch();
+    updateCheckStatus();
     if (banner.isVisible() && owner.isShowing() && owner.getGraphicsConfiguration() != null) {
       var bounds = owner.getGraphicsConfiguration().getBounds();
       int height = Math.min(bounds.height - 30, 350 + banner.getPreferredSize().height);
@@ -235,7 +245,8 @@ public final class LauncherUpdateUi {
   }
 
   private boolean shouldShowLatest() {
-    if (latest == null || latest.state() == UpdateClient.State.CURRENT || latest.state() == UpdateClient.State.OFFLINE
+    if (latest == null || (!latest.message().isEmpty() && latest.state() != UpdateClient.State.KEYRING_INVALID)
+      || latest.state() == UpdateClient.State.CURRENT || latest.state() == UpdateClient.State.OFFLINE
       || latest.state() == UpdateClient.State.NOT_CONFIGURED || latest.state() == UpdateClient.State.EXPIRED
       || latest.state() == UpdateClient.State.OLDER_STABLE) return false;
     if (latest.version() == null) return true;
@@ -258,7 +269,8 @@ public final class LauncherUpdateUi {
         String size = latest.offer() == null ? "" : "Download " + megabytes(latest.offer().bytes()) + " · ";
         String detail = installed
           ? size + "Signed by the HiCT release key · your maps, sessions and settings stay in place · you can go back to " + current
-          : "Updates download a new portable file into the folder of this one";
+          : latest.offer() == null ? "Updates download a new portable file into the folder of this one"
+          : "Download " + latest.offer().assetName() + " (" + megabytes(latest.offer().bytes()) + ") beside the current file.";
         var controls = buttons(button(installed ? "Install and restart HiCT" : "Download update",
             () -> install(false)), button("Later", this::hide), button("Skip this version", () -> dismiss(null)));
         var extra = buttons(button("All changes…", () -> host.browse(latest.offer() == null
@@ -284,12 +296,31 @@ public final class LauncherUpdateUi {
       case WITHDRAWN -> card("Update blocked: signed with a withdrawn key",
         "HiCT withdrew the key that signed this version. Nothing was installed.",
         buttons(button("Copy details", () -> copy(latest.detail())), button("Dismiss", this::hide)));
+      case KEYRING_INVALID -> card("Update blocked", latest.message(), failureActions(latest));
       default -> card("Update blocked: the download is not signed by HiCT",
         "The update information from GitHub did not match the HiCT release key. Nothing was downloaded or installed and HiCT "
           + current + " keeps working. This can mean the connection was intercepted.",
         buttons(button("Copy details", () -> copy(latest.detail())), button("Report a problem…",
           () -> host.browse(URI.create(GitHubUpdateTransport.REPOSITORY + "/issues"))), button("Dismiss", this::hide)));
     };
+  }
+
+  private JPanel failureActions(UpdateClient.Check check) {
+    return buttons(button("Copy details", () -> copy(check.detail())),
+      button("Open the HiCT releases page", () -> host.browse(UpdateClient.RELEASE_PAGE)));
+  }
+
+  private void updateCheckStatus() {
+    checkStatus.removeAll();
+    if (latest != null && !disabled && !latest.message().isEmpty()) {
+      checkStatus.add(text(latest.message()));
+      checkStatus.add(failureActions(latest));
+    } else if (latest != null && !disabled && latest.state() == UpdateClient.State.BLOCKED) {
+      checkStatus.add(text("Update blocked. HiCT couldn't verify the signed release information."));
+      checkStatus.add(failureActions(latest));
+    }
+    checkStatus.revalidate();
+    checkStatus.repaint();
   }
 
   private JPanel receiptCard() {
@@ -334,6 +365,7 @@ public final class LauncherUpdateUi {
   public JPanel settingsPage() {
     var content = new JPanel();
     content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
+    content.add(checkStatus);
     content.add(stableSwitch);
     if (host.channel() == UpdateClient.Channel.STABLE && ManifestVerifier.isDevelopmentBuild(current)
       && (latest == null || (latest.state() == UpdateClient.State.OLDER_STABLE && latest.offer() == null))) {
@@ -375,7 +407,10 @@ public final class LauncherUpdateUi {
       }
       if (keys.keys().isEmpty()) content.add(text(KeyringVerifier.UNCONFIGURED));
     } catch (IOException | GeneralSecurityException | RuntimeException failure) {
-      content.add(text(KeyringVerifier.UNCONFIGURED));
+      var status = UpdateCheckFailure.classify(failure);
+      content.add(text(status.message()));
+      content.add(failureActions(status));
+      host.log(status.detail());
     }
     return content;
   }
@@ -446,7 +481,8 @@ public final class LauncherUpdateUi {
     var task = new SwingWorker<Path, Void>() {
       @Override protected Path doInBackground() throws Exception {
         var updater = client();
-        var checked = updater.check(channel, current, UpdateClient.installedBuildNumber());
+        var checked = updater.check(channel, current, UpdateClient.installedBuildNumber(),
+          !forUser && operations.preferWindowsExe());
         if (checked.offer() == null
           || (confirmedOlderVersion == null && checked.state() != UpdateClient.State.AVAILABLE)) {
           throw new UpdateRefused(checked);

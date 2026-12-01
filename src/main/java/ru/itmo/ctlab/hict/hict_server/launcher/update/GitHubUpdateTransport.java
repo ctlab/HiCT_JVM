@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -27,10 +28,12 @@ final class GitHubUpdateTransport {
 
   static final class ResponseError extends IOException {
     final int status;
+    final HttpHeaders headers;
 
-    ResponseError(int status) {
+    ResponseError(int status, HttpHeaders headers) {
       super("GitHub returned HTTP " + status);
       this.status = status;
+      this.headers = headers;
     }
   }
 
@@ -101,7 +104,7 @@ final class GitHubUpdateTransport {
           }
           continue;
         }
-        if (status != 200) throw new ResponseError(status);
+        if (status != 200) throw new ResponseError(status, response.headers());
         // With ofInputStream the request timeout ends at the headers. Close
         // the body at the deadline so a peer cannot keep the reader blocked.
         var expired = new AtomicBoolean();

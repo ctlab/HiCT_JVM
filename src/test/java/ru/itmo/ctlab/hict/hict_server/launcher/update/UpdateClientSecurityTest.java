@@ -95,6 +95,11 @@ class UpdateClientSecurityTest {
         case "/plain" -> request.response().setStatusCode(302)
           .putHeader("Location", "http://127.0.0.1:" + server.actualPort() + "/build").end();
         case "/redirect" -> request.response().setStatusCode(302).putHeader("Location", "/redirect").end();
+        case "/rate-limit" -> request.response().setStatusCode(429)
+          .putHeader("X-RateLimit-Remaining", "0")
+          .putHeader("X-RateLimit-Reset", Long.toString(NOW.plusSeconds(60).getEpochSecond())).end();
+        case "/bad-gateway" -> request.response().setStatusCode(502).end();
+        case "/forbidden" -> request.response().setStatusCode(403).end();
         case "/slow" -> {
           var response = request.response().setChunked(true);
           response.write("start");
@@ -150,6 +155,61 @@ class UpdateClientSecurityTest {
       assertEquals("existing portable", Files.readString(current));
     }
     assertEmpty(downloads);
+  }
+
+  @Test
+  void reportsGitHubFailuresWithoutCallingThemOffline() throws Exception {
+    for (var scenario : Map.of("/rate-limit", UpdateClient.State.RATE_LIMITED,
+      "/bad-gateway", UpdateClient.State.GITHUB_UNAVAILABLE, "/forbidden", UpdateClient.State.CHECK_FAILED).entrySet()) {
+      var client = new UpdateClient(transport(), new UpdateKeyrings(state, trusted), CLOCK,
+        ignored -> mirror.resolve(scenario.getKey()), "windows-x86_64", ignored -> Long.MAX_VALUE);
+      var check = client.check(UpdateClient.Channel.DEVELOPMENT, RUNNING, 41);
+      assertEquals(scenario.getValue(), check.state(), check.detail());
+      assertTrue(check.detail().contains("GitHub returned HTTP"), check.detail());
+      if (check.state() == UpdateClient.State.RATE_LIMITED) assertTrue(check.message().matches(".*after \\d\\d:\\d\\d\\."));
+    }
+  }
+
+  @Test
+  void distinguishesConnectionTlsTimeoutAndLocalKeyringFailures() {
+    var failures = Map.of(
+      new IOException(new java.net.UnknownHostException("api.github.com")), UpdateClient.State.OFFLINE,
+      new java.net.ConnectException("Connection refused"), UpdateClient.State.OFFLINE,
+      new javax.net.ssl.SSLHandshakeException("Certificate unknown"), UpdateClient.State.TLS_FAILURE,
+      new HttpTimeoutException("Request timed out"), UpdateClient.State.TIMED_OUT,
+      new IOException("Cannot read app data"), UpdateClient.State.CHECK_FAILED,
+      new java.security.GeneralSecurityException("Invalid embedded HiCT keyring signature"), UpdateClient.State.KEYRING_INVALID);
+    failures.forEach((exception, state) -> {
+      var check = UpdateCheckFailure.classify(exception);
+      assertEquals(state, check.state(), check.detail());
+      assertTrue(check.detail().contains(exception.toString()), check.detail());
+      if (state == UpdateClient.State.KEYRING_INVALID) assertEquals(UpdateCheckFailure.KEYRING_MESSAGE, check.message());
+    });
+  }
+
+  @Test
+  void choosesExeForPortableWindowsAndZipForInstalledWindows() throws Exception {
+    var assets = new JsonArray();
+    for (String suffix : List.of("-portable.zip", ".exe")) {
+      assets.add(new JsonObject().put("name", "HiCT-" + DEV_VERSION + "-windows-x86_64" + suffix)
+        .put("platform", "windows-x86_64" + (suffix.equals(".exe") ? "-exe" : ""))
+        .put("size", PACKAGE.length).put("sha256", SignatureVerifier.fingerprint(PACKAGE)));
+    }
+    var manifestName = "hict-update-development.json";
+    var manifest = manifest(DEV_VERSION, DEV_TAG, "development", "hict3-dev-A", 42, NOW.plus(Duration.ofDays(1)))
+      .put("assets", assets);
+    publishIndex(List.of(indexEntry(DEV_TAG, true, manifestName)));
+    publishManifest(DEV_TAG, manifestName, manifest, development);
+    var client = new UpdateClient(transport(), new UpdateKeyrings(state, trusted), CLOCK,
+      uri -> mirror.resolve(uri.getPath()), "windows-x86_64", ignored -> Long.MAX_VALUE);
+    for (boolean exe : new boolean[]{false, true}) {
+      var check = client.check(UpdateClient.Channel.DEVELOPMENT, RUNNING, 41, exe);
+      assertEquals(UpdateClient.State.AVAILABLE, check.state(), check.detail());
+      assertEquals("HiCT-" + DEV_VERSION + "-windows-x86_64" + (exe ? ".exe" : "-portable.zip"), check.offer().assetName());
+    }
+    assets.remove(1);
+    publishManifest(DEV_TAG, manifestName, manifest, development);
+    assertTrue(client.check(UpdateClient.Channel.DEVELOPMENT, RUNNING, 41, true).offer().assetName().endsWith("-portable.zip"));
   }
 
   @Test

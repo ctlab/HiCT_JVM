@@ -42,6 +42,11 @@ public final class LauncherUpdates {
     return installation.payload();
   }
 
+  public boolean preferWindowsExe() {
+    return !installation.installed() && Files.isRegularFile(portablePackage())
+      && portablePackage().getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".exe");
+  }
+
   public InstallManager.Status install(UpdateClient.Download download, Consumer<InstallManager.StepResult> progress)
     throws IOException {
     var offer = download.offer();
