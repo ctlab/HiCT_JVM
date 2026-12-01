@@ -34,7 +34,8 @@ def check_accumulation(browser, web, api_url, output, directory=""):
             const layers = window.__hictBenchmark.manager().viewAndLayersManager;
             layers.setRegionBounds({rowStart:start,rowEnd:end,columnStart:start,columnEnd:end});
         }""", [start, end])
-        check.menu("Tools", "ModDotPlot…")
+        if index == 1:
+            check.menu("Tools", "ModDotPlot…")
         dialog = page.get_by_role("dialog", name="ModDotPlot", exact=True)
         dialog.get_by_label("Finest detail", exact=True).select_option(str(bp))
         dialog.get_by_label("Show result as", exact=True).select_option("below")
@@ -43,9 +44,11 @@ def check_accumulation(browser, web, api_url, output, directory=""):
         assert submitted.value.ok, submitted.value.text()
         assert submitted.value.request.post_data_json["mergeCompatible"]
         expect(dialog.get_by_text(f"Added region {index}", exact=False)).to_be_visible(timeout=90_000)
-        expect(dialog.get_by_text("is in Layers", exact=False)).to_be_visible()
+        expect(dialog.get_by_text("is shown below the diagonal", exact=False)).to_be_visible()
         page.screenshot(path=str(output / f"region-{index}-finished.png"))
-        dialog.get_by_role("button", name="Generate another region", exact=True).click()
+        if index == 1:
+            dialog.get_by_role("button", name="Generate another region", exact=True).click()
+            expect(dialog).to_have_attribute("aria-modal", "false")
         check.settle()
         result_list = page.request.post(f"{api_url}/sequence/jobs/list", data={}).json()
         return next(job for job in result_list if job["jobId"] == submitted.value.json()["jobId"])
