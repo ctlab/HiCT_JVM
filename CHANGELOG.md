@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give every data layer its own rendering pipeline output. Standard controls stay in sync with the sidebar, and custom chains survive session save and reopen.
+
 - Add per-layer histograms, colour curves and editable gradients. New dotplots use Black and ModDotPlot uses Blue–Yellow–Red. Existing session colours are retained.
 
 - Render matching dotplot grids more efficiently after scaffold edits and retain exact landmarks through Undo. Record per-layer tile timing and native read volume.

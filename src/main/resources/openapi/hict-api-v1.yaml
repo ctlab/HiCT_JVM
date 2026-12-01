@@ -991,14 +991,25 @@ paths:
   /render_pipeline/set:
     post:
       tags: [Rendering]
-      summary: Replace rendering pipeline graph configuration
+      summary: Replace the rendering graph or update a single layer output
       operationId: setRenderPipeline
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RenderPipelineConfig'
+              allOf:
+                - $ref: '#/components/schemas/RenderPipelineConfig'
+                - type: object
+                  properties:
+                    layerOutput:
+                      description: Atomically update this layer output. Other layer outputs and the legacy graph retain their settings.
+                      allOf:
+                        - $ref: '#/components/schemas/LayerPipelineOutput'
+                        - type: object
+                          required: [id]
+                          properties:
+                            id: {type: string}
       responses:
         '200':
           description: Render pipeline config
@@ -3034,6 +3045,7 @@ components:
         displayName: { type: string }
         half: { $ref: '#/components/schemas/SourceHalf' }
         assembly: { type: boolean }
+        pipelineMode: {type: string, enum: [STANDARD, CUSTOM]}
         version: { type: integer, format: int64 }
         compatibility: { $ref: '#/components/schemas/GenericMap' }
         capabilities: { $ref: '#/components/schemas/GenericMap' }
@@ -3552,6 +3564,24 @@ components:
         limits. Identity cells without an alignment remain transparent.
         The O/E palette keeps its neutral at 1.
       additionalProperties: true
+      properties:
+        layerOutputs:
+          type: object
+          description: Layer ID to its rendering chain. Standard controls use that layer's visualization options.
+          additionalProperties: {$ref: '#/components/schemas/LayerPipelineOutput'}
+    LayerPipelineOutput:
+      type: object
+      required: [mode]
+      properties:
+        mode: {type: string, enum: [STANDARD, CUSTOM]}
+        chain:
+          type: array
+          items: {type: string}
+          description: Standard chain stages. The layer's visualization options supply their parameters.
+        expression:
+          type: object
+          additionalProperties: true
+          description: Required for CUSTOM. PRIMARY in an expression denotes this layer's input.
 
     TileWithRangesResponse:
       type: object

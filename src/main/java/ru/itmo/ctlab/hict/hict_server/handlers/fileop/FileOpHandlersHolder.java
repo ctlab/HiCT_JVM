@@ -444,7 +444,8 @@ public class FileOpHandlersHolder extends HandlersHolder {
             secondary.getChunkedFile(), String.valueOf(map.getOrDefault(OPENED_SECONDARY_FILENAME_KEY, "")),
             String.valueOf(map.getOrDefault(SECONDARY_FASTA_FILENAME_KEY, "")), secondary.getExampleProvenance()),
           String.valueOf(map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY)),
-          pipeline == null ? RenderPipelineConfig.disabled().toJson() : pipeline.getRenderPipelineConfig().toJson(),
+          (pipeline == null ? RenderPipelineConfig.disabled() : pipeline.getRenderPipelineConfig())
+            .toJson(SourceRegistry.get(map).ordered().stream().map(SourceHandle::id).toList()),
           new io.vertx.core.json.JsonArray(tracks == null ? java.util.List.of() : tracks.getTrack1DManager().listTracks()
             .stream().map(io.vertx.core.json.JsonObject::mapFrom).toList()),
           workspace == null ? new io.vertx.core.json.JsonObject() : workspace.snapshot(),
@@ -1039,7 +1040,11 @@ public class FileOpHandlersHolder extends HandlersHolder {
   private void addSourceRoutes(Router router) {
     sourceRoute(router, "/sources/list", (map, registry, body) -> {
       registry.require("PRIMARY");
-      return describeSources(registry);
+      final var wrapper = (ShareableWrappers.RenderPipelineConfigWrapper) map.get(RenderPipelineConfig.LOCAL_MAP_KEY);
+      final var config = wrapper == null ? RenderPipelineConfig.disabled() : wrapper.getRenderPipelineConfig();
+      return new JsonObject().put("sources", new JsonArray(registry.ordered().stream().map(layer ->
+        registry.describe(layer).put("pipelineMode", config.hasCustomLayerOutput(layer.id()) ? "CUSTOM" : "STANDARD")
+      ).toList()));
     });
     sourceRoute(router, "/sources/attach", (map, registry, body) -> {
       registry.require("PRIMARY");

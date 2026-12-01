@@ -47,6 +47,23 @@ public final class SessionGraphValidator {
     for (String key : new String[]{"upperExpression", "lowerExpression"}) {
       validator.node(graph.getValue(key), "renderPipeline." + key, 0, false, trackIds);
     }
+    if (graph.containsKey("layerOutputs")) {
+      if (!(graph.getValue("layerOutputs") instanceof JsonObject outputs) || outputs.size() > 16)
+        fail("renderPipeline.layerOutputs", "expected up to sixteen layer outputs");
+      for (var id : graph.getJsonObject("layerOutputs").fieldNames()) {
+        final var path = "renderPipeline.layerOutputs." + id;
+        final var value = graph.getJsonObject("layerOutputs").getValue(id);
+        if (!(value instanceof JsonObject)) fail(path, "expected a layer output object");
+        final var output = (JsonObject) value;
+        choice(output, "mode", path, "STANDARD", "CUSTOM");
+        if ("CUSTOM".equals(output.getString("mode")))
+          validator.node(output.getValue("expression"), path + ".expression", 0, false, trackIds);
+      }
+    }
+  }
+
+  public static void validateLayerExpression(JsonObject expression, Set<String> trackIds) {
+    new SessionGraphValidator().node(expression, "renderPipeline.layerOutput.expression", 0, false, trackIds);
   }
 
   private void node(Object value, String path, int depth, boolean numeric, Set<String> ids) {
@@ -64,7 +81,7 @@ public final class SessionGraphValidator {
         "DIAG_PX_DISTANCE", "BP_RESOLUTION");
       case "TRACK1D" -> {
         String id = text(n.getValue("trackId"), path + ".trackId");
-        if (!ids.contains(id) && !id.equalsIgnoreCase("__builtin_cooler_weights__")
+        if (ids != null && !ids.contains(id) && !id.equalsIgnoreCase("__builtin_cooler_weights__")
             && !id.equalsIgnoreCase("__builtin_cooler_weights"))
           fail(path + ".trackId", "references missing track " + id);
         optionalChoice(n, "axis", path, "ROW", "COL", "COLUMN");

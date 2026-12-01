@@ -37,6 +37,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.List;
 import java.util.Set;
 
 public final class RenderPipelineConfig {
@@ -51,11 +52,21 @@ public final class RenderPipelineConfig {
   private final @NotNull CompiledRootExpression lowerExpression;
   private final Map<String, CompiledRootExpression[]> sourceBranches;
   private final @NotNull Set<TrackBinding> requiredTrackBindings;
+  private final Map<String, RenderPipelineConfig> customLayerOutputs;
+  private static final List<String> STANDARD_LAYER_CHAIN = List.of(
+    "SOURCE", "NORMALIZATION", "DISPLAYED_SIGNAL", "CURVE", "COLOURS", "LAYER_OUTPUT");
+
 
   private RenderPipelineConfig(final boolean enabled,
                                final boolean swapUpperLower,
                                final @NotNull JsonObject upperExpressionJson,
                                final @NotNull JsonObject lowerExpressionJson) {
+    this(enabled, swapUpperLower, upperExpressionJson, lowerExpressionJson, Map.of());
+  }
+
+  private RenderPipelineConfig(boolean enabled, boolean swapUpperLower, JsonObject upperExpressionJson,
+                               JsonObject lowerExpressionJson, Map<String, RenderPipelineConfig> customLayerOutputs) {
+    this.customLayerOutputs = Map.copyOf(customLayerOutputs);
     this.enabled = enabled;
     this.swapUpperLower = swapUpperLower;
     this.upperExpressionJson = upperExpressionJson.copy();
@@ -98,20 +109,79 @@ public final class RenderPipelineConfig {
     final var swapUpperLower = json.getBoolean("swapUpperLower", false);
     final var upper = json.getJsonObject("upperExpression", json.getJsonObject("upper"));
     final var lower = json.getJsonObject("lowerExpression", json.getJsonObject("lower"));
-    return new RenderPipelineConfig(
-      enabled,
-      swapUpperLower,
-      upper != null ? upper : defaultColdHotExpression(),
-      lower != null ? lower : defaultColdHotExpression()
-    );
+    final var custom = new java.util.HashMap<String, RenderPipelineConfig>();
+    final var outputs = json.getJsonObject("layerOutputs", new JsonObject());
+    if (outputs.size() > 16) throw new IllegalArgumentException("Too many layer outputs");
+    for (var id : outputs.fieldNames()) {
+      validateLayerId(id);
+      final var compiled = compileLayerOutput(outputs.getJsonObject(id));
+      if (compiled != null) custom.put(id, compiled);
+    }
+    return new RenderPipelineConfig(enabled, swapUpperLower,
+      upper != null ? upper : defaultColdHotExpression(), lower != null ? lower : defaultColdHotExpression(), custom);
   }
 
   public @NotNull JsonObject toJson() {
-    return new JsonObject()
-      .put("enabled", this.enabled)
-      .put("swapUpperLower", this.swapUpperLower)
-      .put("upperExpression", this.upperExpressionJson.copy())
-      .put("lowerExpression", this.lowerExpressionJson.copy());
+    return toJson(customLayerOutputs.keySet());
+  }
+
+  public @NotNull JsonObject toJson(java.util.Collection<String> layerIds) {
+    final var json = new JsonObject().put("enabled", enabled).put("swapUpperLower", swapUpperLower)
+      .put("upperExpression", upperExpressionJson.copy()).put("lowerExpression", lowerExpressionJson.copy());
+    if (!layerIds.isEmpty()) {
+      final var outputs = new JsonObject();
+      for (var id : layerIds) {
+        final var custom = customLayerOutputs.get(id);
+        outputs.put(id, custom == null
+          ? new JsonObject().put("mode", "STANDARD").put("chain", new JsonArray(STANDARD_LAYER_CHAIN))
+          : new JsonObject().put("mode", "CUSTOM").put("expression", custom.upperExpressionJson.copy()));
+      }
+      json.put("layerOutputs", outputs);
+    }
+    return json;
+  }
+
+  public boolean hasCustomLayerOutput(String id) {
+    return customLayerOutputs.containsKey(id);
+  }
+
+  public RenderPipelineConfig customLayerOutput(String id) {
+    return customLayerOutputs.get(id);
+  }
+
+  public RenderPipelineConfig keepLayerOutputs(RenderPipelineConfig previous) {
+    return previous.customLayerOutputs.isEmpty() ? this
+      : new RenderPipelineConfig(enabled, swapUpperLower, upperExpressionJson, lowerExpressionJson, previous.customLayerOutputs);
+  }
+
+  public RenderPipelineConfig withLayerOutput(String layerId, JsonObject output) {
+    validateLayerId(layerId);
+    final var next = new java.util.HashMap<>(customLayerOutputs);
+    final var renderer = compileLayerOutput(output);
+    if (renderer == null) next.remove(layerId);
+    else next.put(layerId, renderer);
+    if (next.size() > 16) throw new IllegalArgumentException("Too many layer outputs");
+    return new RenderPipelineConfig(enabled, swapUpperLower, upperExpressionJson, lowerExpressionJson, next);
+  }
+
+  private static void validateLayerId(String layerId) {
+    if (layerId == null || !layerId.matches("[a-zA-Z0-9_-]{1,64}"))
+      throw new IllegalArgumentException("Invalid layer output ID");
+  }
+
+  private static RenderPipelineConfig compileLayerOutput(JsonObject output) {
+    if (output == null) throw new IllegalArgumentException("Expected a layer output object");
+    return switch (output.getString("mode", "")) {
+      case "STANDARD" -> null;
+      case "CUSTOM" -> {
+        final var expression = output.getJsonObject("expression");
+        SessionGraphValidator.validateLayerExpression(expression, null);
+        if (referencesSource(expression, "SECONDARY"))
+          throw new IllegalArgumentException("A layer output must use its own source");
+        yield new RenderPipelineConfig(true, false, expression, expression);
+      }
+      default -> throw new IllegalArgumentException("Choose standard or custom rendering for the layer");
+    };
   }
 
   public boolean enabled() {
