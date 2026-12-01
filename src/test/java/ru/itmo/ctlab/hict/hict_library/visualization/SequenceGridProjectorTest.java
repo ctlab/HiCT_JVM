@@ -4,6 +4,7 @@ import ch.systemsx.cisd.hdf5.HDF5Factory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture;
+import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyBinGrid;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.MatrixQueries.MatrixWithWeights;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
@@ -23,6 +24,23 @@ import static ru.itmo.ctlab.hict.hict_library.chunkedfile.util.PathGenerators.ge
 
 class SequenceGridProjectorTest {
   @TempDir Path directory;
+
+  @Test void independentlyReversedLayerFollowsTheDisplayAssemblyAtBaseScale() throws Exception {
+    final var path = ReinforcementHdf5Fixture.create(directory, "own-layout", List.of(4L, 10L));
+    try (var display = open(path); var layer = open(path)) {
+      final var resolution = resolution(layer, 4);
+      final var expected = SequenceGridProjector.prepare(display, resolution, -1, 18, 0, 17, () -> false)
+        .render(SequenceGridProjectorTest::colors);
+      layer.scaffoldingOperations().splitContigAtBp(0, 8);
+      layer.scaffoldingOperations().reverseSelectionRangeBp(0, 8);
+      layer.scaffoldingOperations().moveSelectionRangeBp(0, 8, 17);
+      final var grid = new AssemblyBinGrid(layer, resolution, false);
+      final var result = SequenceGridProjector.renderProjected(display, layer, grid, resolution,
+        -1, 18, 0, 17, () -> false, window -> window.render(SequenceGridProjectorTest::colors));
+      assertArrayEquals(expected.getRGB(0, 0, 17, 19, null, 0, 17),
+        result.getRGB(0, 0, 17, 19, null, 0, 17));
+    }
+  }
 
   @Test void everyInteriorCutOnBothStrandsRetainsUniformBaseWidthsAndOriginalColors() throws Exception {
     final var path = ReinforcementHdf5Fixture.create(directory,"all-cuts",List.of(4L,10L));

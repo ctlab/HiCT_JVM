@@ -150,6 +150,19 @@ public final class AssemblyBinGrid {
     }
   }
 
+  /** Resolve a reference base to its owning native bin in this assembly. */
+  public long pixelForSourceBase(String source, long base) {
+    final var candidates = bySource.get(source);
+    if (candidates == null) return -1;
+    for (var component : candidates) {
+      if (component.start > base) break;
+      if (component.end <= base) continue;
+      final long ordinal = Math.floorDiv(base - component.start - component.firstBin, resolution);
+      if (ordinal >= 0 && ordinal < component.bins) return component.pixelOf(ordinal);
+    }
+    return -1;
+  }
+
   private long binStart(Component component, long ordinal) {
     return Math.addExact(component.start, Math.addExact(component.firstBin, Math.multiplyExact(ordinal, resolution)));
   }

@@ -50,6 +50,7 @@ import ru.itmo.ctlab.hict.hict_library.domain.QueryLengthUnit;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
 import ru.itmo.ctlab.hict.hict_library.visualization.CoolerWeightsNaNPolicy;
 import ru.itmo.ctlab.hict.hict_library.visualization.DistanceExpectedNormalizer;
+import ru.itmo.ctlab.hict.hict_library.visualization.SequenceGridProjector;
 import ru.itmo.ctlab.hict.hict_library.visualization.SignalDisplayMode;
 import ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions;
 import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.SimpleLinearGradient;
@@ -996,6 +997,7 @@ public class TileHandlersHolder extends HandlersHolder {
       return sequenceScaleTile(map, requestedChunkedFile, renderSource, resolutionDescriptor,
         startRowPx, endRowPx, startColPx, endColPx, options, renderPipelineConfig, track1DManager, format, stats,
         chunkedFile, capture, half, !isLegacyAlias(requestedSourceParam), customLayerOutput,
+        !isLegacyAlias(requestedSourceParam) && requestedChunkedFile != chunkedFile && layer.sharesReference(),
         isLegacyAlias(requestedSourceParam) ? null : layer.id(),
         statisticsInstance + ":" + getScheduler(ctx).currentGeneration(RequestTaskScheduler.CancellationDomain.TILE));
     }
@@ -1318,7 +1320,8 @@ public class TileHandlersHolder extends HandlersHolder {
     ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions options,
     RenderPipelineConfig pipeline, Track1DManager tracks, TileFormat format,
     TileStatisticHolder statistics, ChunkedFile primary, RenderCaptureRegistry.Capture capture, Half half,
-    boolean declaredUnits, boolean customLayerOutput, @Nullable String layerId, String tileRevision
+    boolean declaredUnits, boolean customLayerOutput, boolean projectInPrimaryBases,
+    @Nullable String layerId, String tileRevision
   ) {
     final var nativeSignals = layerId != null && format == TileFormat.JSON_PNG_WITH_RANGES
       ? new TileSignalStatistics() : null;
@@ -1326,20 +1329,25 @@ public class TileHandlersHolder extends HandlersHolder {
     if (isSequenceOnly(file)) {
       image = new BufferedImage(Math.toIntExact(colEndBp-colStartBp), Math.toIntExact(rowEndBp-rowStartBp), BufferedImage.TYPE_INT_ARGB);
     } else {
-      final var projection = ru.itmo.ctlab.hict.hict_library.visualization.SequenceGridProjector.prepare(
-        file, resolution, rowStartBp, rowEndBp, colStartBp, colEndBp, () -> Thread.currentThread().isInterrupted());
-      if (pipeline.enabled() && (customLayerOutput || !"PRIMARY".equals(source) || options.getSignalDisplayMode() == SignalDisplayMode.OBSERVED)) {
-        image = projection.renderTriangles((matrix, upper) -> renderPipelineSingleSourceTile(
-          file, declaredUnits ? layerSignalInDeclaredUnits(file, matrix) : matrix, options, pipeline,
-          source, customLayerOutput, tracks, null, 1, QueryLengthUnit.BINS, upper, null));
-      } else {
-        image = projection.render(matrix -> {
+      final java.util.function.Function<SequenceGridProjector.Projection, BufferedImage> painter = projection -> {
+        if (pipeline.enabled() && (customLayerOutput || !"PRIMARY".equals(source) || options.getSignalDisplayMode() == SignalDisplayMode.OBSERVED)) {
+          return projection.renderTriangles((matrix, upper) -> renderPipelineSingleSourceTile(
+            file, declaredUnits ? layerSignalInDeclaredUnits(file, matrix) : matrix, options, pipeline,
+            source, customLayerOutput, tracks, null, 1, QueryLengthUnit.BINS, upper, null));
+        }
+        return projection.render(matrix -> {
           final var expected = "PRIMARY".equals(source) ? capturedExpectedProfile(capture, map, file, matrix, options, false) : null;
           var signal = declaredUnits ? layerSignalInDeclaredUnits(file, matrix) : matrix;
           return file.tileVisualizationProcessor().visualizeTile(signal, options, expected, nativeSignals == null
             ? null : values -> nativeSignals.traditional(values, (row, col) -> !signal.isComputed(row, col)));
         });
-      }
+      };
+      final java.util.function.BooleanSupplier cancelled = () -> Thread.currentThread().isInterrupted();
+      image = projectInPrimaryBases
+        ? SequenceGridProjector.renderProjected(primary, file, projectionGrid(file, resolution, false),
+          resolution, rowStartBp, rowEndBp, colStartBp, colEndBp, cancelled, painter)
+        : painter.apply(SequenceGridProjector.prepare(file, resolution,
+          rowStartBp, rowEndBp, colStartBp, colEndBp, cancelled));
     }
     if (options.getDiagonalMask().enabled()) {
       final var rowBp = contiguousAxis(rowStartBp, image.getHeight());

@@ -1350,6 +1350,32 @@ jobs:
           if-no-files-found: ignore
           overwrite: ${{ github.run_attempt != '1' }}
 
+      - name: Set up Chromium for the packaged reversal check
+        shell: pwsh
+        run: |
+          python -m pip install playwright==1.64.0 pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium --only-shell
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Measure packaged Windows fine-layer reversal
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
+          $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
+          python scripts/ci/check_packaged_fine_reversal.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output fine-reversal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Preserve Windows reversal evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fine-reversal-windows-x86_64
+          path: fine-reversal/
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
+
       - name: Exercise both Windows packages with a redirected runtime
         shell: pwsh
         run: |

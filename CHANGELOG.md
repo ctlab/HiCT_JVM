@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce mixed-resolution dotplot reads at intermediate zooms and keep independently oriented layers aligned at base scale after scaffold edits. Add Help → Save diagnostics… for tile and browser timings.
+
 - Keep each layer’s resolution, tile path and server time readable in Map Info. Move the map legend below the expanded readout when needed.
 
 - Place the colour rail immediately below Lower and Upper and above the histogram for all map layers.
