@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open layer properties with a gear, drag whole layer rows to reorder them, and inspect the tiles under the pointer with Info → Layer resolutions.
+
 - Give every data layer its own rendering pipeline output. Standard controls stay in sync with the sidebar, and custom chains survive session save and reopen.
 
 - Add per-layer histograms, colour curves and editable gradients. New dotplots use Black and ModDotPlot uses Blue–Yellow–Red. Existing session colours are retained.

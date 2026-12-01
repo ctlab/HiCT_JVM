@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Verify layer settings, pointer ordering, and hovered tile telemetry."""
+
+import argparse
+import json
+import re
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from check_layers_after_reverse_browser import fixtures
+from sequence_browser_harness import BrowserCheck, configure_test_api
+
+
+def run(args):
+    args.output.mkdir(parents=True, exist_ok=True)
+    fixtures(args.data_dir)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1440, "height": 1100})
+        page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
+        configure_test_api(page, args.api)
+        check = BrowserCheck(page, args.output)
+
+        def post(path, data=None):
+            response = page.request.post(args.api + path, data=data or {})
+            assert response.ok, (response.status, response.text())
+            return response.json()
+
+        post("/open", {"filename": "structural.hict.hdf5"})
+        post("/load_agp", {"agpFilename": "reversal.agp"})
+        post("/link_fasta", {"fastaFilename": "reversal.fa"})
+        post("/secondary/open", {"filename": "reversal-moddotplot.hict.hdf5"})
+        post("/sequence/overlays/open", {"filename": "reversal-dotplot.hict.hdf5"})
+        sources = post("/sources/list")["sources"]
+        for source in sources:
+            post("/sources/update", {"id": source["id"], "half": "FULL"})
+        names = {source["id"]: source["displayName"] for source in sources}
+
+        page.goto(args.url)
+        page.wait_for_function("window.__hictBenchmark")
+        check.menu("File", "Join running session")
+        check.settle()
+        layers = page.get_by_role("region", name="Layers", exact=True)
+        rows = layers.get_by_role("option")
+        expect(rows).to_have_count(3)
+
+        def order():
+            return rows.evaluate_all("rows=>rows.map(row=>row.dataset.layerId)")
+
+        before = order()
+        selected = layers.locator("[aria-selected=true]")
+        selected_id = selected.get_attribute("data-layer-id")
+        other_id = next(layer_id for layer_id in before if layer_id != selected_id)
+        layers.get_by_role("button", name=f"Settings for {names[other_id]}", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Layer properties", exact=True)
+        expect(dialog.get_by_label("Name", exact=True)).to_have_value(names[other_id])
+        expect(selected).to_have_attribute("data-layer-id", selected_id)
+        dialog.screenshot(path=str(args.output / "layer-properties.png"))
+        dialog.get_by_role("button", name="Close dialog", exact=True).click()
+
+        def drag(src, target, cancel=False):
+            a = rows.nth(src).locator(".nm").bounding_box()
+            b = rows.nth(target).bounding_box()
+            assert a and b, (a, b)
+            start = (a["x"] + 10, a["y"] + a["height"] / 2)
+            page.mouse.move(*start)
+            page.mouse.down()
+            page.mouse.move(start[0] + 2, start[1])
+            expect(page.locator(".drag-preview")).to_have_count(0)
+            page.mouse.move(start[0], b["y"] + 7, steps=12)
+            expect(page.locator(".drag-preview")).to_have_css("opacity", "0.65")
+            expect(rows.nth(target)).to_have_class(re.compile("drop-before"))
+            if cancel:
+                page.keyboard.press("Escape")
+                expect(page.locator(".drag-preview")).to_have_count(0)
+            page.mouse.up()
+            expect(page.locator(".drag-preview")).to_have_count(0)
+
+        drag(2, 0, cancel=True)
+        assert order() == before
+        drag(2, 0)
+        after = [before[2], *before[:2]]
+        assert order() == after, order()
+        zorder = page.evaluate("""() => window.__hictBenchmark.manager().getMap().getLayers().getArray()
+            .filter(layer=>layer.get('layerId')).sort((a,b)=>b.getZIndex()-a.getZIndex())
+            .map(layer=>layer.get('layerId'))""")
+        assert zorder == after, zorder
+        with page.expect_download() as download:
+            check.menu("File", "Save session…")
+        session = args.output / "layer-row-session.hict.json"
+        download.value.save_as(session)
+        saved = json.loads(session.read_text())
+        assert [row["id"] for row in saved["client"]["workspace"]["layerLayout"]["layers"]] == after
+        check.menu("File", "Close map")
+        page.get_by_role("heading", name="No contact map open").wait_for()
+        with page.expect_file_chooser() as chooser:
+            check.menu("File", "Open session…")
+        chooser.value.set_files(session)
+        page.get_by_text("Session restored. Undo history starts from the restored assembly.").wait_for()
+        expect(rows).to_have_count(3)
+        assert order() == after, order()
+
+        page.evaluate("""() => {
+            const manager = window.__hictBenchmark.manager();
+            const layers = manager.viewAndLayersManager;
+            layers.restoreViewPosition({centerBp:[399000,399000],resolution:100/layers.coordinateBaseBp});
+            manager.getMap().renderSync();
+        }""")
+
+        def configure_resolutions(on, initial=False):
+            check.menu("View", "Info settings…")
+            settings = page.get_by_role("dialog", name="Info settings")
+            settings.get_by_label("Show Info overlay", exact=True).check()
+            advanced = settings.locator("details[data-advanced-id=info-settings]")
+            if advanced.get_attribute("open") is None:
+                advanced.locator("summary").click()
+            switch = settings.get_by_label("Layer resolutions", exact=True)
+            if initial:
+                expect(switch).not_to_be_checked()
+            switch.set_checked(on)
+            settings.get_by_role("button", name="Done", exact=True).click()
+
+        def point_at_map():
+            coords = page.evaluate("""() => {
+                const m=window.__hictBenchmark.manager();
+                const map=m.getMap();
+                const v=map.getView(), p=map.getPixelFromCoordinate(v.getCenter());
+                const bounds=map.getViewport().getBoundingClientRect();
+                return [bounds.x+p[0], bounds.y+p[1]];
+            }""")
+            page.mouse.move(coords[0] + 1, coords[1] + 1)
+            page.mouse.move(*coords)
+            return coords
+
+        configure_resolutions(False, initial=True)
+        point_at_map()
+        info = page.locator(".ol-mouse-position")
+        info.get_by_role("button", name="More…", exact=True).click()
+        resolutions = info.locator(".hict-layer-resolution")
+        expect(resolutions).to_have_count(0)
+        configure_resolutions(True)
+        coords = point_at_map()
+        expect(resolutions).to_have_count(3)
+        for index, layer_id in enumerate(after):
+            expect(resolutions.nth(index)).to_have_attribute("data-layer-id", layer_id)
+            expect(resolutions.nth(index)).to_contain_text(re.compile(r"\btile, .* · loaded · \d+ ms"))
+        info.screenshot(path=str(args.output / "layer-resolutions.png"))
+        requests = []
+        def record_layer_request(request):
+            url = urlsplit(request.url)
+            # The overview map uses the PRIMARY alias and its own queue.
+            if url.path == "/get_tile" and parse_qs(url.query).get("source", [""])[0] in names:
+                requests.append(request.url)
+
+        page.on("request", record_layer_request)
+        page.wait_for_function("""() => {
+            const queue = window.__hictBenchmark.manager().getMap().tileQueue_;
+            return queue.getCount() === 0 && queue.getTilesLoading() === 0;
+        }""")
+        before_hover = len(requests)
+        for dx in (-3, 1, 2, 3, 4):
+            page.mouse.move(coords[0] + dx, coords[1])
+        expect(resolutions).to_have_count(3)
+        hover_requests = requests[before_hover:]
+        assert not hover_requests, hover_requests
+        shown = resolutions.all_text_contents()
+        configure_resolutions(False)
+        point_at_map()
+        expect(resolutions).to_have_count(0)
+        assert not check.errors, check.errors
+        page.goto(args.url.rstrip("/") + "/?dev=1")
+        page.wait_for_function("window.__hictBenchmark")
+        check.menu("File", "Join running session")
+        check.menu("View", "Info settings…")
+        settings = page.get_by_role("dialog", name="Info settings")
+        advanced = settings.locator("details[data-advanced-id=info-settings]")
+        if advanced.get_attribute("open") is None:
+            advanced.locator("summary").click()
+        expect(settings.get_by_label("Layer resolutions", exact=True)).to_be_checked()
+        expect(settings.get_by_label("Layer resolutions", exact=True)).to_be_disabled()
+        (args.output / "layer-rows.json").write_text(json.dumps({
+            "gearPreservesSelection": True, "escapeKeepsOrder": before, "reordered": after,
+            "savedAndRestored": True, "layerResolutions": shown, "hoverTileRequests": len(hover_requests),
+        }, indent=2))
+        browser.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--api", required=True)
+    parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    run(parser.parse_args())
