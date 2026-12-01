@@ -375,7 +375,8 @@ public class TileHandlersHolder extends HandlersHolder {
         null,
         () -> {
           final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
-          return describePipeline(currentPipeline(map), map);
+          final var pipeline = currentPipeline(map);
+          return "true".equals(ctx.request().getParam("layers")) ? describePipeline(pipeline, map) : pipeline.toJson();
         },
         response -> ctx.response()
           .putHeader("content-type", "application/json")
@@ -449,7 +450,7 @@ public class TileHandlersHolder extends HandlersHolder {
             );
           }
           scheduler.bumpGeneration(RequestTaskScheduler.CancellationDomain.TILE);
-          return describePipeline(config, map);
+          return requestBody.containsKey("layerOutputs") ? describePipeline(config, map) : config.toJson();
         },
         response -> ctx.response()
           .putHeader("content-type", "application/json")
@@ -486,7 +487,7 @@ public class TileHandlersHolder extends HandlersHolder {
             );
           }
           scheduler.bumpGeneration(RequestTaskScheduler.CancellationDomain.TILE);
-          return describePipeline(config, map);
+          return config.toJson();
         },
         response -> ctx.response()
           .putHeader("content-type", "application/json")

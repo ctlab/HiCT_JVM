@@ -436,6 +436,9 @@ public class FileOpHandlersHolder extends HandlersHolder {
         final boolean verifyTracks = (Boolean) tracksValue;
         final var visualization = (ShareableWrappers.SimpleVisualizationOptionsWrapper) map.get("visualizationOptions");
         if (visualization == null) throw new IllegalStateException("Visualization options are unavailable");
+        final var renderPipeline = pipeline == null ? RenderPipelineConfig.disabled() : pipeline.getRenderPipelineConfig();
+        final var customLayers = SourceRegistry.get(map).ordered().stream().map(SourceHandle::id)
+          .filter(renderPipeline::hasCustomLayerOutput).toList();
         final var snapshot = new ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO(2, verify, fingerprintFiles, verifyTracks,
           ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO.source(primary.getChunkedFile(),
             String.valueOf(map.getOrDefault("openedFilename", "")),
@@ -444,8 +447,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
             secondary.getChunkedFile(), String.valueOf(map.getOrDefault(OPENED_SECONDARY_FILENAME_KEY, "")),
             String.valueOf(map.getOrDefault(SECONDARY_FASTA_FILENAME_KEY, "")), secondary.getExampleProvenance()),
           String.valueOf(map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY)),
-          (pipeline == null ? RenderPipelineConfig.disabled() : pipeline.getRenderPipelineConfig())
-            .toJson(SourceRegistry.get(map).ordered().stream().map(SourceHandle::id).toList()),
+          renderPipeline.toJson(customLayers),
           new io.vertx.core.json.JsonArray(tracks == null ? java.util.List.of() : tracks.getTrack1DManager().listTracks()
             .stream().map(io.vertx.core.json.JsonObject::mapFrom).toList()),
           workspace == null ? new io.vertx.core.json.JsonObject() : workspace.snapshot(),

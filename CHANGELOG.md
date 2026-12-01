@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve the triangle editor and session format for legacy rendering graphs while keeping per-layer output chains available.
+
 - Document colour maps, per-layer pipeline outputs, layer ordering and the Info readout in the user guide.
 
 - Open layer properties with a gear, drag whole layer rows to reorder them, and inspect the tiles under the pointer with Info → Layer resolutions.

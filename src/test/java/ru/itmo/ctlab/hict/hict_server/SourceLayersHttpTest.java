@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.SourceMetadata;
+import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.MultiStopGradient;
 import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.SimpleLinearGradient;
 
 import javax.imageio.ImageIO;
@@ -42,7 +43,7 @@ final class SourceLayersHttpTest {
         .put("half", "LOWER").put("displayName", "Named contact layer"));
       assertEquals("DOTPLOT", dot.getString("kind"));
       assertEquals("MODDOTPLOT", identity.getString("kind"));
-      var identityColor = new SimpleLinearGradient(8, new Color(255, 255, 255, 0), new Color(167, 3, 39), 80, 100);
+      var identityColor = MultiStopGradient.blueYellowRed(80);
       int expected = identityColor.mapSignal(90).getRGB();
       int actual = tile(api, identity.getString("id"), "full").getRGB(0, 0);
       for (int shift = 0; shift < 32; shift += 8) {
@@ -50,7 +51,11 @@ final class SourceLayersHttpTest {
       }
       var paletteSource = "?source=" + identity.getString("id");
       var paletteOptions = request(api, "/get_visualization_options" + paletteSource, new JsonObject());
-      paletteOptions.getJsonObject("colormap").put("palette", "viridis");
+      // The legacy client sends the palette name on the two-stop gradient DTO.
+      paletteOptions.put("colormap", new JsonObject()
+        .put("colormapType", "SimpleLinearGradient").put("palette", "viridis")
+        .put("startColorRGBAString", "rgba(255,255,255,0)").put("endColorRGBAString", "rgba(167,3,39,1)")
+        .put("minSignal", 80).put("maxSignal", 100));
       request(api, "/set_visualization_options" + paletteSource, paletteOptions);
       assertEquals(new Color(0x21918c).getRGB(), tile(api, identity.getString("id"), "full").getRGB(0, 0));
       assertEquals("HIC", other.getString("kind"));

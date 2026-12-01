@@ -30,7 +30,7 @@ def run(args):
             return response.json()
 
         def pipeline():
-            return post("/render_pipeline/get")["layerOutputs"]
+            return post("/render_pipeline/get?layers=true")["layerOutputs"]
 
         def pixel(source):
             query = urlencode(dict(source=source, half="full", bpResolution=100,

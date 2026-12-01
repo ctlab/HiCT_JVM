@@ -980,6 +980,11 @@ paths:
       tags: [Rendering]
       summary: Get current rendering pipeline graph configuration
       operationId: getRenderPipeline
+      parameters:
+        - name: layers
+          in: query
+          description: Include the standard output chain for every live layer.
+          schema: { type: boolean, default: false }
       requestBody: { $ref: '#/components/requestBodies/EmptyBody' }
       responses:
         '200':
