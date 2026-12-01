@@ -52,6 +52,16 @@ public final class NativeCpuFeatures {
     return arch.equals("amd64") || arch.equals("x86_64") || arch.equals("x64");
   }
 
+  public static boolean supportsNativeBaseline() {
+    return supportsSse2Core() || isMacArm64();
+  }
+
+  private static boolean isMacArm64() {
+    final var arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+    final var os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+    return (arch.equals("aarch64") || arch.equals("arm64")) && (os.contains("mac") || os.contains("darwin"));
+  }
+
   public static boolean supportsAvx2Core() {
     if (isTruthy(firstNonBlank(
       System.getProperty("hict.native.disableAvx2"),
@@ -130,6 +140,8 @@ public final class NativeCpuFeatures {
   }
 
   public static @NotNull List<String> preferredNativeVariantOrder(final @Nullable String rawLimit) {
+    // Darwin bundles the portable C++ baseline on Apple silicon under the existing generic resource name.
+    if (isMacArm64()) return List.of("generic");
     final var limit = normalizeNativeVariantLimit(rawLimit);
     final var result = new ArrayList<String>(3);
     final var allowAvx512 = limit.equals("auto") || limit.equals("avx512");

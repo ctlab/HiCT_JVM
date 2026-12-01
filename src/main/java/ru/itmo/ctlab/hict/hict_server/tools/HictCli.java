@@ -521,13 +521,6 @@ public class HictCli implements Runnable {
     }
 
     private void smokeHictNativeIfSupported(final List<String> failures) {
-      final var arch = System.getProperty("os.arch", "").toLowerCase(java.util.Locale.ROOT);
-      if (arch.equals("aarch64") || arch.equals("arm64")) {
-        if (!quiet) {
-          System.out.println("HiCT native processing: skipped on ARM runner unless an ARM native-processing payload is selected");
-        }
-        return;
-      }
       if (!hasBundledHictNativeResource()) {
         if (!quiet) {
           System.out.println("HiCT native processing: not bundled for this runtime platform; skipping");

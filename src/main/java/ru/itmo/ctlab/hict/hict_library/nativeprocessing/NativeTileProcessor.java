@@ -444,7 +444,8 @@ final class NativeTileProcessor {
         lastFailure = err.getMessage();
       }
     }
-    return LoadReport.failed("HiCT native processing library is not available: " + lastFailure);
+    return LoadReport.failed("HiCT native processing library is not available: "
+      + (lastFailure.isBlank() ? resourceReport.reason() : resourceReport.reason() + "; " + lastFailure));
   }
 
   private static @NotNull LoadReport tryLoadFromDirectory(final @NotNull Path directory,

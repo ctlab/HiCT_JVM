@@ -2203,7 +2203,7 @@ public final class HictLauncherGui {
     private boolean hasNativeProcessingMode(final NativeProcessingMode mode) {
       return switch (mode) {
         case JAVA -> true;
-        case SSE2 -> NativeCpuFeatures.supportsSse2Core()
+        case SSE2 -> NativeCpuFeatures.supportsNativeBaseline()
           && (NativeBackends.hasNativeLibraryOverride("hict_native_sse2", this::getFieldValue) || NativeBackends.hasBundledNativeLibrary("hict_native_sse2"));
         case AVX2 -> NativeCpuFeatures.supportsAvx2Core()
           && (NativeBackends.hasNativeLibraryOverride("hict_native", this::getFieldValue) || NativeBackends.hasBundledNativeLibrary("hict_native"));
@@ -2220,7 +2220,7 @@ public final class HictLauncherGui {
     }
 
     private String sse2UnavailableReason() {
-      if (!NativeCpuFeatures.supportsSse2Core()) {
+      if (!NativeCpuFeatures.supportsNativeBaseline()) {
         return "Generic backend unavailable on this CPU/JVM";
       }
       if (!NativeBackends.hasNativeLibraryOverride("hict_native_sse2", this::getFieldValue) && !NativeBackends.hasBundledNativeLibrary("hict_native_sse2")) {
