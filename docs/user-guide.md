@@ -160,10 +160,11 @@ remains explicitly identified when ordinary sidebar controls cannot rewrite it.
 
 Open **View → Layers…** or click the **Layers** chip. Use **Add** to open a
 contact map, choose processed data, open a dotplot or compare two Hi-C layers.
-HiCT supports up to eight layers. Use the eye to hide a layer, drag its handle
-to change the order, or double-click to open **Layer properties**. There you
-can rename it and change its placement, opacity and blend mode. Cancel restores
-the previous appearance. The × removes the layer and offers Undo. The file stays
+HiCT supports up to eight layers. Use the eye to hide a layer. Drag a row to
+the drop line to change the drawing order. Press Escape during the drag to
+cancel. Click the gear or double-click a row to open **Layer properties**. There
+you can rename the layer and change its placement, opacity and blend mode.
+Cancel restores the previous appearance. The × removes the layer and offers Undo. The file stays
 in the data folder.
 
 The pinned assembly layer supplies the editing coordinates. The other maps can
@@ -177,10 +178,28 @@ result joins the Layers panel unless you chose to save it without displaying it.
 Extending a result updates that layer in place. **Comparison of two Hi-C layers…**
 uses each map's own normalization before computing the log ratio or difference.
 
+Select a layer and open **Visualization** for its range, histogram and colour
+curve. **Fit levels** uses that layer’s visible tiles. New Dotplot layers use
+Black and new ModDotPlot layers use Blue–Yellow–Red. Choose a colour map in
+**Colours**, or choose **Custom…** to edit two to five stops. Click a swatch to
+change its colour or alpha, drag a stop to move it, use **+** to add one, or
+right-click a stop to remove it. Click **Apply** to update the map. Saved
+visualization presets are available for other layers of the same kind.
+
+**View → Rendering pipeline…** shows an output for each registered layer. Its
+standard controls and the sidebar edit the same settings. A custom chain makes
+the corresponding sidebar controls read-only. **Reset to standard** restores
+the last standard settings. The **Layer stack** in the editor shows the drawing
+order, opacity, blend and placement. Click an entry to select its layer.
+
+Turn on **Layer resolutions** in **View → Info settings… → Advanced**. Open
+**More…** in the Info overlay and hover over the map. Each visible layer shows
+the tile’s resolution, how it was produced, its state and the server time.
+
 Alt+1 through Alt+8 toggles the layers from the top. Alt+0 toggles borders and
 labels. Alt+Up or Alt+Down selects a layer. Add Shift to move it. Delete removes
 the selected layer when the list has focus. **Save session…** keeps the file
-references and layer settings. Use **Include layer legend** in Export figure to
+references, layer order, colour maps and rendering chains. Use **Include layer legend** in Export figure to
 include the visible layers in the saved figure.
 
 ## Sequence and analysis
