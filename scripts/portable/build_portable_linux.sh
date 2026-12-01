@@ -473,16 +473,19 @@ if [[ -x "${RUN_PATH}" ]]; then
   }
   trap cleanup_run_smoke_test EXIT
   mkdir -p "${RUN_SMOKE_TEST_DIR}/data" "${RUN_SMOKE_TEST_DIR}/cache" "${RUN_SMOKE_TEST_DIR}/tmp"
+  # Portable launches prefer a cache beside the runfile, so use the scratch directory.
+  RUN_SMOKE_PATH="${RUN_SMOKE_TEST_DIR}/${RUN_PATH##*/}"
+  ln "${RUN_PATH}" "${RUN_SMOKE_PATH}" 2>/dev/null || cp -p "${RUN_PATH}" "${RUN_SMOKE_PATH}"
   perl -e 'alarm shift @ARGV; exec @ARGV or die $!' 600 env \
     DATA_DIR="${RUN_SMOKE_TEST_DIR}/data" \
     HICT_PORTABLE_DATA_DIR="${RUN_SMOKE_TEST_DIR}/data" \
     XDG_CACHE_HOME="${RUN_SMOKE_TEST_DIR}/cache" \
     TMPDIR="${RUN_SMOKE_TEST_DIR}/tmp" \
     HICT_LAUNCHER_MODE=cli \
-    "${RUN_PATH}" check-toolchains --require-hdf5-native --check-available-natives --quiet
+    "${RUN_SMOKE_PATH}" check-toolchains --require-hdf5-native --check-available-natives --quiet
   if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
     XDG_CACHE_HOME="${RUN_SMOKE_TEST_DIR}/cache" TMPDIR="${RUN_SMOKE_TEST_DIR}/tmp" \
-      python3 "${SCRIPT_DIR}/check_packaged_server.py" "${RUN_PATH}" "${VERSION}"
+      python3 "${SCRIPT_DIR}/check_packaged_server.py" "${RUN_SMOKE_PATH}" "${VERSION}"
   fi
   rm -rf "${RUN_SMOKE_TEST_DIR}"
   trap - EXIT
