@@ -649,9 +649,11 @@ def main():
 
             def read_fields():
                 return overlay.evaluate("""overlay => Array.from(overlay.firstElementChild.childNodes)
-                    .filter(node => node.nodeType === Node.TEXT_NODE)
-                    .map(node => node.textContent.trim()).filter(Boolean)""")
+                    .map(node => node.nodeType === Node.TEXT_NODE ? node.textContent.trim()
+                        : node.matches?.(".hict-layer-resolutions") ? "Layer resolutions" : "")
+                    .filter(Boolean)""")
 
+            expect(overlay.locator(".hict-layer-resolutions .hict-layer-resolution")).to_have_count(1)
             baseline = read_fields()
             assert len(baseline) == len(fields), (baseline, fields)
             for index, field in enumerate(fields):

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep built-in Hi-C presets, zoom scaling and coverage normalization available in named layer settings. Preserve preset drafts during loading and support Escape in the layer pipeline editor.
+
 - Open the matching editor when an existing rendering graph was enabled by the API.
 
 - Preserve the original controls on a standalone map and add Linear and Log2 to the per-layer displayed signal controls.

@@ -131,7 +131,16 @@ def run(args):
                 l.restoreViewPosition({centerBp:[bp+.5,bp+.5],resolution:resolution/l.coordinateBaseBp});
                 m.getMap().renderSync();
             }""", bp)
-            check.settle()
+            page.wait_for_function("""([scale, ids]) => {
+                const m = window.__hictBenchmark.manager(), l = m.viewAndLayersManager;
+                const map = m.getMap(), view = map.getView();
+                if (view.getAnimating()) return false;
+                map.renderSync();
+                const entries = l.inspectLayersAt(view.getCenter());
+                return ids.every(id => entries.some(entry => entry.layer.id === id
+                    && entry.state === "loaded"
+                    && (entry.sample?.metadata?.path === "sequence-bp") === (scale < 1)));
+            }""", arg=[bp[0], list(both.values())])
 
         def observe(phase, reversed_one, original):
             expected = MOVED_ONE if reversed_one else ONE

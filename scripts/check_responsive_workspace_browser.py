@@ -296,17 +296,18 @@ def main():
                     dialog.wait_for(state="hidden")
                     check.layer_row(primary).locator(".thumb").click()
                     check.settle()
-                    page.locator("#normalization-mode").select_option("none")
-                    page.locator("#signal-transform-linear").click()
-                    details = page.locator("#signal-advanced")
+                    settings = page.locator(".layer-settings")
+                    settings.get_by_label("Normalization", exact=True).select_option("none")
+                    settings.get_by_role("group", name="Displayed signal").get_by_role("button", name="Linear", exact=True).click()
+                    details = settings.locator("details.hict-advanced")
                     if details.get_attribute("open") is None:
                         details.locator("summary").click()
-                    page.locator("#scaling-across-zoom").select_option("none")
+                    settings.get_by_label("Scaling across zoom", exact=True).select_option("none")
                     page.get_by_label("Lower signal threshold", exact=True
                     ).fill("0")
                     page.get_by_label("Upper signal threshold", exact=True
                     ).fill("11")
-                    page.locator("#gradient-apply-button").click()
+                    settings.get_by_role("button", name="Apply", exact=True).click()
                     check.settle()
                     page.locator(".navbar-bar .navbar-nav").get_by_role(
                         "link", name="View", exact=True
@@ -407,16 +408,20 @@ def main():
 
                     def change_range(index=index, width=width):
                         before = pixel("before-" + str(width))
+                        threshold = 22 if index % 2 == 0 else 44
                         upper = page.get_by_label("Upper signal threshold", exact=True
                         )
-                        upper.fill(str(22 + index * 11))
-                        page.locator("#gradient-apply-button").click()
+                        upper.fill(str(threshold))
+                        settings = page.locator(".layer-settings")
+                        with page.expect_response("**/set_visualization_options?*") as applied:
+                            settings.get_by_role("button", name="Apply", exact=True).click()
+                        assert applied.value.ok, applied.value.text()
                         check.settle()
                         options = page.request.post(
-                            api.url + "/get_visualization_options", data={}
+                            applied.value.url.replace("/set_visualization_options", "/get_visualization_options"), data={}
                         ).json()
                         assert (
-                            options["colormap"]["maxSignal"] == 22 + index * 11
+                            options["colormap"]["maxSignal"] == threshold
                         ), options
                         check.settle()
                         after = pixel("after-" + str(width))

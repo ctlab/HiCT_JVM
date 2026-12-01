@@ -183,7 +183,18 @@ with h5py.File(sys.argv[1],'r+') as f:
                         control.click();check.settle()
                     check.step('map-layer-action-opens-and-focuses-the-existing-sidebar',layers)
                     check.layer_row('tiny-weighted.hict.hdf5').locator('.thumb').click()
-                    page.get_by_role('combobox',name='Visualization preset',exact=True).select_option(label='Red on black');check.settle()
+                    layer_settings = page.locator('.layer-settings')
+                    layer_apply = layer_settings.get_by_role('button', name='Apply', exact=True)
+                    layer_normalization = layer_settings.get_by_label('Normalization', exact=True)
+                    layer_settings.get_by_role('combobox',name='Visualization preset',exact=True).select_option(label='Red on black')
+                    expect(layer_settings.get_by_label('Upper signal threshold', exact=True)).to_have_value('1')
+                    with page.expect_response("**/set_visualization_options?*") as applied:
+                        layer_apply.click()
+                    assert applied.value.ok, applied.value.text()
+                    colormap = applied.value.json()["colormap"]
+                    assert colormap["startColorRGBAString"].replace(" ", "").startswith("rgba(0,0,0,"), colormap
+                    expect(page.locator(".interactive-workspace_corner_tracks_ruler")).to_have_css("background-color", "rgb(0, 0, 0)")
+                    check.settle()
                     def geometry_matches():
                         page.wait_for_function("""()=>{const m=window.__hictBenchmark.manager(),t=m.getMap().getTargetElement(),s=m.getMap().getSize();return s[0]===t.clientWidth&&s[1]===t.clientHeight&&['horizontal','vertical'].every(a=>{const h=document.querySelector('#'+a+'-igv-track-div'),c=h?.querySelector('canvas');return c&&c.width===h.clientWidth&&c.height===h.clientHeight;});}""")
                         return page.evaluate("""()=>{const m=window.__hictBenchmark.manager();return {map:m.getMap().getSize(),corners:['.interactive-workspace_corner_tracks_ruler','.interactive-workspace_corner_ruler_tracks'].map(s=>getComputedStyle(document.querySelector(s)).backgroundColor),axes:['horizontal','vertical'].map(a=>{const h=document.querySelector('#'+a+'-igv-track-div'),c=h.querySelector('canvas'),ctx=c.getContext('2d');const pts=a==='horizontal'?[[5,c.height-3],[Math.floor(c.width/2),c.height-3],[c.width-5,c.height-3]]:[[c.width-3,5],[c.width-3,Math.floor(c.height/2)],[c.width-3,c.height-5]];return {axis:a,host:[h.clientWidth,h.clientHeight],canvas:[c.width,c.height],pixels:pts.map(p=>Array.from(ctx.getImageData(...p,1,1).data))};})};}""")
@@ -211,7 +222,8 @@ with h5py.File(sys.argv[1],'r+') as f:
                         box=vertical.bounding_box();page.mouse.move(box['x']+2,box['y']+2);page.mouse.down();page.mouse.move(box['x']+22,box['y']+2);page.evaluate("window.dispatchEvent(new Event('blur'))");page.mouse.up();geometry_matches();assert page.evaluate('document.body.style.cursor')==''
                     check.step('three-panel-sizes-dark-edge-pixels-keyboard-and-blur-cleanup',resizes)
                     def weight_sources():
-                        page.locator('#normalization-mode').select_option('sqrt')
+                        layer_normalization.select_option('sqrt')
+                        layer_apply.click()
                         page.wait_for_function("window.__hictBenchmark.manager().networkManager.requestManager.getNormalizationWeightsMode('PRIMARY')==='SQRT_COVERAGE'")
                         assert json.loads(api.http('/normalization/coverage/status', {'source': 'SECONDARY'}))['mode'] == 'FILE'
                         check.settle();manager();dialog.get_by_label('Add track',exact=True).select_option('weights')
@@ -244,7 +256,7 @@ with h5py.File(sys.argv[1],'r+') as f:
                             coverage_oracle[source]=queries
                         coverage_oracle.update(rowSums=row_sums,total=total,scale=scale,weights=actual_weights)
                         explanation=page.locator('.coverage-explanation');summary=explanation.locator('summary')
-                        expect(page.locator('#normalization-help')).to_be_visible()
+                        expect(layer_settings.get_by_text('Total contacts means', exact=False)).to_be_visible()
                         summary.focus();page.keyboard.press('Enter');expect(explanation).to_have_attribute('open','')
                         for width,height in [(1440,1000),(800,600)]:
                             page.set_viewport_size({'width':width,'height':height});explanation.scroll_into_view_if_needed()
@@ -252,7 +264,9 @@ with h5py.File(sys.argv[1],'r+') as f:
                             page.screenshot(path=str(out/f'coverage-explanation-{width}.png'))
                         summary.focus();page.keyboard.press('Enter');expect(explanation).not_to_have_attribute('open','')
                         page.set_viewport_size({'width':1440,'height':1000})
-                        page.screenshot(path=str(out/'coverage-map.png'));page.locator('#normalization-mode').select_option('file')
+                        page.screenshot(path=str(out/'coverage-map.png'))
+                        layer_normalization.select_option('file')
+                        layer_apply.click()
                         expect(explanation).to_have_count(0)
                         page.wait_for_function("window.__hictBenchmark.manager().networkManager.requestManager.getNormalizationWeightsMode('PRIMARY')==='FILE'")
                         assert json.loads(api.http('/normalization/coverage/status', {'source': 'SECONDARY'}))['mode'] == 'SQRT_COVERAGE'

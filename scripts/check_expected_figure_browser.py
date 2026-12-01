@@ -162,7 +162,7 @@ def main():
                 )
                 check.settle()
                 for mode in ("EXPECTED", "OBSERVED_OVER_EXPECTED"):
-                    page.locator('select:has(option[value="EXPECTED"])').select_option(
+                    page.get_by_label("Signal display", exact=True).select_option(
                         mode
                     )
                     page.evaluate(
@@ -262,7 +262,7 @@ def main():
                 )
                 check.settle()
                 for mode in ("EXPECTED", "OBSERVED_OVER_EXPECTED"):
-                    page.locator('select:has(option[value="EXPECTED"])').select_option(
+                    page.get_by_label("Signal display", exact=True).select_option(
                         mode
                     )
                     page.evaluate(
@@ -323,7 +323,7 @@ def main():
                     "()=>window.__hictBenchmark.manager().viewAndLayersManager.isSequenceScale"
                 )
                 for mode in ("EXPECTED", "OBSERVED_OVER_EXPECTED"):
-                    page.locator('select:has(option[value="EXPECTED"])').select_option(
+                    page.get_by_label("Signal display", exact=True).select_option(
                         mode
                     )
                     page.evaluate(
@@ -358,12 +358,18 @@ def main():
                     close()
                     check.settle()
                 # Record actual prepared coverage weights, not just applyWeights=true.
-                mode_control = page.locator('select:has(option[value="EXPECTED"])')
+                mode_control = page.get_by_label("Signal display", exact=True)
                 mode_control.select_option("OBSERVED")
                 page.evaluate(
                     "async()=>await window.__hictBenchmark.manager().visualizationManager.waitForPendingOptionRequests()"
                 )
-                page.locator("#normalization-mode").select_option("sqrt")
+                legacy_normalization = page.locator("#normalization-mode")
+                if legacy_normalization.is_visible():
+                    legacy_normalization.select_option("sqrt")
+                else:
+                    settings = page.locator(".layer-settings")
+                    settings.get_by_label("Normalization", exact=True).select_option("sqrt")
+                    settings.get_by_role("button", name="Apply", exact=True).click()
                 page.wait_for_function(
                     """async url=>{
                     const r=await fetch(url+'/normalization/coverage/status',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});

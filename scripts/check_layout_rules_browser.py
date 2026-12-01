@@ -46,7 +46,7 @@ def check_layout(page, check, args):
 
     def normalization_field():
         select = page.get_by_role("combobox", name="Normalization", exact=True)
-        select.scroll_into_view_if_needed()
+        select.evaluate("select => select.scrollIntoView({block: 'center'})")
         expect(select).to_be_in_viewport(ratio=1)
         assert select.evaluate("""select => {
             const label = select.labels[0].getBoundingClientRect();
@@ -58,7 +58,9 @@ def check_layout(page, check, args):
                 && Math.abs(control.width - field.width) <= 1
                 && document.elementFromPoint(control.x + control.width / 2, control.y + control.height / 2) === select;
         }""")
-        expect(page.locator("#gradient-apply-button")).to_be_in_viewport(ratio=1)
+        apply = page.locator("#gradient-apply-button:visible, .layer-settings .layer-apply:visible")
+        apply.scroll_into_view_if_needed()
+        expect(apply).to_be_in_viewport(ratio=1)
 
     check.step("normalization-label-above-full-width-field", normalization_field)
 
