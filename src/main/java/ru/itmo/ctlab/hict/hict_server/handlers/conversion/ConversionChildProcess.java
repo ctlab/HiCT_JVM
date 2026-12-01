@@ -3,15 +3,12 @@ package ru.itmo.ctlab.hict.hict_server.handlers.conversion;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
 import ru.itmo.ctlab.hict.hict_library.converters.HictToMcoolConverter;
 import ru.itmo.ctlab.hict.hict_library.converters.McoolToHictConverter;
-import ru.itmo.ctlab.hict.hict_server.jobs.JobArtifacts;
 import ru.itmo.ctlab.hict.hict_server.tools.ConversionCliLauncher;
 import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
 
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AccessDeniedException;
-import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -24,7 +21,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /** Runs a server conversion with a private heap and HDF5 library. */
 public final class ConversionChildProcess {
@@ -38,7 +34,7 @@ public final class ConversionChildProcess {
 
   public static void run(ConversionDirection direction, ConversionOptions options, HictkLoadOptions load,
                          Consumer<String> logger, Consumer<Process> processSink,
-                         BooleanSupplier cancelled) throws Exception {
+                         BooleanSupplier cancelled, ConversionScratch scratchFiles) throws Exception {
     checkCancelled(cancelled);
     final var requested = options.exportSettings().memoryLimitBytes();
     long budget = requested != null ? requested : direction == ConversionDirection.HICT_TO_MCOOL
@@ -46,54 +42,14 @@ public final class ConversionChildProcess {
     // The CLI accepts "unlimited". Use the current JVM's heap limit as its finite job budget.
     if (budget == Long.MAX_VALUE) budget = Runtime.getRuntime().maxMemory();
     long heapBytes = Math.addExact(budget, HEAP_OVERHEAD);
-    var scratch = Files.createTempDirectory("hict-conversion-");
-    try {
-      Path exportScratch = direction == ConversionDirection.HICT_TO_MCOOL ? createExportScratch() : null;
-      try {
-        var command = command(direction, options, load, heapBytes, scratch,
-          exportScratch == null ? scratch : exportScratch);
-        var builder = new ProcessBuilder(command).redirectErrorStream(true);
-        builder.environment().put("HICT_CONVERSION_CHILD", "1");
-        checkCancelled(cancelled);
-        runProcess(builder, logger, processSink, cancelled);
-      } finally {
-        removeScratch(exportScratch);
-      }
-    } finally {
-      removeScratch(scratch);
-    }
-  }
-
-  private static void removeScratch(Path directory) throws IOException {
-    // The Windows loader or disk scanner can briefly retain a DLL after process exit.
-    // Clear and restore the cancellation interrupt so it cannot skip scratch cleanup.
-    boolean restoreInterrupt = Thread.interrupted();
-    try {
-      for (int attempt = 0; ; attempt++) {
-        try {
-          JobArtifacts.remove(directory);
-          return;
-        } catch (AccessDeniedException | DirectoryNotEmptyException blocked) {
-          if (attempt == 6) throw blocked;
-          try {
-            Thread.sleep(25L * (attempt + 1));
-          } catch (InterruptedException interrupted) {
-            restoreInterrupt = true;
-          }
-        }
-      }
-    } finally {
-      if (restoreInterrupt) Thread.currentThread().interrupt();
-    }
-  }
-
-  private static Path createExportScratch() throws IOException {
-    // Respect the configured spool filesystem and reclaim partial runs even after a native crash.
-    var root = Stream.of(System.getProperty("hict.export.tmpdir"), System.getProperty("hict.export.tmpDir"),
-      System.getenv("HICT_EXPORT_TMPDIR"), System.getenv("TMPDIR"))
-      .filter(value -> value != null && !value.isBlank()).findFirst();
-    if (root.isEmpty()) return null;
-    return Files.createTempDirectory(Files.createDirectories(Path.of(root.get())), "hict-export-");
+    var scratch = scratchFiles.create(ConversionScratch.runtimeRoot(), "hict-conversion-");
+    Path spoolRoot = direction == ConversionDirection.HICT_TO_MCOOL ? ConversionScratch.exportRoot() : null;
+    Path exportScratch = spoolRoot == null ? scratch : scratchFiles.create(spoolRoot, "hict-export-");
+    var command = command(direction, options, load, heapBytes, scratch, exportScratch);
+    var builder = new ProcessBuilder(command).redirectErrorStream(true);
+    builder.environment().put("HICT_CONVERSION_CHILD", "1");
+    checkCancelled(cancelled);
+    runProcess(builder, logger, processSink, cancelled);
   }
 
   private static List<String> command(ConversionDirection direction, ConversionOptions options,

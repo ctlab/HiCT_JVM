@@ -32,11 +32,15 @@ class ConversionChildProcessTest {
   private final String originalClassPath = System.getProperty("java.class.path");
   private final String originalBudget = System.getProperty(BUDGET);
   private String jobId;
+  private volatile boolean blockCleanup;
 
   @BeforeEach
   void start() throws Exception {
     System.setProperty(BUDGET, Long.toString(256L << 20));
     api.tempDataDir = Files.createDirectory(temp.resolve("data with spaces"));
+    api.conversionHandlers = v -> new ru.itmo.ctlab.hict.hict_server.handlers.conversion.LockedScratchConversionHandler(v,
+      () -> blockCleanup && Files.isRegularFile(api.tempDataDir.resolve("result.hict.hdf5")),
+      () -> blockCleanup);
     api.startValidationServer();
   }
 
@@ -101,6 +105,18 @@ class ConversionChildProcessTest {
         if (check.isAlive()) check.destroyForcibly();
       }
     }
+  }
+
+  @Test
+  void lockedScratchDoesNotDiscardPublishedOutput() throws Exception {
+    blockCleanup = true;
+    ReinforcementHdf5Fixture.create(api.tempDataDir, "input", List.of(4L, 10L));
+    submit("input.mcool");
+    var job = await(j -> TERMINAL.contains(j.getString("status")), 30);
+    assertEquals("finished", job.getString("status"), job.encode());
+    assertTrue(Files.isRegularFile(api.tempDataDir.resolve("result.hict.hdf5")));
+    assertTrue(job.getJsonArray("logs").stream().anyMatch(line ->
+      line.toString().contains("Cleanup will retry in the background")), job.encode());
   }
 
   private static long[][] fixtureCounts(ChunkedFile file, long resolution) {

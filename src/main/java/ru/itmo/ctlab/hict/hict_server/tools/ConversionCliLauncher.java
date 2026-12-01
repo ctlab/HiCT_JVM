@@ -130,9 +130,8 @@ public class ConversionCliLauncher {
   }
 
   private static void printJobError(Throwable failure) {
-    final var message = failure.getMessage();
-    System.err.println("ERROR: " + (message == null || message.isBlank()
-      ? failure.getClass().getSimpleName() : message.replace('\n', ' ').replace('\r', ' ')));
+    final var message = ru.itmo.ctlab.hict.hict_server.handlers.conversion.ConversionScratch.describe(failure);
+    System.err.println("ERROR: " + message.replace('\n', ' ').replace('\r', ' '));
     System.err.flush();
   }
 

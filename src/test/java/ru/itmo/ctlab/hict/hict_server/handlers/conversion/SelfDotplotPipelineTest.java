@@ -92,48 +92,50 @@ class SelfDotplotPipelineTest {
     final var logs = new ArrayList<String>();
     final var converters = new ArrayList<Process>();
     final var javaCommand = ProcessHandle.current().info().command().orElseThrow();
-    final var output = new SelfDotplotPipeline().generate(
-      new SelfDotplotPipeline.Options(
-        fasta,
-        tempDir,
-        "tiny.self",
-        25,
-        "50,100",
-        null,
-        null,
-        17,
-        5,
-        40,
-        false,
-        0,
-        1,
-        2,
-        true,
-        true,
-        25,
-        10,
-        "",
-        "minimap2"
-      ),
-      toolchain,
-      logs::add,
-      process -> {
-        if (process != null && process.info().command().filter(javaCommand::equals).isPresent()) {
-          converters.add(process);
-        }
-      },
-      () -> false
-    );
+    try (var scratch = new ConversionScratch(logs::add)) {
+      final var output = new SelfDotplotPipeline().generate(
+        new SelfDotplotPipeline.Options(
+          fasta,
+          tempDir,
+          "tiny.self",
+          25,
+          "50,100",
+          null,
+          null,
+          17,
+          5,
+          40,
+          false,
+          0,
+          1,
+          2,
+          true,
+          true,
+          25,
+          10,
+          "",
+          "minimap2"
+        ),
+        toolchain,
+        logs::add,
+        process -> {
+          if (process != null && process.info().command().filter(javaCommand::equals).isPresent()) {
+            converters.add(process);
+          }
+        },
+        () -> false, scratch
+      );
 
-    assertTrue(Files.isRegularFile(output));
-    assertTrue(Files.size(output) > 0L);
-    assertEquals(1, converters.size(), "The generated Cooler must be imported by a separate JVM");
-    assertFalse(converters.getFirst().isAlive());
-    assertTrue(logs.stream().anyMatch(line -> line.contains("Overall progress:")));
-    assertTrue(logs.stream().anyMatch(line -> line.startsWith("HICT_STAGE stage=import_hict ")
-      && line.endsWith("detail=Importing .mcool into HiCT")));
-    try (var reader = ch.systemsx.cisd.hdf5.HDF5Factory.openForReading(output.toFile())) {
-      assertEquals(java.util.Set.of("25", "50", "100"), java.util.Set.copyOf(reader.object().getGroupMembers("/resolutions")));
+      assertTrue(Files.isRegularFile(output));
+      assertTrue(Files.size(output) > 0L);
+      assertEquals(1, converters.size(), "The generated Cooler must be imported by a separate JVM");
+      assertFalse(converters.getFirst().isAlive());
+      assertTrue(logs.stream().anyMatch(line -> line.contains("Overall progress:")));
+      assertTrue(logs.stream().anyMatch(line -> line.startsWith("HICT_STAGE stage=import_hict ")
+        && line.endsWith("detail=Importing .mcool into HiCT")));
+      try (var reader = ch.systemsx.cisd.hdf5.HDF5Factory.openForReading(output.toFile())) {
+        assertEquals(java.util.Set.of("25", "50", "100"), java.util.Set.copyOf(reader.object().getGroupMembers("/resolutions")));
+      }
     }
   }
 

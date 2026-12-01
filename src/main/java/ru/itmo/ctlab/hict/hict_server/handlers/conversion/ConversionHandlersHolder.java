@@ -86,6 +86,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         this.vertx = vertx;
         this.clock = clock;
         this.freeSpaceProbe = freeSpaceProbe;
+        ConversionScratch.sweep();
     }
 
     @FunctionalInterface
@@ -935,6 +936,10 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         jobs.put(job.jobId, job);
     }
 
+    ConversionScratch createScratch(java.util.function.Consumer<String> logger) {
+        return new ConversionScratch(logger);
+    }
+
     private void runJob(final @NotNull ConversionJob job, final @NotNull ConversionOptions requestedOptions, final @NotNull ConversionJobGroup group) {
         if (!job.start()) {
             group.onJobFinished();
@@ -955,12 +960,12 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
 
         Path staging = null;
         String finalStatus = "failed";
-        try {
+        try (var scratch = createScratch(conversionLogger)) {
             staging = JobArtifacts.stage(job.outputPath.getParent(), job.jobId);
             final var options = requestedOptions.withOutputPath(staging.resolve(job.outputPath.getFileName()));
             job.workingOutputPath = options.outputPath();
             ConversionChildProcess.run(job.direction, options, job.loadOptions, conversionLogger,
-              job::trackProcess, job.cancelRequested::get);
+              job::trackProcess, job.cancelRequested::get, scratch);
             synchronized (job) {
                 if (job.cancelRequested.get()) throw new java.util.concurrent.CancellationException();
                 JobArtifacts.publish(vertx.sharedData().getLocalMap("hict_server"), options.outputPath(), job.outputPath, job.overwrite);
@@ -979,7 +984,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                 finalStatus = "cancelled";
                 job.error = "Cancelled";
             } else {
-                job.error = e.getMessage() == null ? e.toString() : e.getMessage();
+                job.error = ConversionScratch.describe(e);
                 job.appendLog("ERROR: " + job.error);
             }
         } finally {

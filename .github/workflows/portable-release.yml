@@ -637,6 +637,33 @@ jobs:
             "-PhictPackagedCodecBuildDirectory=$RUNNER_TEMP/packaged-codec-build" \
             "-PhictPackagedCodecJar=$jar"
 
+      - name: Set up Python for the converter gate
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install converter gate Python dependencies
+        run: python3 -m pip install numpy==2.2.6 h5py==3.14.0
+
+      - name: Check the packaged Linux converter
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          if [[ "${HICT_LINUX_ABI_MODE:-glibc217}" == "musl-static" ]]; then version+="-musl"; fi
+          python3 scripts/ci/check_packaged_converter.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-linux-x86_64" --output converter-gate
+
+      - name: Preserve failed Linux converter gate logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: converter-gate-linux-x86_64-${{ matrix.abi_mode }}${{ matrix.artifact_suffix }}
+          path: |
+            converter-gate/*.log
+            converter-gate/*.json
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
+
       - name: Build Linux AppImage on Ubuntu
         if: ${{ github.event_name == 'release' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_linux_appimage == 'true') }}
         env:
@@ -1294,6 +1321,35 @@ jobs:
           .\gradlew.bat testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Set up Python for the converter gate
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install converter gate Python dependencies
+        shell: pwsh
+        run: python -m pip install numpy==2.2.6 h5py==3.14.0
+
+      - name: Check the packaged Windows converter
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
+          $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
+          python scripts/ci/check_packaged_converter.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output converter-gate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Preserve failed Windows converter gate logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: converter-gate-windows-x86_64
+          path: |
+            converter-gate/*.log
+            converter-gate/*.json
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
+
       - name: Exercise both Windows packages with a redirected runtime
         shell: pwsh
         run: |
@@ -1656,6 +1712,32 @@ jobs:
           jar="${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-arm64/lib/hict.jar"
           ./gradlew testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
 
+      - name: Set up Python for the converter gate
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install converter gate Python dependencies
+        run: python3 -m pip install numpy==2.2.6 h5py==3.14.0
+
+      - name: Check the packaged macOS Apple Silicon converter
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          python3 scripts/ci/check_packaged_converter.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-arm64" --output converter-gate
+
+      - name: Preserve failed macOS Apple Silicon converter gate logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: converter-gate-darwin-arm64
+          path: |
+            converter-gate/*.log
+            converter-gate/*.json
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
+
       - name: Verify Apple Silicon per-user installation and app bundle
         run: |
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
@@ -1937,6 +2019,32 @@ jobs:
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           jar="${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-x86_64/lib/hict.jar"
           ./gradlew testPackagedChunkCodec -x copyWebUI "-PhictPackagedCodecJar=$jar"
+
+      - name: Set up Python for the converter gate
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install converter gate Python dependencies
+        run: python3 -m pip install numpy==2.2.6 h5py==3.14.0
+
+      - name: Check the packaged macOS Intel converter
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          python3 scripts/ci/check_packaged_converter.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-x86_64" --output converter-gate
+
+      - name: Preserve failed macOS Intel converter gate logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: converter-gate-darwin-x86_64
+          path: |
+            converter-gate/*.log
+            converter-gate/*.json
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
 
       - name: Verify Intel per-user installation and app bundle
         run: |

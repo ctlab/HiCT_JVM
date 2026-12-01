@@ -998,7 +998,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     var template = job.directory.resolve("fasta-template.hict.hdf5");
     job.thread = Thread.currentThread();
     ScheduledFuture<?> monitoring = null;
-    try {
+    try (var scratch = new ConversionScratch(job::log)) {
       job.checkCancelled();
       monitoring = startOverlayMonitoring(job);
       job.state = "preparing";
@@ -1008,7 +1008,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       java.util.function.BooleanSupplier stopped = () -> job.cancelled.get() || job.stopReason != null;
       FastaOnlyAssembly.write(scan, template, stopped, null,
         options -> ConversionChildProcess.run(ConversionDirection.MCOOL_TO_HICT, options, HictkLoadOptions.EMPTY,
-          job::log, job::setActiveProcess, stopped));
+          job::log, job::setActiveProcess, stopped, scratch));
       sourceStamp.check(fasta);
       stopOverlayMonitoring(job, monitoring);
       job.checkCancelled();
@@ -1035,7 +1035,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
           if (job.state.equals("failed")) {
             job.error = job.stopReason != null ? job.stopReason : failure instanceof OutOfMemoryError ? MEMORY_ERROR
               : failure instanceof HttpException http ? http.getPayload()
-              : Objects.toString(failure.getMessage(), failure.getClass().getSimpleName());
+              : ConversionScratch.describe(failure);
             job.log(job.error);
           }
           job.finished = System.currentTimeMillis();

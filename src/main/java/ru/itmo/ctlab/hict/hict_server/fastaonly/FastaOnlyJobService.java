@@ -27,6 +27,7 @@ package ru.itmo.ctlab.hict.hict_server.fastaonly;
 import ru.itmo.ctlab.hict.hict_server.jobs.BackgroundJob;
 import ru.itmo.ctlab.hict.hict_server.jobs.JobArtifacts;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.ConversionChildProcess;
+import ru.itmo.ctlab.hict.hict_server.handlers.conversion.ConversionScratch;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.ConversionDirection;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkLoadOptions;
 import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
@@ -152,7 +153,7 @@ public final class FastaOnlyJobService {
 
   private void run(final @NotNull Path dataDirectory, final @NotNull Request request, final @NotNull AtomicBoolean flag) {
     Path staging = null;
-    try {
+    try (var scratch = new ConversionScratch(message -> log.debug("[fasta-only] {}", message))) {
       final var root = dataDirectory.toRealPath();
       final var fasta = resolveInside(root, request.fastaFilename());
       if (!Files.isRegularFile(fasta)) {
@@ -184,7 +185,7 @@ public final class FastaOnlyJobService {
         FastaOnlyAssembly.write(scan, staging.resolve(output.getFileName()), flag::get,
           fraction -> update(0.6d + 0.4d * fraction, "Building the assembly"),
           options -> ConversionChildProcess.run(ConversionDirection.MCOOL_TO_HICT, options, HictkLoadOptions.EMPTY,
-            line -> log.debug("[fasta-only] {}", line), this::setActiveProcess, flag::get));
+            line -> log.debug("[fasta-only] {}", line), this::setActiveProcess, flag::get, scratch));
         if (layout != null) {
           Files.writeString(staging.resolve(agpPath.getFileName()), layout, StandardCharsets.UTF_8);
         }
@@ -214,7 +215,7 @@ public final class FastaOnlyJobService {
     } catch (final Throwable failure) {
       log.info("FASTA-only build failed: {}", failure.getMessage());
       synchronized (lock) {
-        final var message = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+        final var message = ConversionScratch.describe(failure);
         finishedAtMs = System.currentTimeMillis();
         status = new Status(State.FAILED, status.progress(), "Failed", message, null, null, null, 0, 0L, List.of(), false);
       }

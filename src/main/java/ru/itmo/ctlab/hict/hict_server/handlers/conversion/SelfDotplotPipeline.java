@@ -49,7 +49,8 @@ public final class SelfDotplotPipeline {
                                 final @NotNull ExternalToolchainManager.ResolvedToolchain toolchain,
                                 final @NotNull Consumer<String> logger,
                                 final @NotNull Consumer<Process> processSink,
-                                final @NotNull BooleanSupplier cancellationRequested) throws Exception {
+                                final @NotNull BooleanSupplier cancellationRequested,
+                                final @NotNull ConversionScratch scratch) throws Exception {
     if (toolchain.hictkCommand() == null) {
       throw new IllegalStateException("Dotplot generation requires bundled or configured hictk.");
     }
@@ -140,7 +141,8 @@ public final class SelfDotplotPipeline {
           });
         },
         processSink,
-        cancellationRequested
+        cancellationRequested,
+        scratch
       );
       checkCancelled(cancellationRequested);
       emitStage(logger, "import_hict", 1.0d, 1.0d, "Created " + hict.getFileName());
@@ -388,7 +390,7 @@ public final class SelfDotplotPipeline {
       writeAgpTransformedFasta(sequenceStore, sequenceIndex, agpObjects, outputFasta, logger, cancellationRequested);
       return outputFasta;
     } finally {
-      Files.deleteIfExists(sequenceStore);
+      deleteIfExists(sequenceStore, logger);
     }
   }
 

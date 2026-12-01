@@ -248,7 +248,7 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
     Path staging = null;
     ScheduledFuture<?> monitoring = null;
     String terminal = "finished";
-    try {
+    try (var scratch = new ConversionScratch(job::log)) {
       job.log("Starting integrated dotplot generation for " + job.sourcePath.getFileName());
       Files.createDirectories(job.outputDirectory);
       checkFreeDisk(job);
@@ -282,7 +282,8 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
         toolchain,
         job::log,
         job::setActiveProcess,
-        job.cancelRequested::get
+        job.cancelRequested::get,
+        scratch
       );
       stopMonitoring(job, monitoring);
       checkFreeDisk(job);
@@ -305,7 +306,7 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
     } catch (Exception | OutOfMemoryError e) {
       if (e instanceof OutOfMemoryError) job.stopReason = SequenceAnalysisHandlersHolder.MEMORY_ERROR;
       terminal = job.stopReason == null && job.cancelRequested.get() ? "cancelled" : "failed";
-      job.error = job.stopReason != null ? job.stopReason : e.getMessage() == null ? e.toString() : e.getMessage();
+      job.error = job.stopReason != null ? job.stopReason : ConversionScratch.describe(e);
       job.log("ERROR: " + job.error);
       log.warn("Dotplot job failed", e);
     } finally {

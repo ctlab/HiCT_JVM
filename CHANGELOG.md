@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Publish completed conversions before temporary-file cleanup. On Windows, reuse a versioned native DLL cache, retry locked scratch in the background, and remove retired files on the next start.
+
+- Qualify the packaged converter on Linux, Windows, and both macOS architectures with generated Cooler round trips. Check the pinned Borrelia map in the nightly workflow.
+
 - Show the map Info overlay over visible layers in the layer stack.
 
 - Fit the colour range of an additional contact map at sequence zoom.

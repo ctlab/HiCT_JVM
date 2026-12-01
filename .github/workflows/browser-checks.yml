@@ -49,6 +49,48 @@ jobs:
           python scripts/run_browser_checks.py --jar "${artifacts[0]}" \
             --webui src/main/resources/webui --webui-source build/webui/HiCT_WebUI \
             --output browser-results
+      - name: Read the nightly Borrelia fixture pin
+        id: borrelia
+        if: github.event_name == 'schedule'
+        run: |
+          jq -r '.examples[] | select(.id == "geo-borrelia") | .files[] | select(.id == "matrix") | "sha256=\(.sha256)\nurl=\(.url)"' src/main/resources/examples/hict-examples.json >> "$GITHUB_OUTPUT"
+      - name: Cache pinned nightly Cooler
+        if: github.event_name == 'schedule'
+        uses: actions/cache@v4
+        with:
+          path: nightly-fixtures/borrelia.mcool
+          key: borrelia-mcool-${{ steps.borrelia.outputs.sha256 }}
+      - name: Check the nightly Borrelia converter
+        if: github.event_name == 'schedule'
+        env:
+          BORRELIA_SHA256: ${{ steps.borrelia.outputs.sha256 }}
+          BORRELIA_URL: ${{ steps.borrelia.outputs.url }}
+        run: |
+          [[ "$BORRELIA_SHA256" =~ ^[a-f0-9]{64}$ && "$BORRELIA_URL" == https://* ]]
+          mkdir -p nightly-fixtures
+          fixture=nightly-fixtures/borrelia.mcool
+          if [[ ! -f "$fixture" ]]; then
+            if ! curl --fail --location --silent --show-error --retry 2 --max-time 45 "$BORRELIA_URL" -o "$fixture.part"; then
+              echo "::warning::Could not download the nightly Borrelia Cooler. Skipping this fixture."
+              exit 0
+            fi
+            printf '%s  %s\n' "$BORRELIA_SHA256" "$fixture.part" | sha256sum --check
+            mv "$fixture.part" "$fixture"
+          fi
+          printf '%s  %s\n' "$BORRELIA_SHA256" "$fixture" | sha256sum --check
+          mapfile -t jars < <(find build/libs -name '*-fat.jar' -type f)
+          test "${#jars[@]}" = 1
+          python scripts/ci/check_packaged_converter.py --nightly-jar "${jars[0]}" \
+            --borrelia "$fixture" --output nightly-converter
+      - name: Upload nightly converter logs
+        if: always() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@v6
+        with:
+          name: nightly-borrelia-converter
+          path: |
+            nightly-converter/*.log
+            nightly-converter/*.json
+          if-no-files-found: ignore
       - name: Upload browser logs and screenshots
         uses: actions/upload-artifact@v4
         if: always()

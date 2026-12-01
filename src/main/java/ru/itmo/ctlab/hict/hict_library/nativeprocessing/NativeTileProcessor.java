@@ -33,6 +33,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.channels.FileChannel;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import ru.itmo.ctlab.hict.hict_server.util.BuildVersion;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
@@ -485,22 +491,10 @@ final class NativeTileProcessor {
               lastFailure = "Bundled native processing library not found at " + resourcePath;
               continue;
             }
-            final var extractionDirectory = Files.createTempDirectory("hict-native-processing-");
-            final var extractedLibrary = extractionDirectory.resolve(mappedName);
-            Files.copy(legacyStream, extractedLibrary, StandardCopyOption.REPLACE_EXISTING);
-            extractedLibrary.toFile().deleteOnExit();
-            extractionDirectory.toFile().deleteOnExit();
-            System.load(extractedLibrary.toAbsolutePath().normalize().toString());
-            return loaded("bundled resource " + legacyResourcePath, nativeVersion());
+            return loadBundled(legacyStream, mappedName, legacyResourcePath);
           }
         }
-        final var extractionDirectory = Files.createTempDirectory("hict-native-processing-");
-        final var extractedLibrary = extractionDirectory.resolve(mappedName);
-        Files.copy(stream, extractedLibrary, StandardCopyOption.REPLACE_EXISTING);
-        extractedLibrary.toFile().deleteOnExit();
-        extractionDirectory.toFile().deleteOnExit();
-        System.load(extractedLibrary.toAbsolutePath().normalize().toString());
-        return loaded("bundled resource " + resourcePath, nativeVersion());
+        return loadBundled(stream, mappedName, resourcePath);
       } catch (final IOException err) {
         lastFailure = "Failed to extract bundled native processing library " + resourcePath + ": " + err.getMessage();
       } catch (final Throwable err) {
@@ -508,6 +502,54 @@ final class NativeTileProcessor {
       }
     }
     return LoadReport.failed(lastFailure.isBlank() ? "Bundled native processing library is not available" : lastFailure);
+  }
+
+  private static LoadReport loadBundled(InputStream stream, String name, String resource) throws IOException {
+    Path library;
+    if (System.getProperty("os.name", "").startsWith("Windows")) {
+      library = cachedWindowsLibrary(stream, name);
+    } else {
+      Path directory = Files.createTempDirectory("hict-native-processing-");
+      library = directory.resolve(name);
+      directory.toFile().deleteOnExit();
+      library.toFile().deleteOnExit();
+      Files.copy(stream, library);
+    }
+    System.load(library.toString());
+    return loaded("bundled resource " + resource + " at " + library, nativeVersion());
+  }
+
+  private static synchronized Path cachedWindowsLibrary(InputStream stream, String name) throws IOException {
+    String override = System.getProperty("hict.native.cache.dir");
+    String local = System.getenv("LOCALAPPDATA");
+    Path root = override != null && !override.isBlank()
+      ? Path.of(System.getProperty("java.io.tmpdir")).resolve(override)
+      : (local == null || local.isBlank()
+        ? Path.of(System.getProperty("user.home"), "AppData", "Local") : Path.of(local)).resolve("HiCT/native");
+    byte[] contents = stream.readAllBytes();
+    String digest;
+    try {
+      digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(contents));
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException(impossible);
+    }
+    Path directory = Files.createDirectories(root.toAbsolutePath().normalize()
+      .resolve(BuildVersion.version().replaceAll("[^a-zA-Z0-9._-]", "_").replaceFirst("^\\.+", "_"))
+      .resolve(digest));
+    Path library = directory.resolve(name);
+    try (var channel = FileChannel.open(directory.resolve("extract.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+         var lock = channel.lock()) {
+      if (!Files.isRegularFile(library)) {
+        Path pending = Files.createTempFile(directory, "native-", ".part");
+        try {
+          Files.write(pending, contents);
+          Files.move(pending, library, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+          Files.deleteIfExists(pending);
+        }
+      }
+    }
+    return library;
   }
 
   private static @Nullable String platformDirectory() {

@@ -1550,6 +1550,8 @@ class ApiHttpIntegrationTest {
     assertTrue(Files.exists(manual));
   }
 
+  java.util.function.Function<Vertx, ConversionHandlersHolder> conversionHandlers = ConversionHandlersHolder::new;
+
   void startValidationServer() throws Exception {
     startServerWithInfoAndFileHandlers(router -> {
       new ru.itmo.ctlab.hict.hict_server.history.AssemblyHistoryHandlersHolder(vertx, scheduler).addHandlersToRouter(router);
@@ -1587,7 +1589,7 @@ class ApiHttpIntegrationTest {
 
     new InfoHandlersHolder(vertx).addHandlersToRouter(router);
     new FSHandlersHolder(vertx).addHandlersToRouter(router);
-    new ConversionHandlersHolder(vertx).addHandlersToRouter(router);
+    conversionHandlers.apply(vertx).addHandlersToRouter(router);
     new FileOpHandlersHolder(vertx).addHandlersToRouter(router);
     new TileHandlersHolder(vertx).addHandlersToRouter(router);
     new ApiDocsHandlersHolder().addHandlersToRouter(router);
