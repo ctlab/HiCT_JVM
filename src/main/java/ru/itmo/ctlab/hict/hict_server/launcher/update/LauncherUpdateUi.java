@@ -1,6 +1,7 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.update;
 
 import com.formdev.flatlaf.ui.FlatEmptyBorder;
+import com.formdev.flatlaf.util.UIScale;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
 
@@ -13,6 +14,7 @@ import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JDialog;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -25,6 +27,7 @@ import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.FlowLayout;
+import java.awt.GridLayout;
 import java.awt.Font;
 import java.awt.Toolkit;
 import java.awt.Window;
@@ -458,10 +461,36 @@ public final class LauncherUpdateUi {
 
   private RestartChoice restartChoice() {
     if (!host.mapOpen()) return RestartChoice.DISCARD;
-    String[] options = {"Save session and restart", "Restart without saving", "Cancel"};
-    int choice = JOptionPane.showOptionDialog(owner, "HiCT will restart. Save the session first?", "Restart HiCT",
-      JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options, options[0]);
-    return choice == 0 ? RestartChoice.SAVE : choice == 1 ? RestartChoice.DISCARD : RestartChoice.CANCEL;
+    var dialog = new JDialog(owner, "Restart HiCT", java.awt.Dialog.ModalityType.APPLICATION_MODAL);
+    var choice = new java.util.concurrent.atomic.AtomicReference<>(RestartChoice.CANCEL);
+    var save = button("Save session and restart", () -> {
+      choice.set(RestartChoice.SAVE);
+      dialog.dispose();
+    });
+    var discard = button("Restart without saving", () -> {
+      choice.set(RestartChoice.DISCARD);
+      dialog.dispose();
+    });
+    var cancel = button("Cancel", dialog::dispose);
+    var row = buttons(save, discard, cancel);
+    int rowWidth = Math.min(UIScale.scale(476),
+      LauncherSizing.workArea(owner).width * 9 / 10 - UIScale.scale(24));
+    if (row.getPreferredSize().width > rowWidth)
+      row.setLayout(new GridLayout(0, 1, 0, UIScale.scale(3)));
+    var content = new JPanel(new BorderLayout(0, UIScale.scale(4)));
+    content.setBorder(new FlatEmptyBorder(10, 12, 8, 12));
+    content.add(text("HiCT will restart. Save the session first?"), BorderLayout.NORTH);
+    content.add(row, BorderLayout.SOUTH);
+    dialog.setContentPane(content);
+    dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+    dialog.getRootPane().setDefaultButton(save);
+    dialog.getRootPane().registerKeyboardAction(ignored -> dialog.dispose(),
+      javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_IN_FOCUSED_WINDOW);
+    float ownerSize = LauncherSizing.currentSize();
+    LauncherSizing.fit(dialog, owner, 500, ownerSize, true);
+    dialog.setVisible(true);
+    LauncherSizing.apply(ownerSize);
+    return choice.get();
   }
 
   private void install(boolean forUser) {

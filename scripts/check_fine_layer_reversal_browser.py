@@ -147,7 +147,7 @@ def client_metrics(timings, requests, tiles):
 
 def run(url, api, evidence, snapshot, start, border, check_limits=False, synthetic=False,
         capture_diagnostics=False, *, client_profile=None, scenario="C", enforce_client_limits=True,
-        sample_cpu=True):
+        sample_cpu=True, capture_timeline=False):
     evidence.mkdir(parents=True, exist_ok=True)
     tiles, zooms, browser_timings = [], [], {}
     starts = {}
@@ -216,10 +216,28 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             return page.evaluate("""([scale, x, y, synchronous]) => {
                 const manager = window.__hictBenchmark.manager();
                 const layers = manager.viewAndLayersManager;
-                layers.restoreViewPosition({centerBp:[x+.5,y+.5], resolution:scale / layers.coordinateBaseBp});
-                if (synchronous) manager.getMap().renderSync();
+                const map = manager.getMap();
+                const targetResolution = scale / layers.coordinateBaseBp;
+                if (synchronous) {
+                    layers.restoreViewPosition({centerBp:[x+.5,y+.5], resolution:targetResolution});
+                    map.renderSync();
+                } else {
+                    // Use the same coordinate transition and incremental View operations as navigation.
+                    // Restoring a session on every gesture also schedules a second fit after DOM layout.
+                    const activeView = map.getView();
+                    if (activeView.getResolution() !== targetResolution) {
+                        layers.transitionDisplayGrid(targetResolution);
+                        activeView.adjustResolution(targetResolution / activeView.getResolution());
+                    }
+                    const descriptor = layers.currentViewState.resolutionDesciptor;
+                    const holder = manager.contigDimensionHolder;
+                    const current = activeView.getCenter();
+                    const targetX = holder.getFractionalPxOfBp(x + .5, descriptor.bpResolution) * descriptor.pixelResolution;
+                    const targetY = -holder.getFractionalPxOfBp(y + .5, descriptor.bpResolution) * descriptor.pixelResolution;
+                    activeView.adjustCenter([targetX - current[0], targetY - current[1]]);
+                }
                 const view = layers.captureViewPosition();
-                const renderedLayers = manager.getMap().getLayers().getArray()
+                const renderedLayers = map.getLayers().getArray()
                     .filter(layer => layer.getVisible() && layer.get('layerId'))
                     .map(layer => ({id:layer.get('layerId'),
                                    nativeBp:layer.get('bpResolution'), projection:layer.get('projectionKey')}));
@@ -247,6 +265,22 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
 
         def measure_client_navigation():
             nonlocal zoom
+            trace_events = []
+            trace_finished = []
+            if capture_timeline:
+                def collect(event):
+                    trace_events.extend(event["value"])
+
+                def finish(event):
+                    trace_finished.append(event)
+
+                profile.on("Tracing.dataCollected", collect)
+                profile.on("Tracing.tracingComplete", finish)
+                profile.send("Tracing.start", {
+                    "categories": "devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing,cc",
+                    "transferMode": "ReportEvents",
+                })
+                page.evaluate("performance.mark('HiCT navigation measurement begins')")
             page.evaluate(PROBE_JAVASCRIPT)
             if sample_cpu:
                 profile.send("Profiler.start")
@@ -273,6 +307,16 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                     cpu = profile.send("Profiler.stop")["profile"]
                     (evidence / f"{phase}.cpuprofile").write_text(json.dumps(cpu))
                     (evidence / f"{phase}-cpu-bottom-up.json").write_text(json.dumps(cpu_bottom_up(cpu), indent=2))
+                if capture_timeline:
+                    page.evaluate("performance.mark('HiCT navigation measurement ends')")
+                    profile.send("Tracing.end")
+                    deadline = time.monotonic() + 10
+                    while not trace_finished and time.monotonic() < deadline:
+                        page.wait_for_timeout(50)
+                    assert trace_finished, "Chromium did not finish writing its timeline"
+                    (evidence / f"{phase}-timeline.json").write_text(json.dumps({"traceEvents": trace_events}))
+                    profile.remove_listener("Tracing.dataCollected", collect)
+                    profile.remove_listener("Tracing.tracingComplete", finish)
             zoom = None
             settle()
             page.locator("#hic-contact-map").screenshot(path=str(evidence / f"{phase}.png"))
@@ -478,7 +522,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             metrics = client_metrics(browser_timings, client_requests, tiles)
             metrics.update(profile=client_profile, scenario=scenario, throttle=rate,
                            devicePixelRatio=dpr, cssViewport=[width, height], softwareCompositing=software,
-                           sampledCpu=sample_cpu, exactUndo=True)
+                           sampledCpu=sample_cpu, capturedTimeline=capture_timeline, exactUndo=True)
             (evidence / "client-metrics.json").write_text(json.dumps(metrics, indent=2))
             if client_profile == "low-end" and enforce_client_limits:
                 assert not metrics["failures"], metrics["failures"]

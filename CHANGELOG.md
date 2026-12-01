@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.431-ci1-2370a27 -->
 
+- Reuse unchanged map layer canvases as tiles arrive and keep the Launcher Go back dialog within the screen at high display scaling.
+
 - Reverse a contig in place or reverse a scaffold selection from the toolbar, Assembly menu, map context menu or Shift+R while viewing any layer.
 
 - Combine layer colours and tile resolutions with Map Info. Show the current resolution in each Layers row.
