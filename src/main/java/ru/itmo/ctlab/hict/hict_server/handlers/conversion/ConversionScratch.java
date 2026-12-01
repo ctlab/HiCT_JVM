@@ -44,6 +44,10 @@ public final class ConversionScratch implements AutoCloseable {
     return path;
   }
 
+  public Path createRuntimeDirectory() throws IOException {
+    return create(runtimeRoot(), "hict-conversion-");
+  }
+
   static Path runtimeRoot() {
     return Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
   }

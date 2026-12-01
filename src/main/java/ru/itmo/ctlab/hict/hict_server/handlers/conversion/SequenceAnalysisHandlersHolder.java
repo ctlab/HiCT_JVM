@@ -1008,7 +1008,8 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       java.util.function.BooleanSupplier stopped = () -> job.cancelled.get() || job.stopReason != null;
       FastaOnlyAssembly.write(scan, template, stopped, null,
         options -> ConversionChildProcess.run(ConversionDirection.MCOOL_TO_HICT, options, HictkLoadOptions.EMPTY,
-          job::log, job::setActiveProcess, stopped, scratch));
+          job::log, job::setActiveProcess, stopped, scratch),
+        scratch.createRuntimeDirectory());
       sourceStamp.check(fasta);
       stopOverlayMonitoring(job, monitoring);
       job.checkCancelled();
@@ -1333,15 +1334,22 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     validateOutputRequest(job.request, job.data, extension);
     Path target = job.data.resolve(name).normalize();
     Path pending = target.resolveSibling(target.getFileName() + ".pending-" + job.id);
-    Files.copy(source, pending, StandardCopyOption.REPLACE_EXISTING);
     var options = job.request.getBoolean("overwrite", false)
       ? new StandardCopyOption[]{StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING}
       : new StandardCopyOption[]{StandardCopyOption.ATOMIC_MOVE};
-    try { Files.move(pending, target, options); }
-    catch (AtomicMoveNotSupportedException e) {
-      if (job.request.getBoolean("overwrite", false)) Files.move(pending, target, StandardCopyOption.REPLACE_EXISTING);
-      else Files.move(pending, target);
-    } finally { Files.deleteIfExists(pending); }
+    try {
+      Files.copy(source, pending, StandardCopyOption.REPLACE_EXISTING);
+      try { Files.move(pending, target, options); }
+      catch (AtomicMoveNotSupportedException e) {
+        if (job.request.getBoolean("overwrite", false)) Files.move(pending, target, StandardCopyOption.REPLACE_EXISTING);
+        else Files.move(pending, target);
+      }
+    } finally {
+      try { Files.deleteIfExists(pending); }
+      catch (IOException | SecurityException cleanup) {
+        job.log("Could not remove the temporary analysis output: " + ConversionScratch.describe(cleanup));
+      }
+    }
     job.log("Published reusable DATA artifact: " + name);
     return target;
   }

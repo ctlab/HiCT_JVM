@@ -300,9 +300,20 @@ public final class FastaOnlyAssembly {
                            final @NotNull BooleanSupplier cancelled,
                            final @Nullable DoubleConsumer progress,
                            final @NotNull CoolerImporter importer) throws Exception {
+    write(scan, output, cancelled, progress, importer, null);
+  }
+
+  /** A server-supplied scratch directory stays alive until the enclosing job publishes. */
+  public static void write(final @NotNull Scan scan,
+                           final @NotNull Path output,
+                           final @NotNull BooleanSupplier cancelled,
+                           final @Nullable DoubleConsumer progress,
+                           final @NotNull CoolerImporter importer,
+                           final @Nullable Path scratch) throws Exception {
     final var resolutions = resolutions(scan.totalBases());
     Files.createDirectories(output.toAbsolutePath().getParent());
-    final var temporary = output.resolveSibling(output.getFileName() + ".input.mcool");
+    final var temporary = scratch == null ? output.resolveSibling(output.getFileName() + ".input.mcool")
+      : scratch.resolve("input.mcool");
     final var partial = output.resolveSibling(output.getFileName() + ".partial");
     Files.deleteIfExists(temporary);
     Files.deleteIfExists(partial);
@@ -333,8 +344,17 @@ public final class FastaOnlyAssembly {
         progress.accept(1.0d);
       }
     } finally {
-      Files.deleteIfExists(temporary);
-      Files.deleteIfExists(partial);
+      if (scratch == null) removeTemporaryInput(temporary);
+      removeTemporaryInput(partial);
+    }
+  }
+
+  private static void removeTemporaryInput(Path path) {
+    try {
+      Files.deleteIfExists(path);
+    } catch (IOException | SecurityException failure) {
+      org.slf4j.LoggerFactory.getLogger(FastaOnlyAssembly.class)
+        .warn("Could not remove temporary FASTA-only assembly file {}", path, failure);
     }
   }
 

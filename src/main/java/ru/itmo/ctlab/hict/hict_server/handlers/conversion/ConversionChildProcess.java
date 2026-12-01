@@ -42,7 +42,7 @@ public final class ConversionChildProcess {
     // The CLI accepts "unlimited". Use the current JVM's heap limit as its finite job budget.
     if (budget == Long.MAX_VALUE) budget = Runtime.getRuntime().maxMemory();
     long heapBytes = Math.addExact(budget, HEAP_OVERHEAD);
-    var scratch = scratchFiles.create(ConversionScratch.runtimeRoot(), "hict-conversion-");
+    var scratch = scratchFiles.createRuntimeDirectory();
     Path spoolRoot = direction == ConversionDirection.HICT_TO_MCOOL ? ConversionScratch.exportRoot() : null;
     Path exportScratch = spoolRoot == null ? scratch : scratchFiles.create(spoolRoot, "hict-export-");
     var command = command(direction, options, load, heapBytes, scratch, exportScratch);

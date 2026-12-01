@@ -185,7 +185,8 @@ public final class FastaOnlyJobService {
         FastaOnlyAssembly.write(scan, staging.resolve(output.getFileName()), flag::get,
           fraction -> update(0.6d + 0.4d * fraction, "Building the assembly"),
           options -> ConversionChildProcess.run(ConversionDirection.MCOOL_TO_HICT, options, HictkLoadOptions.EMPTY,
-            line -> log.debug("[fasta-only] {}", line), this::setActiveProcess, flag::get, scratch));
+            line -> log.debug("[fasta-only] {}", line), this::setActiveProcess, flag::get, scratch),
+          scratch.createRuntimeDirectory());
         if (layout != null) {
           Files.writeString(staging.resolve(agpPath.getFileName()), layout, StandardCharsets.UTF_8);
         }
@@ -200,8 +201,11 @@ public final class FastaOnlyJobService {
         if (flag.get()) throw new CancellationException("Cancelled");
         if (!reuse) {
           if (layout != null) JobArtifacts.publish(staging.resolve(agpPath.getFileName()), agpPath, true);
-          else Files.deleteIfExists(agpPath);
           JobArtifacts.publish(staging.resolve(output.getFileName()), output, true);
+          if (layout == null) {
+            try { Files.deleteIfExists(agpPath); }
+            catch (IOException failure) { log.warn("Could not remove the previous FASTA-only AGP {}", agpPath, failure); }
+          }
         }
         finishedAtMs = System.currentTimeMillis();
         status = new Status(State.READY, 1.0d, "Ready", null, relativeOutput, finalAgp, relativeFasta, contigs,
