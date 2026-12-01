@@ -8,7 +8,7 @@
 
 - Document colour maps, per-layer pipeline outputs, layer ordering and the Info readout in the user guide.
 
-- Open layer properties with a gear, drag whole layer rows to reorder them, and inspect the tiles under the pointer with Info → Layer resolutions.
+- Open layer properties with a gear, drag whole layer rows to reorder them, and inspect each layer’s palette swatch and hovered tile details with Info → Layer resolutions.
 
 - Give every data layer its own rendering pipeline output. Standard controls stay in sync with the sidebar, and custom chains survive session save and reopen.
 
