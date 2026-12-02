@@ -201,7 +201,7 @@ def main():
                     ).fill("0")
                     page.get_by_label("Upper signal threshold", exact=True
                     ).fill("100")
-                    page.locator("#gradient-apply-button").click()
+                    page.get_by_label("Upper signal threshold", exact=True).press("Enter")
                 check.settle()
                 assert (
                     post("/get_visualization_options")["colormap"]["maxSignal"] == 100

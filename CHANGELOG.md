@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-<!-- Windows updater proof baseline: jvm-sfx-native-3.0.431-ci1-2370a27 -->
+<!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
+
+- Redesign the Launcher with labelled Settings and Help, a separate log window, a compact update banner, and layouts scaled to the screen and preferred text size.
+
+- Apply colour and curve changes when an interaction ends. Keep previous tiles visible until the changed layer loads and show Apply for deferred work.
 
 - Keep selection and alignment borders within the visible map at fine zoom. Draw separate Dotplot and ModDotPlot outlines when an assembly edit splits a region.
 

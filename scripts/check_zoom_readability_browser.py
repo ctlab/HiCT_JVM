@@ -173,6 +173,7 @@ def main(default_normalizations=("file", "sqrt")):
                     settle()
                     if normalization == "sqrt":
                         page.locator("#normalization-mode").select_option("sqrt")
+                        page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
                         page.wait_for_function(
                             """() => {
                                 const manager = window.__hictBenchmark.manager();
@@ -182,7 +183,6 @@ def main(default_normalizations=("file", "sqrt")):
                             }""",
                             timeout=240000,
                         )
-                        page.get_by_role("button", name="Apply", exact=True).click()
                         settle()
                     stem = fixture.split(".")[0] + "-" + normalization
                     initial = state()
@@ -237,7 +237,6 @@ def main(default_normalizations=("file", "sqrt")):
                     upper = page.get_by_label("Upper signal threshold")
                     upper.fill("0.123")
                     upper.press("Tab")
-                    page.get_by_role("button", name="Apply", exact=True).click()
                     settle()
                     manual_level = state()["resolution"]
                     for direction in (300, -300):

@@ -206,7 +206,7 @@ def main():
                     ).fill("0")
                     page.get_by_label("Upper signal threshold", exact=True
                     ).fill(str(float(expected.max())))
-                    page.get_by_role("button", name="Apply", exact=True).click()
+                    page.get_by_label("Upper signal threshold", exact=True).press("Enter")
                     check.settle()
                     # Compare rendered pixels at the same native level as the
                     # independent numerical oracle, even for multi-level real inputs.

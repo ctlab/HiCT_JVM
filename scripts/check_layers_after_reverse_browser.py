@@ -2,6 +2,8 @@
 """Check aligned overlay landmarks in native and base-pair views after reverse and Undo."""
 
 import argparse
+import sys
+import tempfile
 from collections import Counter
 import io
 import json
@@ -41,7 +43,8 @@ def physical_bin(source, resolution, position):
 
 def fixtures(data, multi_contig_scaffold=False):
     source = data / "structural.hict.hdf5"
-    assert data == data.resolve() and data.is_relative_to("/tmp") and not source.is_symlink()
+    temp_root = Path(tempfile.gettempdir()).resolve() if sys.platform == "win32" else Path("/tmp")
+    assert data == data.resolve() and data.is_relative_to(temp_root) and not source.is_symlink()
     fasta = data / "reversal.fa"
     random_bases = random.Random(217)
     alphabet = bytes(b"ACGT"[index % 4] for index in range(256))

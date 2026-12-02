@@ -68,6 +68,8 @@ public final class SourceRegistry implements Shareable {
     private String resultSetId;
     private final Set<Lease> readers = Collections.newSetFromMap(new IdentityHashMap<>());
     private long version;
+    private long contentVersion;
+    private long visualizationVersion;
     private boolean retired;
 
     public SourceHandle(String id, Kind kind, String path, String displayName, Half half,
@@ -102,7 +104,7 @@ public final class SourceRegistry implements Shareable {
 
     public synchronized void setVisualization(SimpleVisualizationOptions next) {
       visualization = next;
-      invalidate();
+      visualizationVersion = ++version;
     }
 
     public synchronized void setCompatibility(JsonObject next) {
@@ -122,7 +124,7 @@ public final class SourceRegistry implements Shareable {
     }
 
     public synchronized void invalidate() {
-      version++;
+      contentVersion = ++version;
     }
 
     private synchronized Lease acquire() {
@@ -150,7 +152,8 @@ public final class SourceRegistry implements Shareable {
     public synchronized JsonObject describe(boolean assembly) {
       var result = new JsonObject().put("id", id).put("kind", kind.name()).put("path", path)
         .put("displayName", displayName).put("half", half.name()).put("assembly", assembly)
-        .put("version", version);
+        .put("version", version).put("contentVersion", contentVersion)
+        .put("visualizationVersion", visualizationVersion);
       if (compatibility != null) result.put("compatibility", compatibility.copy());
       if (file() != null) result.put("capabilities", JsonObject.mapFrom(SourceCapabilitiesDTO.fromFile(file())));
       if (comparison != null) result.put("comparison", JsonObject.mapFrom(comparison));
@@ -300,7 +303,8 @@ public final class SourceRegistry implements Shareable {
       throw new IllegalArgumentException("Replacement must preserve the dotplot result and layer ID");
     }
     replacement.visualization = previous.visualization();
-    replacement.version = previous.version() + 1;
+    replacement.contentVersion = replacement.version = previous.version() + 1;
+    replacement.visualizationVersion = previous.visualizationVersion;
     if (!sources.replace(previous.id, previous, replacement)) throw new HttpException(409, "Dotplot layer changed.");
     previous.retire();
   }

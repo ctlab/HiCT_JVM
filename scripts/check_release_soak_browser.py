@@ -160,6 +160,8 @@ def main():
                         help="Run the frame and tile-budget check or a full soak with this many visible layers")
     parser.add_argument("--layer-file", action="append", default=[],
                         help="Attach a compatible source from the server data directory. Repeat for each extra layer.")
+    parser.add_argument("--exercise-live-visualization", action="store_true",
+                        help="Carry out a live ModDotPlot threshold drag every 60 seconds.")
     parser.add_argument("--require-fine-dotplot", action="store_true",
                         help="Check native fine-resolution dotplot levels and rendering in the first cycle.")
     parser.add_argument(
@@ -186,6 +188,8 @@ def main():
         parser.error("The mixed-layer soak needs the mixed-pyramid edit fixture")
     if full_soak and args.layers and not args.layer_file:
         parser.error("The full layer soak needs the mixed-pyramid edit fixture and explicit compatible layers")
+    if args.exercise_live_visualization and (args.layers != 4 or not args.layer_file):
+        parser.error("The live visualization soak requires the four mixed layers")
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
     samples, errors, acknowledgements, frames = [], [], [], []
@@ -230,6 +234,8 @@ def main():
         cycle = 0
         overlay_file = None
         warm_opens = []
+        live_interactions = []
+        next_interaction = started
         try:
             while time.monotonic() - started < args.duration_seconds:
                 filename = args.files[cycle % len(args.files)]
@@ -283,6 +289,40 @@ def main():
                     kinds = sorted(source["kind"] for source in sources)
                     assert kinds == ["DOTPLOT", "HIC", "HIC", "MODDOTPLOT"], kinds
                     result["layerKinds"] = kinds
+                    if args.exercise_live_visualization and time.monotonic() >= next_interaction:
+                        modplot = next(source for source in sources if source["kind"] == "MODDOTPLOT")
+                        select = page.get_by_role("region", name="Layers", exact=True).get_by_role("option").filter(
+                            has_text=modplot["displayName"])
+                        select.click()
+                        panel = page.locator(".layer-settings")
+                        slider = panel.get_by_role("slider", name="Upper threshold", exact=True)
+                        slider.scroll_into_view_if_needed()
+                        slider_box = slider.bounding_box()
+                        x = slider_box["x"] + slider_box["width"] / 2
+                        y = slider_box["y"] + slider_box["height"] / 2
+                        updates = []
+
+                        def record_style(request):
+                            url = urlsplit(request.url)
+                            if url.path == "/set_visualization_options":
+                                updates.append(parse_qs(url.query).get("source", [None])[0])
+
+                        page.on("request", record_style)
+                        try:
+                            page.mouse.move(x, y)
+                            page.mouse.down()
+                            page.mouse.move(x - 25, y, steps=8)
+                            page.wait_for_timeout(500)
+                            assert not updates, updates
+                            with page.expect_response(lambda r: urlsplit(r.url).path == "/set_visualization_options"
+                                    and parse_qs(urlsplit(r.url).query).get("source") == [modplot["id"]]) as response:
+                                page.mouse.up()
+                            assert response.value.ok, response.value.text()
+                            assert updates == [modplot["id"]], updates
+                        finally:
+                            page.remove_listener("request", record_style)
+                        live_interactions.append({"seconds": round(time.monotonic() - started, 3), "cycle": cycle})
+                        next_interaction += 60
                     if cycle == 0 and args.require_fine_dotplot:
                         dotplot = next(source for source in sources if source["kind"] == "DOTPLOT")
                         levels = dotplot["compatibility"]["secondaryResolutions"]
@@ -593,6 +633,9 @@ def main():
                         "minimumBytes": min(row[key] for row in stable),
                         "maximumBytes": max(row[key] for row in stable),
                     }
+            if args.exercise_live_visualization:
+                result["liveThresholdDrags"] = live_interactions
+                assert len(live_interactions) >= (args.duration_seconds + 59) // 60, live_interactions
             result.update(
                 status="running",
                 backendTrends=backend_trends,

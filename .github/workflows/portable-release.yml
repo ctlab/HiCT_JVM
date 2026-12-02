@@ -1414,6 +1414,24 @@ jobs:
           python scripts/ci/check_packaged_fine_reversal.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output fine-reversal --client-profile normal --client-profile software-compositing --client-profile stress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Check live visualization in the Windows software profile
+        timeout-minutes: 6
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
+          $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
+          python scripts/ci/check_packaged_live_visualization.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output live-visualization
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Preserve Windows live visualization evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: live-visualization-windows-x86_64
+          path: live-visualization/
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
+
       - name: Preserve Windows reversal evidence
         if: always()
         uses: actions/upload-artifact@v6
@@ -2788,7 +2806,7 @@ jobs:
   windows-published-updater:
     name: Published Windows updater round trip
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling' || github.event.head_commit.message == 'Publish Launcher v2 and live visualization') }}
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:

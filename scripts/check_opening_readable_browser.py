@@ -302,10 +302,9 @@ def main():
                         continue
                     select.select_option(choice)
                     if choice == 'sqrt':
+                        page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
                         page.wait_for_function("()=>!document.querySelector('#normalization-progress')", timeout=240000)
-                        page.get_by_role('button', name='Apply', exact=True).click()
                     page.wait_for_timeout(1500)
-                    page.get_by_role('button', name='Apply', exact=True).click()
                     measure(f'{stem}-norm-{choice}')
                 fresh()
                 open_manual(fixture)

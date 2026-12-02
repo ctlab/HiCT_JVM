@@ -140,7 +140,7 @@ def main():
                 page.get_by_label("Upper signal threshold", exact=True
                 ).fill(str(value))
                 if apply:
-                    page.locator("#gradient-apply-button").click()
+                    page.get_by_label("Upper signal threshold", exact=True).press("Enter")
 
             def choose_source(source):
                 select_visualization_source(page, source.upper())
@@ -216,7 +216,7 @@ def main():
                 page.locator("#signal-transform-log").click()
                 page.get_by_label("Upper signal threshold", exact=True
                 ).fill("100")
-                page.locator("#gradient-apply-button").click()
+                page.get_by_label("Upper signal threshold", exact=True).press("Enter")
                 # Give the legacy overlapping Apply time to start; the fixed queue may keep it waiting.
                 page.wait_for_timeout(100)
                 held[0].fallback()
@@ -471,13 +471,13 @@ def main():
                 expect(
                     page.get_by_label("Upper signal threshold", exact=True
                     )
-                ).to_have_value("20")
+                ).to_have_value(str(before_options["colormap"]["maxSignal"]))
                 expect(
-                    page.get_by_text("Changes pending. Apply to retry.", exact=True)
+                    page.get_by_text("Changes not applied · Retry", exact=True)
                 ).to_be_visible()
                 assert all("503" in e for e in check.errors), check.errors
                 check.errors.clear()
-                page.locator("#gradient-apply-button").click()
+                page.get_by_role("button", name="Changes not applied · Retry", exact=True).click()
                 wait()
                 assert (
                     options()["colormap"]["maxSignal"] == 20
@@ -517,13 +517,13 @@ def main():
                 expect(
                     page.get_by_label("Upper signal threshold", exact=True
                     )
-                ).to_have_value("30")
+                ).to_have_value(str(before_options["colormap"]["maxSignal"]))
                 expect(
-                    page.get_by_text("Changes pending. Apply to retry.", exact=True)
+                    page.get_by_text("Changes not applied · Retry", exact=True)
                 ).to_be_visible()
                 assert all("503" in e for e in check.errors), check.errors
                 check.errors.clear()
-                page.locator("#gradient-apply-button").click()
+                page.get_by_role("button", name="Changes not applied · Retry", exact=True).click()
                 wait()
                 assert (
                     options()["colormap"]["maxSignal"] == 30

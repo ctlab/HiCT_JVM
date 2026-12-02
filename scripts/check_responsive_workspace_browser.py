@@ -306,7 +306,7 @@ def main():
                     ).fill("0")
                     page.get_by_label("Upper signal threshold", exact=True
                     ).fill("11")
-                    settings.get_by_role("button", name="Apply", exact=True).click()
+                    page.get_by_label("Upper signal threshold", exact=True).press("Enter")
                     check.settle()
                     page.locator(".navbar-bar .navbar-nav").get_by_role(
                         "link", name="View", exact=True
@@ -413,7 +413,7 @@ def main():
                         upper.fill(str(threshold))
                         settings = page.locator(".layer-settings")
                         with page.expect_response("**/set_visualization_options?*") as applied:
-                            settings.get_by_role("button", name="Apply", exact=True).click()
+                            page.get_by_label("Upper signal threshold", exact=True).press("Enter")
                         assert applied.value.ok, applied.value.text()
                         check.settle()
                         options = page.request.post(

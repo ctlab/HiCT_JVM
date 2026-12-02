@@ -224,7 +224,7 @@ def main():
                 # Typed thresholds and a logarithmic slider axis preserve the color curve.
                 page.get_by_label("Upper signal threshold", exact=True
                 ).fill("22")
-                page.get_by_role("button", name="Apply", exact=True).click()
+                page.evaluate("() => document.activeElement?.blur()")
                 wait()
                 assert gamma() == saved_gamma
                 expand_signal_advanced(page)
@@ -419,7 +419,7 @@ def main():
                 page.get_by_role("button", name="Reset curve", exact=True).click()
                 page.get_by_label("Lower signal threshold", exact=True).fill("0")
                 page.get_by_label("Upper signal threshold", exact=True).fill("30000")
-                page.get_by_role("button", name="Apply", exact=True).click()
+                page.evaluate("() => document.activeElement?.blur()")
                 scale = page.get_by_role("group", name="Slider scale", exact=True)
                 scale.get_by_role("button", name="Log", exact=True).click()
                 page.get_by_role("button", name="Whole data", exact=True).click()
@@ -429,7 +429,7 @@ def main():
                 box = editor.bounding_box()
                 points = editor.locator(".curve-point")
                 editor.dblclick(position={"x": box["width"] * 0.66, "y": box["height"] * 0.62})
-                page.get_by_role("button", name="Apply", exact=True).click()
+                page.evaluate("() => document.activeElement?.blur()")
                 wait()
                 curve = options()["colormap"]
                 assert curve["curveMode"] == "smooth-log" and len(curve["curve"]) == 2, curve
@@ -477,14 +477,14 @@ def main():
                 assert tile().tobytes() == before_scale and options()["colormap"]["curveMode"] == "smooth-log"
                 page.get_by_role("button", name="Reset curve", exact=True).click()
                 page.get_by_label("Upper signal threshold", exact=True).fill("11")
-                page.get_by_role("button", name="Apply", exact=True).click()
+                page.evaluate("() => document.activeElement?.blur()")
                 page.get_by_role("button", name="Fit view to colour range", exact=True).click()
                 wait()
                 box = editor.bounding_box()
                 for count, (x, y) in enumerate([(0.22, 0.68), (0.77, 0.18)], 1):
                     editor.dblclick(position={"x": box["width"] * x, "y": box["height"] * y})
                     expect(points).to_have_count(count)
-                page.get_by_role("button", name="Apply", exact=True).click()
+                page.evaluate("() => document.activeElement?.blur()")
                 wait()
                 assert len(options()["colormap"]["curve"]) == 4
                 assert options()["colormap"]["curveMode"] == "smooth-value"
@@ -497,7 +497,7 @@ def main():
                 assert "curveMode" not in options()["colormap"]
                 record("histogram-points-and-slider-projections-edit-the-rendered-curve")
                 page.get_by_label("Upper signal threshold", exact=True).fill("5")
-                page.get_by_role("button", name="Apply", exact=True).click()
+                page.evaluate("() => document.activeElement?.blur()")
                 page.get_by_role("button", name="Fit view to colour range", exact=True).click()
                 wait()
                 lower_end = page.get_by_role("slider", name="At and below Lower")
@@ -521,7 +521,7 @@ def main():
                 page.mouse.up()
                 expect(upper_end).to_have_attribute("aria-valuenow", "0")
                 assert abs(upper_end.bounding_box()["x"] - end_box["x"]) < 1
-                page.get_by_role("button", name="Apply", exact=True).click()
+                page.evaluate("() => document.activeElement?.blur()")
                 wait()
                 assert options()["colormap"]["curve"] == [1, 0]
                 assert options()["colormap"]["curveMode"] == "smooth-value"

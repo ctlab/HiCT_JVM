@@ -91,10 +91,10 @@ def run(args):
         colours = sidebar.get_by_role("combobox", name="Colours", exact=True)
         fit = sidebar.get_by_role("button", name="Fit levels", exact=True)
 
-        def apply(source):
+        def apply_live(action, source=modplot):
             with page.expect_response(lambda response: "/set_visualization_options?" in response.url
                                       and source["id"] in response.url) as response:
-                sidebar.get_by_role("button", name="Apply", exact=True).click()
+                action()
             assert response.value.ok, response.value.text()
             check.settle()
 
@@ -142,23 +142,19 @@ def run(args):
 
         verified = {}
         for name, colors in PRESETS.items():
-            previous = options(modplot["id"])["colormap"]
-            colours.select_option(name)
-            assert options(modplot["id"])["colormap"] == previous, "A draft changed the rendered layer"
-            apply(modplot)
+            apply_live(lambda: colours.select_option(name))
             stops = [(index / (len(colors) - 1), rgba(color)) for index, color in enumerate(colors)]
             expected = blend(stops, (91 - 80) / (100 - 80))
             actual = pixel(modplot["id"], ONE, TWO)
             assert all(abs(a - b) <= 1 for a, b in zip(actual, expected)), (name, actual, expected)
             verified[name] = actual
 
-        colours.select_option("Blue–Yellow–Red")
+        apply_live(lambda: colours.select_option("Blue–Yellow–Red"))
         colours.select_option("Custom")
         editor = sidebar.get_by_role("group", name="Gradient stops", exact=True)
-        editor.get_by_role("button", name="Add stop").click()
-        editor.get_by_role("slider", name=f"Stop {2} position").press("ArrowRight")
+        apply_live(editor.get_by_role("button", name="Add stop").click)
+        apply_live(lambda: editor.get_by_role("slider", name="Stop 2 position").press("ArrowRight"))
         expect(editor.get_by_role("slider")).to_have_count(4)
-        apply(modplot)
         custom = options(modplot["id"])["colormap"]
         assert len(custom["stops"]) == 4 and abs(custom["stops"][1]["position"] - .26) < 1e-9, custom
         stops = []
@@ -171,16 +167,12 @@ def run(args):
         sidebar.get_by_role("button", name="Manage…", exact=True).click()
         sidebar.get_by_label("Preset name").fill("Four stops")
         sidebar.get_by_role("button", name="Save", exact=True).click()
-        colours.select_option("Grey")
-        apply(modplot)
-        sidebar.get_by_label("Visualization preset").select_option(label="Four stops")
-        apply(modplot)
+        apply_live(lambda: colours.select_option("Grey"))
+        apply_live(lambda: sidebar.get_by_label("Visualization preset").select_option(label="Four stops"))
         assert options(modplot["id"])["colormap"] == custom
 
-        fit.click()
+        apply_live(fit.click)
         expect(sidebar.get_by_label("Lower signal threshold")).not_to_have_value("80")
-        assert options(modplot["id"])["colormap"] == custom
-        apply(modplot)
         assert options(modplot["id"])["colormap"]["minSignal"] >= 91
         assert options(primary["id"]) == primary_before
         assert options(dotplot["id"]) == dotplot_before and pixel(dotplot["id"], ONE, TWO) == old_dotplot

@@ -116,11 +116,12 @@ def main():
 
             def scan():
                 page.get_by_role("button", name="Scan whole map", exact=True).click()
+                page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
                 expect(page.get_by_test_id("exact-range-status")).to_contain_text(
                     "finite cells", timeout=60000
                 )
                 expect(
-                    page.get_by_role("button", name="Cancel scan", exact=True)
+                    page.locator(".deferred-visualization").get_by_role("button", name="Cancel", exact=True)
                 ).to_have_count(0)
 
             def bounds():
@@ -167,7 +168,7 @@ def main():
                 ).fill("0")
                 page.get_by_label("Upper signal threshold", exact=True
                 ).fill("8")
-                page.get_by_role("button", name="Apply", exact=True).click()
+                page.get_by_label("Upper signal threshold", exact=True).press("Enter")
                 wait()
                 graph = post("/render_pipeline/get")
                 opts = options()
@@ -264,13 +265,14 @@ def main():
                 page.route("**/matrix/statistics", hold)
                 previous = bounds()
                 page.get_by_role("button", name="Scan whole map", exact=True).click()
+                page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
                 page.wait_for_function("true")
                 for _ in range(300):
                     if held:
                         break
                     page.wait_for_timeout(20)
                 assert held
-                page.get_by_role("button", name="Cancel scan", exact=True).click()
+                page.locator(".deferred-visualization").get_by_role("button", name="Cancel", exact=True).click()
                 expect(page.get_by_test_id("exact-range-status")).to_contain_text(
                     "cancelled"
                 )
@@ -285,6 +287,7 @@ def main():
                 held = []
                 page.route("**/matrix/statistics", hold)
                 page.get_by_role("button", name="Scan whole map", exact=True).click()
+                page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
                 for _ in range(300):
                     if held:
                         break

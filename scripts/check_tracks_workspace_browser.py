@@ -184,12 +184,10 @@ with h5py.File(sys.argv[1],'r+') as f:
                     check.step('map-layer-action-opens-and-focuses-the-existing-sidebar',layers)
                     check.layer_row('tiny-weighted.hict.hdf5').locator('.thumb').click()
                     layer_settings = page.locator('.layer-settings')
-                    layer_apply = layer_settings.get_by_role('button', name='Apply', exact=True)
                     layer_normalization = layer_settings.get_by_label('Normalization', exact=True)
-                    layer_settings.get_by_role('combobox',name='Visualization preset',exact=True).select_option(label='Red on black')
-                    expect(layer_settings.get_by_label('Upper signal threshold', exact=True)).to_have_value('1')
                     with page.expect_response("**/set_visualization_options?*") as applied:
-                        layer_apply.click()
+                        layer_settings.get_by_role('combobox', name='Visualization preset', exact=True).select_option(label='Red on black')
+                    expect(layer_settings.get_by_label('Upper signal threshold', exact=True)).to_have_value('1')
                     assert applied.value.ok, applied.value.text()
                     colormap = applied.value.json()["colormap"]
                     assert colormap["startColorRGBAString"].replace(" ", "").startswith("rgba(0,0,0,"), colormap
@@ -223,7 +221,7 @@ with h5py.File(sys.argv[1],'r+') as f:
                     check.step('three-panel-sizes-dark-edge-pixels-keyboard-and-blur-cleanup',resizes)
                     def weight_sources():
                         layer_normalization.select_option('sqrt')
-                        layer_apply.click()
+                        layer_settings.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
                         page.wait_for_function("window.__hictBenchmark.manager().networkManager.requestManager.getNormalizationWeightsMode('PRIMARY')==='SQRT_COVERAGE'")
                         assert json.loads(api.http('/normalization/coverage/status', {'source': 'SECONDARY'}))['mode'] == 'FILE'
                         check.settle();manager();dialog.get_by_label('Add track',exact=True).select_option('weights')
@@ -266,7 +264,6 @@ with h5py.File(sys.argv[1],'r+') as f:
                         page.set_viewport_size({'width':1440,'height':1000})
                         page.screenshot(path=str(out/'coverage-map.png'))
                         layer_normalization.select_option('file')
-                        layer_apply.click()
                         expect(explanation).to_have_count(0)
                         page.wait_for_function("window.__hictBenchmark.manager().networkManager.requestManager.getNormalizationWeightsMode('PRIMARY')==='FILE'")
                         assert json.loads(api.http('/normalization/coverage/status', {'source': 'SECONDARY'}))['mode'] == 'SQRT_COVERAGE'

@@ -187,8 +187,9 @@ public class TileHandlersHolder extends HandlersHolder {
           if (sourceId != null) {
             final var registry = SourceRegistry.get(map);
             final var layer = registry.require(sourceId);
+            final var previous = visualizationForLayer(map, layer);
             layer.setVisualization(optionsEntity);
-            registry.invalidateComparisonsUsing(layer);
+            if (comparisonInputChanged(previous, optionsEntity)) registry.invalidateComparisonsUsing(layer);
             return VisualizationOptionsDTO.fromEntity(optionsEntity,
               layer.file() != null ? layer.file() : registry.assembly().file());
           }
@@ -1275,6 +1276,16 @@ public class TileHandlersHolder extends HandlersHolder {
     }
     return encodeTileImage(image, format, stats, grid,
       signals.snapshot(layer.id(), grid.getResolutions()[resolution.getResolutionOrderInArray()], revision));
+  }
+
+  private static boolean comparisonInputChanged(SimpleVisualizationOptions oldOptions, SimpleVisualizationOptions next) {
+    return Double.compare(oldOptions.getPreLogBase(), next.getPreLogBase()) != 0
+      || Double.compare(oldOptions.getPostLogBase(), next.getPostLogBase()) != 0
+      || oldOptions.isApplyCoolerWeights() != next.isApplyCoolerWeights()
+      || oldOptions.isResolutionScaling() != next.isResolutionScaling()
+      || oldOptions.isResolutionLinearScaling() != next.isResolutionLinearScaling()
+      || oldOptions.getSignalDisplayMode() != next.getSignalDisplayMode()
+      || oldOptions.getCoolerWeightsNaNPolicy() != next.getCoolerWeightsNaNPolicy();
   }
 
   private static int comparisonColor(double value, SimpleVisualizationOptions options) {

@@ -46,6 +46,7 @@ def main():
         }""")
         expand_signal_advanced(page)
         page.get_by_role("button", name="Scan whole map", exact=True).click()
+        page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
         page.wait_for_function("""() => {
             const t=document.querySelector('[data-testid="exact-range-status"]')?.textContent ?? '';
             return t.includes('Exact limits:') && !t.includes('blocks');
@@ -71,6 +72,7 @@ def main():
         try:
             select_visualization_source(page, "SECONDARY")
             page.get_by_role("button", name="Scan whole map", exact=True).click()
+            page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
             if args.delay_source_hydration:
                 page.wait_for_timeout(200)
                 assert held_options, "Source option hydration was not delayed"

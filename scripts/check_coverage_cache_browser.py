@@ -49,9 +49,10 @@ def check_coverage(browser, web, api, output, filename):
             measuring_tiles = cold
             with page.expect_response("**/normalization/coverage/prepare") as preparation:
                 page.locator("#normalization-mode").select_option("sqrt")
+                page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
             assert preparation.value.ok, preparation.value.text()
             if cold:
-                expect(page.locator("#normalization-progress")).to_contain_text("preparing")
+                expect(page.locator("#normalization-progress")).to_contain_text("Computing… (you can keep working)")
                 expect(page.locator("#normalization-cancel")).to_be_visible()
                 page.screenshot(path=str(output / "preparing.png"))
             for step in range(240):

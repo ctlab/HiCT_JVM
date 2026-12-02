@@ -51,7 +51,7 @@ def main():
             )
 
         def apply():
-            page.get_by_role("button", name="Apply", exact=True).click()
+            page.evaluate("() => document.activeElement?.blur()")
             page.wait_for_timeout(450)
             check.settle()
 
@@ -219,6 +219,7 @@ def main():
                 float(minimum.input_value()) == 0 and float(maximum.input_value()) == 11
             )
             page.get_by_role("button", name="Scan whole map", exact=True).click()
+            page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
             page.get_by_test_id("exact-range-status").filter(
                 has_text="Exact"
             ).wait_for()

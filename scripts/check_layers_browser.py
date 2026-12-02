@@ -45,9 +45,8 @@ def run_checks(page, url, api, output, primary, secondary, identity, dotplot, le
     expect(identity_settings.get_by_role("combobox", name="Colours", exact=True)).to_have_value("Blue–Yellow–Red")
     expect(page.get_by_text("Displayed signal", exact=True)).to_have_count(0)
     expect(page.get_by_label("Normalization", exact=True)).to_have_count(0)
-    identity_settings.get_by_role("combobox", name="Colours", exact=True).select_option("White–Blue–Red")
     with page.expect_response(lambda response: "/set_visualization_options?" in response.url) as applied:
-        identity_settings.get_by_role("button", name="Apply", exact=True).click()
+        identity_settings.get_by_role("combobox", name="Colours", exact=True).select_option("White–Blue–Red")
     assert applied.value.ok, applied.value.text()
     attach(dotplot, dotplot=True)
     expect(rows).to_have_count(4)

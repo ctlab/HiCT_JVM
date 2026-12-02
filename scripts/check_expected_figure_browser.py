@@ -366,6 +366,7 @@ def main():
                 legacy_normalization = page.locator("#normalization-mode")
                 if legacy_normalization.is_visible():
                     legacy_normalization.select_option("sqrt")
+                    page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
                 else:
                     settings = page.locator(".layer-settings")
                     settings.get_by_label("Normalization", exact=True).select_option("sqrt")

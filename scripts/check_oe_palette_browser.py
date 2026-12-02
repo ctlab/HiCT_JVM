@@ -161,7 +161,7 @@ def main():
                     raise AssertionError("The requested tile kept being cancelled")
 
                 def apply():
-                    page.locator("#gradient-apply-button").click()
+                    page.evaluate("() => document.activeElement?.blur()")
                     check.settle()
 
                 def bounds(lo, hi):
