@@ -52,6 +52,26 @@
   "Genes": {
     "check_sequence_tracks_browser.py": "The test assigns this track display name."
   },
+  "Histogram curve point 1": {
+    "check_layer_pipeline_browser.py": {
+      "source": "app/ui/components/sidebar/ViewportSignalHistogram.vue",
+      "template": "'Histogram curve point ' + (i + 1)"
+    }
+  },
+  "Lower threshold": {
+    "check_histogram_view_browser.py": {
+      "source": "app/ui/components/sidebar/SignalRangeControl.vue",
+      "template": "${side === 'lower' ? 'Lower' : 'Upper'} threshold"
+    },
+    "check_oe_palette_browser.py": {
+      "source": "app/ui/components/sidebar/SignalRangeControl.vue",
+      "template": "${side === 'lower' ? 'Lower' : 'Upper'} threshold"
+    },
+    "check_signal_controls_browser.py": {
+      "source": "app/ui/components/sidebar/SignalRangeControl.vue",
+      "template": "${side === 'lower' ? 'Lower' : 'Upper'} threshold"
+    }
+  },
   "UX overlapping features feature rows": {
     "check_sequence_result_feature_ux_browser.py": "The scroll region label includes the fixture track name."
   },
@@ -87,6 +107,16 @@
   },
   "Snapshots (2)": {
     "check_sequence_lifecycle_browser.py": "Snapshot control inserts the runtime count."
+  },
+  "Stop 2 position": {
+    "check_layer_colours_browser.py": {
+      "source": "app/ui/components/sidebar/GradientStopEditor.vue",
+      "template": "'Stop ' + (index + 1) + ' position'"
+    },
+    "check_layer_pipeline_browser.py": {
+      "source": "app/ui/components/sidebar/GradientStopEditor.vue",
+      "template": "'Stop ' + (index + 1) + ' position'"
+    }
   },
   "Track External annotation": {
     "check_tracks_workspace_browser.py": "Track group includes the externally attached track’s name."
