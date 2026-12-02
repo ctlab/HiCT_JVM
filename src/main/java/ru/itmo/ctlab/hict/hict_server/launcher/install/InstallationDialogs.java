@@ -40,7 +40,6 @@ import javax.swing.JCheckBox;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JFileChooser;
-import javax.swing.ImageIcon;
 import javax.swing.JLabel;
 import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
@@ -654,8 +653,7 @@ public final class InstallationDialogs {
 
   private static JLabel logoHeading(String label) {
     var heading = heading(label);
-    var icon = InstallationDialogs.class.getResource("/icons/hict-icon-32.png");
-    if (icon != null) heading.setIcon(new ImageIcon(icon));
+    heading.setIcon(new ru.itmo.ctlab.hict.hict_server.launcher.LauncherBrandIcon());
     return heading;
   }
 

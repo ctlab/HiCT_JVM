@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /** Installation preferences and Launcher-to-Launcher handoff. */
 public final class LauncherInstallation {
@@ -74,6 +75,12 @@ public final class LauncherInstallation {
   }
 
   public Path defaultData(Path current, Path portableDefault, boolean installing) {
+    return defaultData(current, portableDefault, installing, System.getenv());
+  }
+
+  Path defaultData(Path current, Path portableDefault, boolean installing, Map<String, String> environment) {
+    Path configured = configuredMapsDirectory(environment);
+    if (configured != null) return configured;
     if (current != null && Files.isDirectory(current)) {
       try (var files = Files.list(current)) {
         if (files.anyMatch(path -> Files.isRegularFile(path)
@@ -83,6 +90,17 @@ public final class LauncherInstallation {
       }
     }
     return installing ? manager.paths().home().resolve("HiCT") : portableDefault;
+  }
+
+  public static Path configuredMapsDirectory() { return configuredMapsDirectory(System.getenv()); }
+
+  private static Path configuredMapsDirectory(Map<String, String> environment) {
+    String data = environment.get("DATA_DIR");
+    if (data != null && !data.isBlank() && !"1".equals(environment.get("HICT_LAUNCHER_DEFAULT_DATA_DIR"))) {
+      return Path.of(data.trim()).toAbsolutePath().normalize();
+    }
+    String home = environment.get("HICT_HOME");
+    return home == null || home.isBlank() ? null : Path.of(home.trim()).toAbsolutePath().normalize().resolve("data");
   }
 
   public Path installedStarter(InstallManager.Status status) {

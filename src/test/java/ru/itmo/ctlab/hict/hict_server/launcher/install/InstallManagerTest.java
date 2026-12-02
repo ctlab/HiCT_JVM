@@ -80,6 +80,25 @@ class InstallManagerTest {
   }
 
   @Test
+  void firstStartHonoursAnEmptyConfiguredMapsFolderInBothModes() throws Exception {
+    var paths = paths();
+    var launcher = new LauncherInstallation(new InstallManager(paths), scratch.resolve("package"));
+    var current = Files.createDirectory(scratch.resolve("current"));
+    Files.writeString(current.resolve("prior-map.hict.hdf5"), "map");
+    var chosen = scratch.resolve("custom maps");
+    var home = scratch.resolve("workspace");
+    var env = Map.of("DATA_DIR", chosen.toString(), "HICT_HOME", home.toString());
+    for (boolean installing : List.of(false, true)) {
+      assertEquals(chosen, launcher.defaultData(current, scratch, installing, env));
+      assertEquals(home.resolve("data"), launcher.defaultData(current, scratch, installing,
+        Map.of("HICT_HOME", home.toString(), "DATA_DIR", current.toString(), "HICT_LAUNCHER_DEFAULT_DATA_DIR", "1")));
+      assertEquals(current, launcher.defaultData(current, scratch, installing, Map.of()));
+    }
+    assertFalse(Files.exists(chosen));
+    assertFalse(Files.exists(home));
+  }
+
+  @Test
   void aKeptVersionSurvivesFourUpdatesAndCanBeStartedAgain() throws Exception {
     var paths = paths();
     var manager = new InstallManager(paths);

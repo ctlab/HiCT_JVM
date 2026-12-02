@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Render sharp Launcher logos, show copyable build details in About, and honour the configured maps folder on first start.
+
 - Adapt ModDotPlot block sizes to the available CPUs and explain the thread count in both dotplot job logs.
 
 - Estimate dotplot results and temporary space separately using the visible sequence in the selected region.

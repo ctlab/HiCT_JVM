@@ -513,17 +513,7 @@ public final class HictLauncherGui {
       header.setBorder(LauncherSizing.padding(.7, 1, .7, 1));
       var title = new JLabel("HiCT");
       title.putClientProperty("FlatLaf.style", "font: bold 135%");
-      var icons = loadApplicationIcons();
-      if (!icons.isEmpty()) {
-        Image logo = icons.getFirst();
-        title.setIcon(new javax.swing.Icon() {
-          @Override public int getIconWidth() { return LauncherSizing.em(2); }
-          @Override public int getIconHeight() { return getIconWidth(); }
-          @Override public void paintIcon(Component component, java.awt.Graphics graphics, int x, int y) {
-            graphics.drawImage(logo, x, y, getIconWidth(), getIconHeight(), component);
-          }
-        });
-      }
+      title.setIcon(new LauncherBrandIcon());
       var product = new JPanel(new FlowLayout(FlowLayout.LEADING, LauncherSizing.em(.6), 0));
       product.add(title);
       String shortVersion = this.launcherVersion.replaceFirst("^([0-9]+\\.[0-9]+\\.[0-9]+).*$", "$1");
@@ -1129,14 +1119,25 @@ public final class HictLauncherGui {
 
     private void showAboutDialog() {
       final var tabs = new JTabbedPane();
-      tabs.addTab("About", ScrollableWidthPanel.scroll(createReadOnlyTextArea(aboutText())));
+      var about = new JPanel(new BorderLayout());
+      var title = new JLabel("HiCT", new LauncherBrandIcon(), SwingConstants.LEADING);
+      title.setBorder(LauncherSizing.padding(.4, .5, 0, .5));
+      title.putClientProperty("FlatLaf.style", "font: bold 135%");
+      about.add(title, BorderLayout.NORTH);
+      about.add(createReadOnlyTextArea(aboutText()), BorderLayout.CENTER);
+      tabs.addTab("About", about);
       tabs.addTab("Attribution", ScrollableWidthPanel.scroll(createReadOnlyTextArea(attributionText())));
-      tabs.setPreferredSize(LauncherSizing.size(32, 16));
+      tabs.setPreferredSize(LauncherSizing.size(32, 20));
       var dialog = new JDialog(this.frame, "About HiCT", true);
       var content = new JPanel(new BorderLayout());
       content.setBorder(new FlatEmptyBorder(8, 12, 6, 12));
       content.add(tabs, BorderLayout.CENTER);
       var actions = new JPanel(new FlowLayout(FlowLayout.TRAILING));
+      var copy = new JButton("Copy");
+      copy.getAccessibleContext().setAccessibleDescription("Copy the version and both revisions");
+      copy.addActionListener(ignored -> java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
+        .setContents(new StringSelection(buildIdentity()), null));
+      actions.add(copy);
       var close = new JButton("Close");
       close.addActionListener(ignored -> dialog.dispose());
       actions.add(close);
@@ -1169,22 +1170,27 @@ public final class HictLauncherGui {
     }
 
     private String aboutText() {
-      return "HiCT - Hi-C scaffolding and visualization workstation." + System.lineSeparator()
-        + System.lineSeparator()
+      return "Hi-C scaffolding and visualization workstation." + System.lineSeparator()
+        + buildIdentity() + System.lineSeparator() + System.lineSeparator()
         + "Authors:" + System.lineSeparator()
         + AttributionInfo.authorsLine() + System.lineSeparator()
-        + System.lineSeparator()
         + "License: " + AttributionInfo.licenseLine() + System.lineSeparator()
         + System.lineSeparator()
         + "Portable home: " + this.appHome + System.lineSeparator()
-        + "Default data directory: " + defaultDataDir() + System.lineSeparator()
-        + System.lineSeparator()
-        + "Full third-party notices are kept in package metadata, portable licenses/, runtime/legal, and toolchains/<platform>/share when bundled.";
+        + "Default data directory: " + defaultDataDir();
+    }
+
+    private String buildIdentity() {
+      return "Version: " + this.launcherVersion + System.lineSeparator()
+        + "JVM revision: " + ru.itmo.ctlab.hict.hict_server.util.BuildVersion.backendRevision() + System.lineSeparator()
+        + "WebUI revision: " + ru.itmo.ctlab.hict.hict_server.util.BuildVersion.webuiRevision();
     }
 
     private String attributionText() {
       final var builder = new StringBuilder();
       builder.append("Used software").append(System.lineSeparator());
+      builder.append("Full third-party notices are kept in package metadata, portable licenses/, runtime/legal, and toolchains/<platform>/share when bundled.")
+        .append(System.lineSeparator());
       builder.append(System.lineSeparator());
       for (final var line : AttributionInfo.usedSoftwareLines()) {
         builder.append("- ").append(line).append(System.lineSeparator());
@@ -2357,6 +2363,8 @@ public final class HictLauncherGui {
     }
 
     private Path defaultDataDir() {
+      var configured = LauncherInstallation.configuredMapsDirectory();
+      if (configured != null) return configured;
       final var explicit = firstNonBlank(
         System.getenv("DATA_DIR"),
         System.getenv("HICT_PORTABLE_DATA_DIR")
