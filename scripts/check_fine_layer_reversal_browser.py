@@ -37,10 +37,14 @@ CLIENT_PAN = (
     (15, 900), (60, -3000), (240, 6000), (1000, -3500),
 )
 PROBE_JAVASCRIPT = """() => {
-    const data = {longTasks: [], frames: []};
-    const tasks = new PerformanceObserver(list => {
-        for (const item of list.getEntries()) data.longTasks.push(item.duration);
-    });
+    const data = {startedAtMs: performance.now(), longTasks: [], longTaskStartsMs: [], frames: []};
+    const record = entries => {
+        for (const item of entries) {
+            data.longTasks.push(item.duration);
+            data.longTaskStartsMs.push(item.startTime);
+        }
+    };
+    const tasks = new PerformanceObserver(list => record(list.getEntries()));
     tasks.observe({entryTypes: ['longtask']});
     let previous = performance.now(), frame;
     const tick = now => {
@@ -51,7 +55,7 @@ PROBE_JAVASCRIPT = """() => {
     frame = requestAnimationFrame(tick);
     window.finishFineLayerProbe = () => {
         cancelAnimationFrame(frame);
-        for (const item of tasks.takeRecords()) data.longTasks.push(item.duration);
+        record(tasks.takeRecords());
         tasks.disconnect();
         return data;
     };
@@ -250,6 +254,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
 
         def navigate(scale, x, y, synchronous=True):
             return page.evaluate("""([scale, x, y, synchronous]) => {
+                const gestureStartedAtMs = performance.now();
                 const manager = window.__hictBenchmark.manager();
                 const layers = manager.viewAndLayersManager;
                 const map = manager.getMap();
@@ -278,7 +283,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                     .map(layer => ({id:layer.get('layerId'),
                                    nativeBp:layer.get('bpResolution'), projection:layer.get('projectionKey')}));
                 return {displayGrid:view.displayGrid, bpResolution:view.bpResolution,
-                        centerBp:view.centerBp, renderedLayers};
+                        centerBp:view.centerBp, renderedLayers, gestureStartedAtMs};
             }""", [scale, x, y, synchronous])
 
         # This action exercises edit reconciliation and scheduling in the same

@@ -259,6 +259,10 @@ def run(args):
             assert agp.ok, agp.text()
             fresh = args.data_dir / "fresh-reversed.agp"
             fresh.write_bytes(agp.body())
+            # The fresh-server oracle replaces the working session through the
+            # API. Unload the old browser before swapping that session so its
+            # autosave and alignment jobs cannot submit the previous revision.
+            page.goto("about:blank")
             post("/open", {"filename": "structural.hict.hdf5"})
             post("/load_agp", {"agpFilename": fresh.name})
             post("/link_fasta", {"fastaFilename": "reversal.fa"})
@@ -267,7 +271,7 @@ def run(args):
             both.update({row["kind"]: row["id"] for row in post("/sources/list", {})["sources"] if not row["assembly"]})
             for layer in both.values():
                 post("/sources/update", {"id": layer, "half": "FULL"})
-            page.reload()
+            page.goto(args.url)
             page.wait_for_function("window.__hictBenchmark")
             check.menu("File", "Join running session")
             check.settle()
