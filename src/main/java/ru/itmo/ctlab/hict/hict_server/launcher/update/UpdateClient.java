@@ -139,6 +139,26 @@ public final class UpdateClient {
     }
   }
 
+  static final class RejectedDownload extends IOException {
+    final Path path;
+    final String keyId;
+    final String expectedHash;
+    final String actualHash;
+
+    private RejectedDownload(Path path, String reason, String keyId, String expectedHash, String actualHash) {
+      super(reason);
+      this.path = path;
+      this.keyId = keyId;
+      this.expectedHash = expectedHash;
+      this.actualHash = actualHash;
+    }
+
+    void delete() throws IOException {
+      Files.deleteIfExists(path);
+      Files.delete(path.getParent());
+    }
+  }
+
   private record Release(String tag, String version, UpdateVersion number, boolean signed) {}
 
   @FunctionalInterface
@@ -359,18 +379,31 @@ public final class UpdateClient {
       URI url = endpoint.apply(GitHubUpdateTransport.download(offer.manifest.tag(), offer.asset.name()));
       transport.read(url, DOWNLOAD_TIMEOUT, (input, size) -> {
         if (size != -1 && size != offer.bytes()) throw damaged();
-        writeVerified(input, partial, offer.asset, progress);
+        String actualHash = writeDownloaded(input, partial, offer.asset, progress);
+        if (!actualHash.equals(offer.asset.sha256())) {
+          throw quarantine(partial, offer, actualHash, "The downloaded file failed its SHA-256 check.");
+        }
         return null;
       });
-      byte[] signature = metadata(offer.manifest.tag(), offer.asset.name() + ".sig", 72);
-      if (SignatureVerifier.verify(keys, channelName(offer.channel), UpdateVersion.parse(offer.version()).major(),
-        partial, signature, offer.manifest.keyId()) != SignatureVerifier.Result.VERIFIED) {
-        throw new GeneralSecurityException("Update blocked: the download is not signed by HiCT");
+      byte[] signature;
+      try {
+        signature = metadata(offer.manifest.tag(), offer.asset.name() + ".sig", 72);
+        if (SignatureVerifier.verify(keys, channelName(offer.channel), UpdateVersion.parse(offer.version()).major(),
+          partial, signature, offer.manifest.keyId()) != SignatureVerifier.Result.VERIFIED) {
+          throw new GeneralSecurityException("Update blocked: the download is not signed by HiCT");
+        }
+      } catch (GitHubUpdateTransport.ResponseError missing) {
+        if (missing.status != 404) throw missing;
+        throw quarantine(partial, offer, offer.asset.sha256(), "The downloaded file failed its signature check.");
+      } catch (GeneralSecurityException invalid) {
+        throw quarantine(partial, offer, offer.asset.sha256(), "The downloaded file failed its signature check.");
       }
       Path complete = Files.move(partial, scratch.resolve(offer.asset.name()), StandardCopyOption.ATOMIC_MOVE);
       Files.write(complete.resolveSibling(offer.asset.name() + ".sig"), signature, StandardOpenOption.CREATE_NEW);
       return new Download(scratch, complete, keys, offer);
-    } catch (IOException | InterruptedException | GeneralSecurityException | RuntimeException failure) {
+    } catch (RejectedDownload kept) {
+      throw kept;
+    } catch (IOException | InterruptedException | RuntimeException failure) {
       try {
         removeDownload(scratch);
       } catch (IOException cleanup) {
@@ -378,6 +411,12 @@ public final class UpdateClient {
       }
       throw failure;
     }
+  }
+
+  private static RejectedDownload quarantine(Path partial, Offer offer, String actualHash, String reason)
+    throws IOException {
+    Path path = Files.move(partial, partial.resolveSibling(offer.asset.name() + ".insecure"));
+    return new RejectedDownload(path, reason, offer.keyId(), offer.asset.sha256(), actualHash);
   }
 
   private KeyringVerifier.Keyring refreshKeys(KeyringVerifier.Keyring current, int major) throws InterruptedException {
@@ -431,7 +470,7 @@ public final class UpdateClient {
     return new Check(state, version, detail, null);
   }
 
-  private static void writeVerified(InputStream input, Path target, ManifestVerifier.Asset asset, LongConsumer progress)
+  private static String writeDownloaded(InputStream input, Path target, ManifestVerifier.Asset asset, LongConsumer progress)
     throws IOException {
     MessageDigest digest;
     try {
@@ -451,7 +490,8 @@ public final class UpdateClient {
         progress.accept(total);
       }
     }
-    if (total != asset.size() || !HexFormat.of().formatHex(digest.digest()).equals(asset.sha256())) throw damaged();
+    if (total != asset.size()) throw damaged();
+    return HexFormat.of().formatHex(digest.digest());
   }
 
   private String expectedPackage(String version) {

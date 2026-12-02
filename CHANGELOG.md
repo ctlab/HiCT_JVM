@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Keep rejected update files with an .insecure suffix and report their signing key and SHA-256 values.
+
 - Offer a per-check retry when GitHub certificate verification fails and still require signed update manifests and downloads.
 
 - Use system certificates for outbound connections by default and let users choose another trust mode in Launcher Settings.

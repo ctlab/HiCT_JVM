@@ -411,13 +411,31 @@ class UpdateClientSecurityTest {
     Path downloads = state.resolve("downloads");
     byte[] damaged = PACKAGE.clone();
     damaged[0] ^= 1;
-    for (byte[] bytes : List.of(damaged, new byte[PACKAGE.length + 1], new byte[PACKAGE.length - 1])) {
+    for (byte[] bytes : List.of(new byte[PACKAGE.length + 1], new byte[PACKAGE.length - 1])) {
       publishPackage(STABLE_TAG, NEXT, bytes, release);
       assertThrows(IOException.class, () -> updates.download(offer, downloads, ignored -> {}));
       assertEmpty(downloads);
     }
+    publishPackage(STABLE_TAG, NEXT, damaged, release);
+    var badHash = assertThrows(UpdateClient.RejectedDownload.class,
+      () -> updates.download(offer, downloads, ignored -> {}));
+    assertEquals(asset(NEXT) + ".insecure", badHash.path.getFileName().toString());
+    assertEquals(SignatureVerifier.fingerprint(PACKAGE), badHash.expectedHash);
+    assertEquals(SignatureVerifier.fingerprint(damaged), badHash.actualHash);
+    assertArrayEquals(damaged, Files.readAllBytes(badHash.path));
     publishPackage(STABLE_TAG, NEXT, PACKAGE, development);
-    assertThrows(java.security.GeneralSecurityException.class, () -> updates.download(offer, downloads, ignored -> {}));
+    var badSignature = assertThrows(UpdateClient.RejectedDownload.class,
+      () -> updates.download(offer, downloads, ignored -> {}));
+    assertEquals("hict3-release-A", badSignature.keyId);
+    assertEquals(badSignature.expectedHash, badSignature.actualHash);
+    assertArrayEquals(PACKAGE, Files.readAllBytes(badSignature.path));
+    publishPackage(STABLE_TAG, NEXT, PACKAGE, release);
+    try (var retried = updates.download(offer, downloads, ignored -> {})) {
+      assertArrayEquals(PACKAGE, Files.readAllBytes(retried.file()));
+    }
+    assertTrue(Files.exists(badHash.path));
+    badHash.delete();
+    badSignature.delete();
     assertEmpty(downloads);
   }
 

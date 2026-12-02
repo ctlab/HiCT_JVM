@@ -701,7 +701,9 @@ public final class LauncherUpdateUi {
           Throwable failure = failed.getCause();
           boolean certificateFailure = failure instanceof UpdateRefused refusal
             ? refusal.check.certificateFailure() : TlsTrust.isCertificateFailure(failure);
-          if (certificateFailure && !acceptedUnverifiedConnection && confirmUnverifiedConnection()) {
+          if (failure instanceof UpdateClient.RejectedDownload rejected) {
+            showRejectedDownload(rejected, () -> install(forUser, confirmedOlderVersion, choice, acceptedUnverifiedConnection));
+          } else if (certificateFailure && !acceptedUnverifiedConnection && confirmUnverifiedConnection()) {
             install(forUser, confirmedOlderVersion, choice, true);
           } else if (failure instanceof UpdateRefused refusal) {
             latest = refusal.check;
@@ -717,6 +719,25 @@ public final class LauncherUpdateUi {
     progress.cancel.addActionListener(event -> task.cancel(true));
     task.execute();
     progress.dialog.setVisible(true);
+  }
+
+  private void showRejectedDownload(UpdateClient.RejectedDownload rejected, Runnable retry) {
+    String details = rejected.getMessage() + "\n\n"
+      + "Signing key: " + rejected.keyId + "\n"
+      + "Expected SHA-256: " + rejected.expectedHash + "\n"
+      + "Actual SHA-256: " + rejected.actualHash + "\n"
+      + "Saved as: " + rejected.path;
+    var options = new String[]{"Download again", "Delete the file", "Keep it"};
+    int selected = JOptionPane.showOptionDialog(owner, text(details), "Update download rejected",
+      JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[2]);
+    if (selected == 0) retry.run();
+    if (selected == 1) {
+      try {
+        rejected.delete();
+      } catch (IOException failure) {
+        showMessage("Could not delete the rejected file", failure.getMessage());
+      }
+    }
   }
 
   private void restartPortable() {
