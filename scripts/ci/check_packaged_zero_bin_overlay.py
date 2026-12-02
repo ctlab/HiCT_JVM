@@ -74,12 +74,22 @@ def verify_session(port, data, evidence):
                    mergeCompatible=False)
     overlays = []
     for kind in ("moddotplot", "dotplot"):
-        output = wait_for_overlay(port, data, evidence, kind, options)
+        request = options if kind == "moddotplot" else options | {"threads": -1}
+        output = wait_for_overlay(port, data, evidence, kind, request)
         assert_grid(output, (50, 250, 5000, 12000))
+        job = json.loads((evidence / f"{kind}.json").read_text(encoding="utf8"))
+        logs = [line for line in job["logs"] if line.startswith("Threads: ")]
+        assert job["requestedThreads"] == request["threads"] and job["effectiveThreads"] > 0, job
+        assert logs and all(" used" in line for line in logs), logs
+        if kind == "dotplot":
+            assert any("by the aligner" in line for line in logs), logs
         overlays.append(output)
     direct = wait_for_overlay(port, data, evidence, "moddotplot",
                               options | {"resolutions": [5000]}, label="moddotplot-direct")
     assert_grid(direct, (5000,))
+    direct_job = json.loads((evidence / "moddotplot-direct.json").read_text(encoding="utf8"))
+    assert direct_job["effectiveThreads"] == 1, direct_job
+    assert any("because this job has only 1 block of work" in line for line in direct_job["logs"]), direct_job
     baseline = restore(port, "undo")
     for output in overlays:
         api(port, "/sources/attach", {"path": output.relative_to(data).as_posix()})
