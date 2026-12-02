@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Show denser FASTA letters at the first readable zoom and keep both rulers sharp on high-DPI displays.
+
 - Link verified software DOIs from the WebUI and Launcher and print them in command-line notices.
 
 - Show the HiCT version, copyright and bundled license locations in the runfile and command-line version notice.
