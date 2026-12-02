@@ -87,7 +87,13 @@ public final class SelfDotplotPipeline {
       emitStage(logger, "fasta", 1.0d, 0.12d, "Parsed " + layout.chromosomes().size() + " sequence(s)");
 
       emitStage(logger, "align", 0.0d, 0.12d, "Running " + alignerName + " self-alignment");
-      runAligner(buildAlignerCommand(aligner, options, alignmentFasta), alignerName, options.outputDirectory(), paf, logger, processSink, cancellationRequested);
+      var threads = ru.itmo.ctlab.hict.hict_library.util.SequenceProcessingThreads.resolve(
+        options.alignmentThreads(), "HICT_ALIGNMENT_THREADS", Long.MAX_VALUE);
+      logger.accept("Threads: " + ru.itmo.ctlab.hict.hict_library.util.SequenceProcessingThreads.requestedDescription(
+        threads, ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads.available())
+        + "; " + threads.effective() + " used by the aligner");
+      runAligner(buildAlignerCommand(aligner, options, alignmentFasta, threads.effective()), alignerName,
+        options.outputDirectory(), paf, logger, processSink, cancellationRequested);
       emitStage(logger, "align", 1.0d, 0.45d, alignerName + " PAF written: " + paf.getFileName());
 
       emitStage(logger, "paf_to_bg2", 0.0d, 0.45d, "Sampling PAF alignments into BG2 pixels");
@@ -159,11 +165,11 @@ public final class SelfDotplotPipeline {
 
   private static @NotNull List<String> buildAlignerCommand(final @NotNull Path aligner,
                                                            final @NotNull Options options,
-                                                           final @NotNull Path alignmentFasta) {
+                                                           final @NotNull Path alignmentFasta, int threads) {
     final var command = new ArrayList<String>();
     command.add(aligner.toString());
     command.add("-t");
-    command.add(Integer.toString(normalizeThreads(options.alignmentThreads())));
+    command.add(Integer.toString(threads));
     command.add("-k");
     command.add(Integer.toString(options.minimizerK()));
     command.add("-w");
@@ -1085,7 +1091,7 @@ public final class SelfDotplotPipeline {
     @NotNull String alignerPreference
   ) {
     public Options {
-      alignmentThreads = ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads.resolve(alignmentThreads, "HICT_ALIGNMENT_THREADS");
+      if (alignmentThreads < -1) throw new IllegalArgumentException("Alignment threads must be -1, 0 or a positive integer");
       conversionThreads = ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads.resolve(conversionThreads, "HICT_CONVERSION_THREADS");
       if (binSize <= 0) {
         throw new IllegalArgumentException("binSize must be positive");

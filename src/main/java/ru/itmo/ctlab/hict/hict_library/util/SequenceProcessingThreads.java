@@ -5,6 +5,7 @@ public final class SequenceProcessingThreads {
   private SequenceProcessingThreads() { }
 
   public record Selection(int requested, int effective, String mode) { }
+  public record Work(int blockSize, long tasks) { }
 
   public static Selection resolve(final int requested, final String key, final long parallelTasks) {
     if (requested < -1) {
@@ -26,5 +27,29 @@ public final class SequenceProcessingThreads {
   public static Selection boundToTasks(final Selection selection, final long parallelTasks) {
     final int taskBound = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, parallelTasks));
     return new Selection(selection.requested(), Math.min(selection.effective(), taskBound), selection.mode());
+  }
+
+  public static Work blockWork(int rows, int columns, int workers) {
+    int size = 256;
+    long blocks = blockCount(rows, columns, size);
+    while (size > 32 && blocks < 2L * workers) {
+      size /= 2;
+      blocks = blockCount(rows, columns, size);
+    }
+    return new Work(size, blocks);
+  }
+
+  private static long blockCount(int rows, int columns, int size) {
+    return Math.ceilDiv((long) rows, size) * Math.ceilDiv((long) columns, size);
+  }
+
+  public static String requestedDescription(Selection selection, int allocated) {
+    return switch (selection.mode()) {
+      case "all-allocated" -> "all " + allocated + " allocated CPUs requested";
+      case "auto" -> "automatic worker count requested";
+      default -> selection.requested() > 0 ? selection.requested()
+        + (selection.requested() == 1 ? " worker requested" : " workers requested")
+        : "configured worker count requested";
+    };
   }
 }

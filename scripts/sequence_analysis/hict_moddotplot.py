@@ -49,7 +49,8 @@ def run(plan_path):
                          inputSha256=plan['inputSha256'], rowWindows=r[:, 2:].tolist(), columnWindows=c[:, 2:].tolist()))
                 calculate_blocks(rows, cols, options,
                     lambda a, b, values: writer.patch(level['resolution'], r[a:a + len(values), :2],
-                        c[b:b + values.shape[1], :2], values), log=log, workers=workers)
+                        c[b:b + values.shape[1], :2], values), log=log, workers=workers,
+                    block_size=level.get('blockSize'), write_block_size=256)
     finally:
         source.close()
     log(f'Finished ModDotPlot in {(time.perf_counter_ns() - start) / 1e9:.3f} s: {plan["output"]}')

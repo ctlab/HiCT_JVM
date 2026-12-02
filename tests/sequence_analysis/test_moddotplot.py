@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/sequence_analysis'))
-from moddotplot_kernel import Settings, PreparedFasta, prepare_windows, calculate_blocks
+from moddotplot_kernel import Settings, PreparedFasta, WindowSketch, adaptive_block_size, prepare_windows, calculate_blocks
 from moddotplot.estimate_identity import prepare_sequence_sketches, selfContainmentMatrix
 from moddotplot.parse_fasta import _hash_sequence
 
@@ -76,6 +76,29 @@ def test_invalid_scientific_parameters_are_rejected():
     for options in ({'k': 0}, {'delta': 2}, {'identity': float('nan')}, {'sketch_size': 0}):
         with pytest.raises(ValueError):
             Settings(**options)
+
+
+def test_adaptive_execution_preserves_the_order_and_bytes_of_result_patches():
+    assert adaptive_block_size(201, 201, 12) == 32
+    assert adaptive_block_size(1004, 1004, 12) == 128
+    assert adaptive_block_size(33, 33, 12) == 32
+    windows = []
+    random = np.random.default_rng(20261203)
+    for offset in range(263):
+        core = np.unique(random.integers(0, 70, 8, dtype=np.uint64))
+        windows.append(WindowSketch(core, core, (offset, offset + 1)))
+
+    def patches(size, workers):
+        written = []
+        calculate_blocks(windows, windows[:257], Settings(identity=10),
+                         lambda r, c, values: written.append((r, c, values.shape, values.tobytes())),
+                         block_size=size, workers=workers, write_block_size=256)
+        return written
+
+    baseline = patches(256, 1)
+    assert len(baseline) == 4
+    assert patches(32, 6) == baseline
+    assert patches(32, 6) == baseline
 
 
 def test_scaffold_context_cannot_reach_an_unrelated_neighbor():

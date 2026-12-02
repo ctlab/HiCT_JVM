@@ -83,6 +83,7 @@ class SelfDotplotPipelineTest {
     final var status = manager.inspect();
     assumeTrue(status.hictkAvailable() && status.minimap2Command() != null,
       "Set HICT_TOOLCHAIN_DIR to a sealed hictk and minimap2 bundle");
+    ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer.initializeHDF5Library();
     final var toolchain = manager.requireHictkToolchain();
     final var random = new java.util.Random(11);
     final var sequence = new StringBuilder(3000);
@@ -131,6 +132,7 @@ class SelfDotplotPipelineTest {
       assertEquals(1, converters.size(), "The generated Cooler must be imported by a separate JVM");
       assertFalse(converters.getFirst().isAlive());
       assertTrue(logs.stream().anyMatch(line -> line.contains("Overall progress:")));
+      assertTrue(logs.contains("Threads: 1 worker requested; 1 used by the aligner"));
       assertTrue(logs.stream().anyMatch(line -> line.startsWith("HICT_STAGE stage=import_hict ")
         && line.endsWith("detail=Importing .mcool into HiCT")));
       try (var reader = ch.systemsx.cisd.hdf5.HDF5Factory.openForReading(output.toFile())) {

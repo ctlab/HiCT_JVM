@@ -12,6 +12,8 @@ import io.vertx.ext.web.handler.HttpException;
 import ru.itmo.ctlab.hict.hict_library.assembly.*;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.converters.FastaOnlyAssembly;
+import ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads;
+import ru.itmo.ctlab.hict.hict_library.util.SequenceProcessingThreads;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.dto.request.sequence.AlignmentDetailRequestDTO;
@@ -782,7 +784,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     try {
       budgetRequest = SequenceAnalysisBudgetRequestDTO.fromJson(request);
       if (alignment) {
-        var selected = ru.itmo.ctlab.hict.hict_library.util.SequenceProcessingThreads.resolve(
+        var selected = SequenceProcessingThreads.resolve(
           request.getInteger("threads", -1), "HICT_ALIGNMENT_THREADS", Long.MAX_VALUE);
         request.put("requestedThreads", selected.requested()).put("effectiveThreads", selected.effective()).put("threadMode", selected.mode());
         settings = new JsonObject().put("k", integer(request, "k", 15, 1, 28))
@@ -1131,31 +1133,38 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       }
       job.inputSha256 = HexFormat.of().formatHex(digest.digest());
       job.checkCancelled(); stamp.check(fasta);
-      var levels = new JsonArray();
-      for (var level : analysis.levels()) levels.add(new JsonObject().put("resolution", level.resolution())
-        .put("rows", windowsJson(level.rows(), aligner != null, layout)).put("columns", windowsJson(level.columns(), aligner != null, layout)));
       String sourceIdentity = fasta + "|" + stamp;
       String gapPolicy = "preserve-agp;separator=" + gapLength(job.request);
       settings = settings.copy(); // Scientific parameters only; execution controls do not invalidate reuse.
+      var levels = new JsonArray();
       JsonObject execution = new JsonObject();
-      if (aligner == null) {
-        long tasks = 0;
-        for (var level : analysis.levels()) {
-          long rowBlocks = (level.rows().size() + 255L) / 256L;
-          long columnBlocks = (level.columns().size() + 255L) / 256L;
-          tasks = Math.addExact(tasks, Math.multiplyExact(rowBlocks, columnBlocks));
+      int allocated = ProcessingThreads.available();
+      int requested = job.request.getInteger("threads", -1);
+      var ceiling = SequenceProcessingThreads.resolve(requested,
+        aligner == null ? "HICT_MODDOTPLOT_THREADS" : "HICT_ALIGNMENT_THREADS", Long.MAX_VALUE);
+      String requestedText = SequenceProcessingThreads.requestedDescription(ceiling, allocated);
+      int effective = aligner == null ? 1 : ceiling.effective();
+      for (var level : analysis.levels()) {
+        var levelPlan = new JsonObject().put("resolution", level.resolution())
+          .put("rows", windowsJson(level.rows(), aligner != null, layout))
+          .put("columns", windowsJson(level.columns(), aligner != null, layout));
+        if (aligner == null) {
+          var work = SequenceProcessingThreads.blockWork(level.rows().size(), level.columns().size(), ceiling.effective());
+          var selected = SequenceProcessingThreads.boundToTasks(ceiling, work.tasks());
+          effective = Math.max(effective, selected.effective());
+          levelPlan.put("blockSize", work.blockSize());
+          String slots = work.tasks() + (work.tasks() == 1 ? " block" : " blocks");
+          String reason = selected.effective() < ceiling.effective()
+            ? ", because this job has only " + slots + " of work"
+            : " (" + slots + " of " + work.blockSize() + " windows)";
+          job.log("Threads: " + requestedText + "; " + selected.effective() + " used" + reason
+            + " at " + level.resolution() + " bp");
         }
-        var selected = ru.itmo.ctlab.hict.hict_library.util.SequenceProcessingThreads.boundToTasks(
-          ru.itmo.ctlab.hict.hict_library.util.SequenceProcessingThreads.resolve(
-            job.request.getInteger("threads", -1), "HICT_MODDOTPLOT_THREADS", tasks), tasks);
-        job.request.put("requestedThreads", selected.requested()).put("effectiveThreads", selected.effective())
-          .put("threadMode", selected.mode());
-        execution.put("threads", selected.effective()).put("mode", selected.mode());
-        job.log("ModDotPlot threads: requested=" + selected.requested() + ", effective=" + selected.effective()
-          + ", mode=" + selected.mode() + ", allocatedCPUs=" + ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads.available());
-      } else {
-        execution.put("threads", job.request.getInteger("effectiveThreads"));
+        levels.add(levelPlan);
       }
+      if (aligner != null) job.log("Threads: " + requestedText + "; " + effective + " used by the aligner");
+      job.request.put("requestedThreads", ceiling.requested()).put("effectiveThreads", effective).put("threadMode", ceiling.mode());
+      execution.put("threads", effective).put("mode", ceiling.mode());
 
       var root = job.directory.getParent();
       final var standalone = job.request.containsKey("sourceFastaFilename");

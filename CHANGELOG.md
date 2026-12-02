@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Adapt ModDotPlot block sizes to the available CPUs and explain the thread count in both dotplot job logs.
+
 - Estimate dotplot results and temporary space separately using the visible sequence in the selected region.
 
 - Keep selected Launcher versions across updates and start any installed version from Settings.

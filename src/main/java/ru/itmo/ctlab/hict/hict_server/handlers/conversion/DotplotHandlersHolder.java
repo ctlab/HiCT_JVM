@@ -229,7 +229,7 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
       Math.max(0, body.getInteger("minChainScore", 40)),
       body.getBoolean("skipDiagonal", false),
       Math.max(0, body.getInteger("dropNearDiagonalBins", 0)),
-      ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads.resolve(body.getInteger("alignmentThreads", -1), "HICT_ALIGNMENT_THREADS"),
+      body.getInteger("alignmentThreads", -1),
       ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads.resolve(body.getInteger("conversionThreads", -1), "HICT_CONVERSION_THREADS"),
       body.getBoolean("overwrite", false),
       Math.max(1, body.getInteger("sampleBp", 250)),

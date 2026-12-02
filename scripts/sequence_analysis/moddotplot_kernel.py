@@ -6,7 +6,8 @@ reverse-complement sequence windows comparable in either orientation.
 """
 from __future__ import annotations
 import math
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import NamedTuple
 import numpy as np
@@ -136,46 +137,70 @@ def _calculate_block(row_sketches, col_sketches, settings, start_r, start_c, blo
     return start_r, start_c, values
 
 
-def calculate_blocks(row_sketches, col_sketches, settings, accept, block_size=256,
-                     log=lambda _: None, workers=1):
+def adaptive_block_size(row_count, col_count, workers):
+    """Give workers at least two independent blocks where the grid allows it."""
+    size = 256
+    while size > 32 and len(range(0, row_count, size)) * len(range(0, col_count, size)) < 2 * workers:
+        size //= 2
+    return size
+
+
+def calculate_blocks(row_sketches, col_sketches, settings, accept, block_size=None,
+                     log=lambda _: None, workers=1, write_block_size=None):
+    row_count, col_count = len(row_sketches), len(col_sketches)
+    workers = max(1, int(workers))
+    if block_size is None:
+        block_size = adaptive_block_size(row_count, col_count, workers)
     if not 1 <= block_size <= 1024:
         raise ValueError('Identity block size must be between 1 and 1024')
-    row_starts = range(0, len(row_sketches), block_size)
-    col_starts = range(0, len(col_sketches), block_size)
-    task_count = len(row_starts) * len(col_starts)
-    workers = max(1, min(int(workers), task_count or 1))
+    write_size = block_size if write_block_size is None else write_block_size
+    if write_size < block_size or write_size % block_size:
+        raise ValueError('The write block must be an exact multiple of the calculation block')
+    task_count = len(range(0, row_count, block_size)) * len(range(0, col_count, block_size))
+    workers = min(workers, task_count or 1)
     log(f'ModDotPlot block executor: workers={workers}, blocks={task_count}, blockSize={block_size}')
+
+    def tasks():
+        for top in range(0, row_count, write_size):
+            for left in range(0, col_count, write_size):
+                for row in range(top, min(top + write_size, row_count), block_size):
+                    for column in range(left, min(left + write_size, col_count), block_size):
+                        yield top, left, row, column
+
     # The immutable sketches are shared in-process. Upstream performs its heavy
     # set/array work in native NumPy/ntHash code, so threads avoid per-process
     # genome copies and keep one HDF5 writer while still using available CPUs.
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='moddotplot') as pool:
-        tasks = ((r, c) for r in row_starts for c in col_starts)
-        pending, ready = {}, {}
-        submitted = next_to_write = 0
+        work = tasks()
+        pending = deque()
+
         def submit_one():
-            nonlocal submitted
             try:
-                start_r, start_c = next(tasks)
+                top, left, row, column = next(work)
             except StopIteration:
-                return False
+                return
             future = pool.submit(_calculate_block, row_sketches, col_sketches,
-                                 settings, start_r, start_c, block_size)
-            pending[future] = submitted
-            submitted += 1
-            return True
+                                 settings, row, column, block_size)
+            pending.append((top, left, future))
+
         for _ in range(min(task_count, workers * 2)):
             submit_one()
-        completed_rows = -1
+        origin, patch = None, None
         while pending:
-            completed, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for future in completed:
-                ready[pending.pop(future)] = future.result()
-                submit_one()
-            # Consume in submission order: output bytes and progress are deterministic.
-            while next_to_write in ready:
-                start_r, start_c, values = ready.pop(next_to_write)
-                next_to_write += 1
-                accept(start_r, start_c, values)
-                if start_r != completed_rows:
-                    completed_rows = start_r
-                    log(f'Compared {min(start_r + block_size, len(row_sketches))}/{len(row_sketches)} rows')
+            top, left, future = pending.popleft()
+            row, column, values = future.result()
+            submit_one()
+            # Keep the storage patches the same size and order for every worker allocation.
+            if (top, left) != origin:
+                if origin is not None:
+                    accept(*origin, patch)
+                    if top != origin[0]:
+                        log(f'Compared {top}/{row_count} rows')
+                origin = top, left
+                patch = np.empty((min(write_size, row_count - top), min(write_size, col_count - left)),
+                                 dtype=values.dtype)
+            r, c = row - top, column - left
+            patch[r:r + values.shape[0], c:c + values.shape[1]] = values
+        if origin is not None:
+            accept(*origin, patch)
+            log(f'Compared {row_count}/{row_count} rows')
