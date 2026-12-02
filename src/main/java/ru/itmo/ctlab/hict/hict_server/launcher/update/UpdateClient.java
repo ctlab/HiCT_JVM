@@ -41,7 +41,12 @@ public final class UpdateClient {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final Logger LOG = Logger.getLogger(UpdateClient.class.getName());
 
-  public record Check(State state, String version, String detail, Offer offer, String message) {
+  public record Check(State state, String version, String detail, Offer offer, String message,
+                      boolean certificateFailure) {
+    public Check(State state, String version, String detail, Offer offer, String message) {
+      this(state, version, detail, offer, message, false);
+    }
+
     public Check(State state, String version, String detail, Offer offer) {
       this(state, version, detail, offer, "");
     }
@@ -55,9 +60,11 @@ public final class UpdateClient {
     private final boolean olderStable;
     private final byte[] content;
     private final byte[] signature;
+    private final boolean acceptedUnverifiedConnection;
 
     private Offer(ManifestVerifier.Manifest manifest, ManifestVerifier.Asset asset, Channel channel,
-                  String installedVersion, boolean olderStable, byte[] content, byte[] signature) {
+                  String installedVersion, boolean olderStable, byte[] content, byte[] signature,
+                  boolean acceptedUnverifiedConnection) {
       this.manifest = manifest;
       this.asset = asset;
       this.channel = channel;
@@ -65,6 +72,7 @@ public final class UpdateClient {
       this.olderStable = olderStable;
       this.content = content;
       this.signature = signature;
+      this.acceptedUnverifiedConnection = acceptedUnverifiedConnection;
     }
 
     public String version() { return manifest.version(); }
@@ -75,6 +83,7 @@ public final class UpdateClient {
     String channelId() { return channelName(channel); }
     public String keyId() { return manifest.keyId(); }
     String installedVersion() { return installedVersion; }
+    boolean acceptedUnverifiedConnection() { return acceptedUnverifiedConnection; }
 
     void verifySavedCopy(Path path) throws IOException, GeneralSecurityException {
       if (!path.getFileName().toString().equals(asset.name())
@@ -143,6 +152,7 @@ public final class UpdateClient {
   private final UnaryOperator<URI> endpoint;
   private final String platform;
   private final FreeSpace space;
+  private final boolean acceptedUnverifiedConnection;
 
   public UpdateClient(InstallPaths paths, String runningVersion) throws IOException, GeneralSecurityException {
     this(paths, runningVersion, TlsTrust.configured());
@@ -153,12 +163,18 @@ public final class UpdateClient {
     this(updateEndpoint(), paths, runningVersion, trust == TlsTrust.Mode.INSECURE ? TlsTrust.Mode.SYSTEM : trust);
   }
 
+  /** Used only after the Launcher obtains consent for this signed update check. */
+  static UpdateClient withUnverifiedConnection(InstallPaths paths, String runningVersion)
+      throws IOException, GeneralSecurityException {
+    return new UpdateClient(updateEndpoint(), paths, runningVersion, TlsTrust.Mode.INSECURE);
+  }
+
   private UpdateClient(URI origin, InstallPaths paths, String runningVersion, TlsTrust.Mode trust)
       throws IOException, GeneralSecurityException {
     this(transport(origin, runningVersion, trust), new UpdateKeyrings(paths.root(), loadEmbeddedKeys()),
       Clock.systemUTC(), origin == null ? UnaryOperator.identity() : url -> origin.resolve(url.getRawPath()
         + (url.getRawQuery() == null ? "" : "?" + url.getRawQuery())),
-      platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace());
+      platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace(), trust == TlsTrust.Mode.INSECURE);
   }
 
   private static KeyringVerifier.Keyring loadEmbeddedKeys() throws GeneralSecurityException {
@@ -216,12 +232,19 @@ public final class UpdateClient {
 
   UpdateClient(GitHubUpdateTransport transport, UpdateKeyrings keyrings, Clock clock,
                UnaryOperator<URI> endpoint, String platform, FreeSpace space) {
+    this(transport, keyrings, clock, endpoint, platform, space, false);
+  }
+
+  UpdateClient(GitHubUpdateTransport transport, UpdateKeyrings keyrings, Clock clock,
+               UnaryOperator<URI> endpoint, String platform, FreeSpace space,
+               boolean acceptedUnverifiedConnection) {
     this.transport = transport;
     this.keyrings = keyrings;
     this.clock = clock;
     this.endpoint = endpoint;
     this.platform = platform;
     this.space = space;
+    this.acceptedUnverifiedConnection = acceptedUnverifiedConnection;
   }
 
   public Check check(Channel channel, String installed, long installedBuild) throws InterruptedException {
@@ -285,7 +308,8 @@ public final class UpdateClient {
         boolean olderStable = manifest.tag().equals(olderStableTag)
           && UpdateVersion.parse(manifest.version()).compareTo(running) < 0;
         return new Check(olderStable ? State.OLDER_STABLE : State.AVAILABLE, manifest.version(), "",
-          new Offer(manifest, asset.get(), channel, installed, olderStable, document, signature));
+          new Offer(manifest, asset.get(), channel, installed, olderStable, document, signature,
+            acceptedUnverifiedConnection));
       } catch (ManifestVerifier.Rejected rejected) {
         if (rejected.reason == ManifestVerifier.Rejection.NOT_NEWER && newestUnsigned.isPresent()) {
           return unsigned(newestUnsigned.get());

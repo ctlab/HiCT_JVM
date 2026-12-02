@@ -91,6 +91,7 @@ public final class LauncherUpdateUi {
   private UpdateClient.Check latest;
   private Instant checkedAt;
   private UpdateClient.Channel activeChannel;
+  private TlsTrust.Mode activeTrust;
   private boolean checking;
   private String hiddenVersion;
   private JsonObject receipt;
@@ -129,8 +130,9 @@ public final class LauncherUpdateUi {
   }
 
   public void settingsChanged() {
-    if (activeChannel != host.channel()) {
+    if (activeChannel != host.channel() || activeTrust != host.certificateMode()) {
       activeChannel = host.channel();
+      activeTrust = host.certificateMode();
       latest = null;
       checkedAt = null;
     }
@@ -139,6 +141,7 @@ public final class LauncherUpdateUi {
 
   private void loadCached() {
     activeChannel = host.channel();
+    activeTrust = host.certificateMode();
     try {
       JsonObject stored = storage.read();
       if (current.equals(stored.getString("current"))
@@ -171,21 +174,42 @@ public final class LauncherUpdateUi {
     return new UpdateClient(installation.manager().paths(), current, host.certificateMode());
   }
 
+  private UpdateClient client(boolean acceptedUnverifiedConnection) throws IOException, GeneralSecurityException {
+    return acceptedUnverifiedConnection
+      ? UpdateClient.withUnverifiedConnection(installation.manager().paths(), current)
+      : client();
+  }
+
+  private boolean confirmUnverifiedConnection() {
+    return JOptionPane.showOptionDialog(owner,
+      text("HiCT can't verify the secure connection to GitHub. This often happens on corporate networks. "
+        + "Updates are signed, so a changed download would be rejected, but others on the network can see "
+        + "that you are downloading HiCT."),
+      "HiCT can't verify the secure connection to GitHub.", JOptionPane.DEFAULT_OPTION,
+      JOptionPane.WARNING_MESSAGE, null, new String[]{"Continue without a secure connection", "Cancel"}, "Cancel") == 0;
+  }
+
   private void check(boolean forced) {
+    check(forced, false);
+  }
+
+  private void check(boolean forced, boolean acceptedUnverifiedConnection) {
     if (checking || disabled) return;
     UpdateClient.Channel channel = host.channel();
+    TlsTrust.Mode mode = host.certificateMode();
     if (!forced && checkedAt != null && activeChannel == channel
       && Instant.now().isBefore(checkedAt.plus(Duration.ofDays(1)))) return;
     checking = true;
     refresh();
     new SwingWorker<UpdateClient.Check, Void>() {
       @Override protected UpdateClient.Check doInBackground() throws Exception {
-        return client().check(channel, current, UpdateClient.installedBuildNumber(), operations.preferWindowsExe());
+        return client(acceptedUnverifiedConnection)
+          .check(channel, current, UpdateClient.installedBuildNumber(), operations.preferWindowsExe());
       }
 
       @Override protected void done() {
         checking = false;
-        if (host.channel() != channel) {
+        if (host.channel() != channel || host.certificateMode() != mode) {
           refresh();
           return;
         }
@@ -195,6 +219,11 @@ public final class LauncherUpdateUi {
           Thread.currentThread().interrupt();
         } catch (ExecutionException unavailable) {
           latest = UpdateCheckFailure.classify(unavailable.getCause());
+        }
+        if (latest != null && latest.certificateFailure() && !acceptedUnverifiedConnection
+          && confirmUnverifiedConnection()) {
+          check(true, true);
+          return;
         }
         if (latest != null) {
           activeChannel = channel;
@@ -606,12 +635,19 @@ public final class LauncherUpdateUi {
     boolean restart = installation.installed() || forUser;
     RestartChoice choice = restart ? restartChoice() : RestartChoice.DISCARD;
     if (choice == RestartChoice.CANCEL) return;
+    var offer = latest == null ? null : latest.offer();
+    install(forUser, confirmedOlderVersion, choice, offer != null && offer.acceptedUnverifiedConnection());
+  }
+
+  private void install(boolean forUser, String confirmedOlderVersion, RestartChoice choice,
+                       boolean acceptedUnverifiedConnection) {
+    boolean restart = installation.installed() || forUser;
     var progress = new DownloadDialog(owner, latest == null ? null : latest.version());
     var channel = host.channel();
     var currentData = host.dataDirectory();
     var task = new SwingWorker<PortableUpdate, Void>() {
       @Override protected PortableUpdate doInBackground() throws Exception {
-        var updater = client();
+        var updater = client(acceptedUnverifiedConnection);
         var checked = updater.check(channel, current, UpdateClient.installedBuildNumber(),
           !forUser && operations.preferWindowsExe());
         if (checked.offer() == null
@@ -662,7 +698,12 @@ public final class LauncherUpdateUi {
         } catch (InterruptedException interrupted) {
           Thread.currentThread().interrupt();
         } catch (ExecutionException failed) {
-          if (failed.getCause() instanceof UpdateRefused refusal) {
+          Throwable failure = failed.getCause();
+          boolean certificateFailure = failure instanceof UpdateRefused refusal
+            ? refusal.check.certificateFailure() : TlsTrust.isCertificateFailure(failure);
+          if (certificateFailure && !acceptedUnverifiedConnection && confirmUnverifiedConnection()) {
+            install(forUser, confirmedOlderVersion, choice, true);
+          } else if (failure instanceof UpdateRefused refusal) {
             latest = refusal.check;
             refresh();
           } else {

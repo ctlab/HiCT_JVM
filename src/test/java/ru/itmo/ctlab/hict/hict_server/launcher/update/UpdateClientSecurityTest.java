@@ -178,6 +178,31 @@ class UpdateClientSecurityTest {
   }
 
   @Test
+  void unverifiedTlsConsentStillRequiresValidUpdateSignatures() throws Exception {
+    stableManifest(stable(), release);
+    publishPackage(STABLE_TAG, NEXT, PACKAGE, release);
+    var endpoint = (java.util.function.UnaryOperator<URI>) uri -> mirror.resolve(uri.getPath());
+    var roots = new UpdateKeyrings(state, trusted);
+    var host = (java.util.function.Predicate<URI>) uri -> mirror.getHost().equals(uri.getHost()) && uri.getPort() == mirror.getPort();
+    try (var strict = TlsTrust.httpClient(TlsTrust.Mode.BUNDLED).build();
+         var unverified = TlsTrust.httpClient(TlsTrust.Mode.INSECURE).build()) {
+      var strictUpdater = new UpdateClient(new GitHubUpdateTransport(strict, host, RUNNING), roots, CLOCK,
+        endpoint, "linux-x86_64", ignored -> Long.MAX_VALUE);
+      assertTrue(strictUpdater.check(UpdateClient.Channel.STABLE, RUNNING, 41).certificateFailure());
+      var consentedUpdater = new UpdateClient(new GitHubUpdateTransport(unverified, host, RUNNING), roots, CLOCK,
+        endpoint, "linux-x86_64", ignored -> Long.MAX_VALUE, true);
+      var offer = consentedUpdater.check(UpdateClient.Channel.STABLE, RUNNING, 41).offer();
+      assertNotNull(offer);
+      assertTrue(offer.acceptedUnverifiedConnection());
+      try (var download = consentedUpdater.download(offer, state.resolve("downloads"), ignored -> {})) {
+        assertArrayEquals(PACKAGE, Files.readAllBytes(download.file()));
+      }
+      stableManifest(stable(), development);
+      assertEquals(UpdateClient.State.BLOCKED, consentedUpdater.check(UpdateClient.Channel.STABLE, RUNNING, 41).state());
+    }
+  }
+
+  @Test
   void reportsGitHubFailuresWithoutCallingThemOffline() throws Exception {
     for (var scenario : Map.of("/rate-limit", UpdateClient.State.RATE_LIMITED,
       "/bad-gateway", UpdateClient.State.GITHUB_UNAVAILABLE, "/forbidden", UpdateClient.State.CHECK_FAILED).entrySet()) {

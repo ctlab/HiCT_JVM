@@ -1,5 +1,6 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.update;
 
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.ConnectException;
@@ -26,12 +27,13 @@ final class UpdateCheckFailure {
   static UpdateClient.Check classify(Throwable failure) {
     var details = new StringWriter();
     failure.printStackTrace(new PrintWriter(details));
+    if (cause(failure, SSLException.class) != null) {
+      return new UpdateClient.Check(TLS_FAILURE, null, details.toString(), null,
+        "A secure connection to GitHub was blocked. Antivirus HTTPS scanning or a proxy may be interfering.",
+        TlsTrust.isCertificateFailure(failure));
+    }
     if (cause(failure, GeneralSecurityException.class) != null) {
       return result(KEYRING_INVALID, KEYRING_MESSAGE, details);
-    }
-    if (cause(failure, SSLException.class) != null) {
-      return result(TLS_FAILURE,
-        "A secure connection to GitHub was blocked. Antivirus HTTPS scanning or a proxy may be interfering.", details);
     }
     if (cause(failure, HttpTimeoutException.class) != null || cause(failure, java.net.SocketTimeoutException.class) != null) {
       return result(TIMED_OUT, "The update check timed out. Try again.", details);
