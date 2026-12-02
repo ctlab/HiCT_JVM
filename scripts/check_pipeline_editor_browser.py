@@ -272,7 +272,7 @@ def main():
         page.wait_for_timeout(400)
         assert page.locator('#pipeline-enabled').is_checked()
         assert not page.locator('#pipeline-swap').is_checked()
-        apply_editor()
+        expect(footer.get_by_role('button', name='Apply', exact=True)).to_be_hidden()
         assert signal_values() == [2, 2, 6, 2]
         record_result({"test": "Reload fetches changed server branches without reviving the stale preset draft"})
 
@@ -289,12 +289,6 @@ def main():
         open_editor()
         reopened = server_config()
         (out / 'reset-roundtrip.json').write_text(json.dumps({'reset': reset, 'reopened': reopened}, indent=2) + '\n')
-        # The editor makes implicit colormap limits explicit as constant inputs.
-        for branch in ('upperExpression', 'lowerExpression'):
-            for bound, signal in (('min', 'minSignal'), ('max', 'maxSignal')):
-                connection = reopened[branch].pop(bound)
-                assert connection['type'] == 'constant'
-                assert connection['value'] == reset[branch][signal]
         assert reopened == reset, (reset, reopened)
         assert signal_values() == reset_signal
         record_result({"test": "Reset publishes the server default and preserves it through close and reopen"})
