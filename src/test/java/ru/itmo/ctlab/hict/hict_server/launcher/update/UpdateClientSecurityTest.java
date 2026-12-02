@@ -1,5 +1,6 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.update;
 
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpServer;
@@ -63,6 +64,25 @@ class UpdateClientSecurityTest {
   private KeyPair development;
   private KeyPair recovery;
   private KeyringVerifier.Keyring trusted;
+
+  @Test
+  void localCertificateTrustIsScopedToEachClient() throws Exception {
+    var uri = mirror.resolve("/tls-proof");
+    CONTENT.put("/tls-proof", PACKAGE);
+    var request = java.net.http.HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(10)).build();
+    for (var mode : List.of(TlsTrust.Mode.SYSTEM, TlsTrust.Mode.BUNDLED)) {
+      try (var client = TlsTrust.httpClient(mode).build()) {
+        var failure = assertThrows(IOException.class,
+          () -> client.send(request, java.net.http.HttpResponse.BodyHandlers.discarding()));
+        assertTrue(TlsTrust.isCertificateFailure(failure), failure.toString());
+      }
+    }
+    try (var client = TlsTrust.httpClient(TlsTrust.Mode.INSECURE).build()) {
+      var response = client.send(request, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+      assertArrayEquals(PACKAGE, response.body());
+    }
+    assertEquals(TlsTrust.Mode.SYSTEM, TlsTrust.parse(null));
+  }
 
   @BeforeAll
   static void startHttpsFixture() throws Exception {

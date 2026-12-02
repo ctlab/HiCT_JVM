@@ -2,6 +2,7 @@ package ru.itmo.ctlab.hict.hict_server.handlers.conversion;
 
 import io.vertx.core.json.JsonObject;
 import ru.itmo.ctlab.hict.hict_library.assembly.SequenceSearchQueries;
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -25,7 +26,7 @@ import java.util.function.Consumer;
 /** Download an existing RID with GET only. This class cannot submit sequence searches. */
 final class NcbiBlastResultRetriever {
   private static final URI NCBI = URI.create("https://blast.ncbi.nlm.nih.gov/Blast.cgi");
-  private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+  private static final HttpClient CLIENT = TlsTrust.httpClient(TlsTrust.configured()).connectTimeout(Duration.ofSeconds(10))
     .followRedirects(HttpClient.Redirect.NEVER).build();
   private static final LinkedHashMap<String, Long> LAST_REQUESTS = new LinkedHashMap<>();
   private final HttpClient client;

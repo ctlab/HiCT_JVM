@@ -1,5 +1,6 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.update;
 
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 import com.formdev.flatlaf.ui.FlatEmptyBorder;
 import com.formdev.flatlaf.util.UIScale;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
@@ -56,6 +57,7 @@ public final class LauncherUpdateUi {
   public interface Host {
     UpdateClient.Channel channel();
     boolean checkOnStart();
+    default TlsTrust.Mode certificateMode() { return TlsTrust.configured(); }
     boolean mapOpen();
     Path dataDirectory();
     void stopForRestart(boolean saveSession) throws IOException, InterruptedException;
@@ -166,7 +168,7 @@ public final class LauncherUpdateUi {
   }
 
   private UpdateClient client() throws IOException, GeneralSecurityException {
-    return new UpdateClient(installation.manager().paths(), current);
+    return new UpdateClient(installation.manager().paths(), current, host.certificateMode());
   }
 
   private void check(boolean forced) {

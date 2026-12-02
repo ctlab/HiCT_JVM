@@ -1,5 +1,6 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.update;
 
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallPaths;
@@ -144,11 +145,17 @@ public final class UpdateClient {
   private final FreeSpace space;
 
   public UpdateClient(InstallPaths paths, String runningVersion) throws IOException, GeneralSecurityException {
-    this(updateEndpoint(), paths, runningVersion);
+    this(paths, runningVersion, TlsTrust.configured());
   }
 
-  private UpdateClient(URI origin, InstallPaths paths, String runningVersion) throws IOException, GeneralSecurityException {
-    this(transport(origin, runningVersion), new UpdateKeyrings(paths.root(), loadEmbeddedKeys()),
+  public UpdateClient(InstallPaths paths, String runningVersion, TlsTrust.Mode trust)
+      throws IOException, GeneralSecurityException {
+    this(updateEndpoint(), paths, runningVersion, trust == TlsTrust.Mode.INSECURE ? TlsTrust.Mode.SYSTEM : trust);
+  }
+
+  private UpdateClient(URI origin, InstallPaths paths, String runningVersion, TlsTrust.Mode trust)
+      throws IOException, GeneralSecurityException {
+    this(transport(origin, runningVersion, trust), new UpdateKeyrings(paths.root(), loadEmbeddedKeys()),
       Clock.systemUTC(), origin == null ? UnaryOperator.identity() : url -> origin.resolve(url.getRawPath()
         + (url.getRawQuery() == null ? "" : "?" + url.getRawQuery())),
       platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace());
@@ -183,9 +190,9 @@ public final class UpdateClient {
     }
   }
 
-  private static GitHubUpdateTransport transport(URI origin, String version) {
-    if (origin == null) return new GitHubUpdateTransport(version);
-    var http = java.net.http.HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+  private static GitHubUpdateTransport transport(URI origin, String version, TlsTrust.Mode trust) {
+    if (origin == null) return new GitHubUpdateTransport(version, trust);
+    var http = TlsTrust.httpClient(trust).connectTimeout(Duration.ofSeconds(10))
       .followRedirects(java.net.http.HttpClient.Redirect.NEVER).build();
     return new GitHubUpdateTransport(http,
       uri -> origin.getHost().equals(uri.getHost()) && origin.getPort() == uri.getPort(), version);

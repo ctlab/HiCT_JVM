@@ -1,5 +1,6 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.update;
 
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -46,8 +47,8 @@ final class GitHubUpdateTransport {
   private final Predicate<URI> hosts;
   private final String userAgent;
 
-  GitHubUpdateTransport(String version) {
-    this(HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build(),
+  GitHubUpdateTransport(String version, TlsTrust.Mode trust) {
+    this(TlsTrust.httpClient(trust).connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build(),
       GitHubUpdateTransport::isGitHubHost, version);
   }
 

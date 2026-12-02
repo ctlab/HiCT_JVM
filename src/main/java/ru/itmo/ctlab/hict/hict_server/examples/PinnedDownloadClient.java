@@ -8,6 +8,7 @@ import io.vertx.core.http.HttpClientRequest;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.SocketAddress;
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,12 +30,16 @@ final class PinnedDownloadClient implements AutoCloseable {
   private final HttpClient client;
 
   PinnedDownloadClient() {
+    this(TlsTrust.configured());
+  }
+
+  PinnedDownloadClient(TlsTrust.Mode trust) {
     final var context = Vertx.currentContext();
     ownsVertx = context == null;
     vertx = ownsVertx ? Vertx.vertx() : context.owner();
-    client = vertx.createHttpClient(new HttpClientOptions()
-      .setConnectTimeout(15_000).setIdleTimeout(60).setVerifyHost(true)
-      .setKeepAlive(false).setTryUseCompression(false));
+    client = vertx.createHttpClient(TlsTrust.configure(new HttpClientOptions()
+      .setConnectTimeout(15_000).setIdleTimeout(60)
+      .setKeepAlive(false).setTryUseCompression(false), trust));
   }
 
   Response open(URI uri, InetAddress address, long offset, String validator, java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException {

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URLConnection;
 import javax.net.ssl.HttpsURLConnection;
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 
 final class ReleaseSignatures {
   private ReleaseSignatures() {}
@@ -18,6 +19,7 @@ final class ReleaseSignatures {
         if (!allowed(url)) throw new IOException("The release redirected outside GitHub");
         URLConnection request = url.toURL().openConnection();
         var connection = (HttpsURLConnection) request;
+        TlsTrust.configure(connection, TlsTrust.configured());
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(10000);
         connection.setReadTimeout(10000);

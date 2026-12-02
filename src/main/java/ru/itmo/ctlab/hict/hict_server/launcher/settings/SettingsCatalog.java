@@ -1,5 +1,6 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.settings;
 
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 import java.util.List;
 import java.util.Set;
 
@@ -17,6 +18,7 @@ public final class SettingsCatalog {
     setting("PROCESSED_DIR", FOLDERS, "Folders", "Converted and cached files", "", DIR, "", false),
     setting("HICT_BIND_HOST", NETWORK, "Network", "Who can open HiCT", "Other computers on your network can open the session when HiCT listens on all interfaces.", HOST, "127.0.0.1", false),
     setting("HICT_PORT", NETWORK, "Network", "Port", "HiCT serves the map viewer and its API on this one port.", PORT, "8080", false),
+    setting(TlsTrust.ENVIRONMENT_KEY, NETWORK, "Network", "Certificates", "", ENUM, "system", false),
     setting("MIN_DS_POOL", PERFORMANCE, "Server worker pools", "Min dataset pool", "", THREADS, "4", true),
     setting("MAX_DS_POOL", PERFORMANCE, "Server worker pools", "Max dataset pool", "", THREADS, "16", true),
     setting("HICT_WORKERS_TOTAL_MAX", PERFORMANCE, "Server worker pools", "Total worker limit", "", THREADS, "", true),

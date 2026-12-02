@@ -24,6 +24,7 @@
 
 package ru.itmo.ctlab.hict.hict_server.launcher;
 
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 import com.formdev.flatlaf.ui.FlatEmptyBorder;
 import com.formdev.flatlaf.util.UIScale;
 
@@ -306,7 +307,7 @@ public final class HictLauncherGui {
       this.browserPayloadRoot = detectBrowserPayloadRoot(this.appHome);
       this.browserBundles = BrowserBundles.detectBrowserBundles(this.browserPayloadRoot);
       this.browserProcesses = new CopyOnWriteArrayList<>();
-      this.httpClient = HttpClient.newBuilder()
+      this.httpClient = TlsTrust.httpClient(TlsTrust.Mode.BUNDLED)
         .connectTimeout(Duration.ofMillis(600))
         .build();
       this.backgroundExecutor = Executors.newCachedThreadPool(runnable -> {
@@ -384,6 +385,7 @@ public final class HictLauncherGui {
         }
 
         @Override public boolean checkOnStart() { return getBooleanSetting("updateCheckOnStart", true); }
+        @Override public TlsTrust.Mode certificateMode() { return TlsTrust.parse(getFieldValue(TlsTrust.ENVIRONMENT_KEY)); }
         @Override public boolean mapOpen() { return isProcessAlive() && sessionStatus.filename() != null; }
         @Override public Path dataDirectory() { return safeNormalizePath(getFieldValue("DATA_DIR")); }
         @Override public void log(String message) { appendLauncherLog(message); }
@@ -952,6 +954,8 @@ public final class HictLauncherGui {
         .map(size -> new Choice(size.value(), size.label())).toList());
       options.put("updateChannel", List.of(new Choice("stable", "Stable (recommended)"),
         new Choice("development", "Development")));
+      options.put(TlsTrust.ENVIRONMENT_KEY, java.util.Arrays.stream(TlsTrust.Mode.values())
+        .map(mode -> new Choice(mode.value(), mode.label())).toList());
       options.put("logLevel", List.of(new Choice("WARN", "Errors only"), new Choice("INFO", "Normal"), new Choice("DEBUG", "Detailed"), new Choice("TRACE", "Debug")));
       var nativeChoices = new ArrayList<Choice>();
       nativeChoices.add(new Choice("auto", "Fastest available — " + resolveInitialNativeProcessingMode().label));
@@ -986,6 +990,15 @@ public final class HictLauncherGui {
     }
 
     private void applySettings(Map<String, String> draft, Map<String, String> initial, Runnable close) {
+      String trustKey = TlsTrust.ENVIRONMENT_KEY;
+      String trust = draft.get(trustKey);
+      if (environmentValue(trustKey) == null && !java.util.Objects.equals(trust, initial.get(trustKey))
+          && TlsTrust.parse(trust) == TlsTrust.Mode.INSECURE
+          && JOptionPane.showOptionDialog(this.settingsWindow,
+            "HiCT cannot verify which server it connects to in this mode.\n"
+              + "Someone on the network could read or change downloads. Update signature checks stay enabled.",
+            "Turn off certificate verification?", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+            null, new String[]{"Cancel", "Turn off verification"}, "Cancel") != 1) return;
       for (var descriptor : SettingsCatalog.descriptors()) {
         String key = descriptor.key();
         String value = draft.get(key);
