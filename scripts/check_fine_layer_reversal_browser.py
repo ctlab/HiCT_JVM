@@ -136,12 +136,17 @@ def client_metrics(timings, requests, tiles):
     assert before["requestCount"] and after["requestCount"], result
     result["frameP95Ratio"] = after["frameP95Ms"] / before["frameP95Ms"]
     result["requestRatio"] = after["requestCount"] / before["requestCount"]
+    result["overBudgetSteps"] = [
+        dict(zoom=initial["zoom"], before=initial["requested"], after=reversed_step["requested"])
+        for initial, reversed_step in zip(before["steps"], after["steps"], strict=True)
+        if reversed_step["requested"] > 1.2 * initial["requested"]
+    ]
     result["failures"] = [
         name for name, passed in (
             ("frame p95 ≤ 50 ms", max(before["frameP95Ms"], after["frameP95Ms"]) <= 50),
             ("long task ≤ 150 ms", max(before["longestTaskMs"], after["longestTaskMs"]) <= 150),
             ("frame p95 ratio ≤ 1.3", result["frameP95Ratio"] <= 1.3),
-            ("tile requests per step ratio ≤ 1.2", result["requestRatio"] <= 1.2),
+            ("tile requests per step ratio ≤ 1.2", not result["overBudgetSteps"]),
         ) if not passed
     ]
     return result
@@ -347,13 +352,10 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                     assert trace_finished, "Chromium did not finish writing its timeline"
                     (evidence / f"{phase}-timeline.json").write_text(json.dumps({"traceEvents": trace_events}))
                     if gpu:
+                        raster_event = "RasterDecoderImpl::DoRasterCHROMIUM"
                         raster = [event["dur"] for event in trace_events if event.get("ph") == "X"
-                                  and event.get("name") == "RasterDecoderImpl::DoRasterCHROMIUM"]
-                        # Some Chromium builds expose only the raster task slices.
-                        if not raster:
-                            raster = [event["dur"] for event in trace_events if event.get("ph") == "X"
-                                      and event.get("name") == "RasterTask"]
-                        browser_timings[phase]["rasterMs"] = sum(raster) / 1000
+                                  and event.get("name") == raster_event]
+                        report.update(rasterMs=sum(raster) / 1000, rasterCalls=len(raster), rasterEvent=raster_event)
                     profile.remove_listener("Tracing.dataCollected", collect)
                     profile.remove_listener("Tracing.tracingComplete", finish)
             zoom = None
@@ -660,9 +662,12 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                 before = browser_timings["before"]["rasterMs"]
                 after = browser_timings["after"]["rasterMs"]
                 gpu_metrics = dict(rasterBeforeMs=before, rasterAfterMs=after,
+                                   rasterEvent=browser_timings["before"]["rasterEvent"],
+                                   rasterCallsBefore=browser_timings["before"]["rasterCalls"],
+                                   rasterCallsAfter=browser_timings["after"]["rasterCalls"],
                                    ratio=after / before if before else None, frameP95Ratio=metrics["frameP95Ratio"])
                 (evidence / "gpu-raster-metrics.json").write_text(json.dumps(gpu_metrics, indent=2))
-                assert before > 0 and after <= 2 * before and metrics["frameP95Ratio"] <= 1.3, gpu_metrics
+                assert before > 0 and 0 < after <= 2 * before and metrics["frameP95Ratio"] <= 1.3, gpu_metrics
         return groups, browser_timings
 
 

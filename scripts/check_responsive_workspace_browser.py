@@ -5,14 +5,12 @@ import argparse
 import functools
 import hashlib
 import http.server
-import io
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import threading
-from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 from sequence_browser_harness import BrowserCheck, HictTestServer, configure_test_api
 
@@ -158,15 +156,16 @@ def main():
                     ".interactive-workspace_content"
                 ).scroll_into_view_if_needed()
                 check.settle()
-                point = page.evaluate(
-                    """()=>{const m=window.__hictBenchmark.manager(),base=m.viewAndLayersManager.coordinateBaseBp,p=m.getMap().getPixelFromCoordinate([10/base,-6/base]),b=m.getMap().getViewport().getBoundingClientRect();return [Math.round(b.x+p[0]),Math.round(b.y+p[1])];}"""
-                )
-                content = page.screenshot(path=str(out / (label + ".png")))
-                picture = Image.open(io.BytesIO(content)).convert("RGB")
-                assert (
-                    0 <= point[0] < picture.width and 0 <= point[1] < picture.height
-                ), point
-                return list(picture.getpixel(tuple(point)))
+                sample = page.wait_for_function("""() => {
+                    const manager = window.__hictBenchmark.manager();
+                    const layers = manager.viewAndLayersManager;
+                    const base = layers.coordinateBaseBp;
+                    const point = manager.getMap().getPixelFromCoordinate([10 / base, -6 / base]);
+                    const rgba = layers.getActiveHiCDataLayer().getData(point);
+                    return rgba?.[3] ? Array.from(rgba.slice(0, 3)) : false;
+                }""").json_value()
+                page.screenshot(path=str(out / (label + ".png")))
+                return sample
 
             def notification_access():
                 notification = page.get_by_role("button", name="Open notifications", exact=True)

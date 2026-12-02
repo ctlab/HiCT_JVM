@@ -10,6 +10,8 @@
 
 - Check overlay drawing bounds in all four packaged platforms and profile scaffold reversal with hardware rasterization.
 
+- Verify the tile request budget at every zoom step and check rendered matrix colours independently of the Info overlay at narrow window sizes.
+
 - Reduce interactive raster work when matrix cells already span several screen pixels, and keep full device resolution for figure exports.
 
 - Reuse unchanged map layer canvases as tiles arrive and keep the Launcher Go back dialog within the screen at high display scaling.

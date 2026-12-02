@@ -622,7 +622,8 @@ def main():
 
             open_settings()
             dialog.get_by_label("Show Info overlay", exact=True).check()
-            fields = dialog.locator('input[id^="osd-field-"]').evaluate_all(
+            expect(dialog.get_by_label("Layer resolutions", exact=True)).to_be_checked()
+            fields = dialog.locator('input[id^="osd-field-"]:not(#osd-field-layerResolutions)').evaluate_all(
                 "(inputs) => inputs.map(input=>input.id)"
             )
             for field in fields:
@@ -630,7 +631,8 @@ def main():
             dialog.get_by_role("button", name="Done", exact=True).click()
             page.evaluate("window.__hictBenchmark.manager().getLayersManager().fitViewToActiveExtent()")
             check.settle()
-            overlay = page.locator(".ol-mouse-position")
+            overlay = page.locator(".hict-map-info")
+            position_section = overlay.locator(".hict-info-position-section")
 
             def hover():
                 target = page.evaluate("""() => {
@@ -648,12 +650,11 @@ def main():
             expect(overlay.get_by_role("button", name="Less", exact=True)).to_be_visible()
 
             def read_fields():
-                return overlay.evaluate("""overlay => Array.from(overlay.firstElementChild.childNodes)
-                    .map(node => node.nodeType === Node.TEXT_NODE ? node.textContent.trim()
-                        : node.matches?.(".hict-layer-resolutions") ? "Layer resolutions" : "")
-                    .filter(Boolean)""")
+                return position_section.evaluate("""section => Array.from(section.childNodes)
+                    .filter(node => node.nodeType === Node.TEXT_NODE)
+                    .map(node => node.textContent.trim()).filter(Boolean)""")
 
-            expect(overlay.locator(".hict-layer-resolutions .hict-layer-resolution")).to_have_count(1)
+            expect(overlay.locator(".hict-layer-resolutions .hict-layer-resolution")).to_have_count(0)
             baseline = read_fields()
             assert len(baseline) == len(fields), (baseline, fields)
             for index, field in enumerate(fields):
@@ -661,6 +662,7 @@ def main():
                 dialog.locator("#" + field).uncheck()
                 dialog.get_by_role("button", name="Done", exact=True).click()
                 hover()
+                expect(position_section).not_to_contain_text(baseline[index])
                 actual = read_fields()
                 assert actual == baseline[:index] + baseline[index + 1 :], (
                     field,
@@ -671,6 +673,7 @@ def main():
                 dialog.locator("#" + field).check()
                 dialog.get_by_role("button", name="Done", exact=True).click()
                 hover()
+                expect(position_section).to_contain_text(baseline[index])
             open_settings()
             dialog.locator(".osd-field-row").first.get_by_role(
                 "button", name="Down", exact=True
@@ -680,12 +683,13 @@ def main():
             )
             dialog.get_by_role("button", name="Done", exact=True).click()
             hover()
+            expect(overlay).to_have_class(re.compile(r"\bbottom-left\b"))
             assert read_fields() == [
                 baseline[1],
                 baseline[0],
                 *baseline[2:],
             ]
-            rect = overlay.locator("div").first.bounding_box()
+            rect = overlay.bounding_box()
             viewport = page.evaluate(
                 "() => window.__hictBenchmark.manager().getMap().getViewport().getBoundingClientRect().toJSON()"
             )
@@ -698,9 +702,10 @@ def main():
             )
             page.locator("#toggle-osd-button").click()
             hover()
-            assert overlay.inner_text() == ""
+            expect(overlay).to_be_hidden()
             page.locator("#toggle-osd-button").click()
             hover()
+            expect(position_section).to_contain_text(baseline[0])
             assert len(read_fields()) == len(fields)
             page.wait_for_timeout(300)
             assert (
