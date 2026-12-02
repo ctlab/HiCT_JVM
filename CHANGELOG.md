@@ -16,7 +16,7 @@
 
 - Reuse prepared coordinate layouts at letter zoom and skip offscreen scaffold projections. Keep ruler canvases allocated while their size stays the same.
 
-- Reduce interactive raster work when matrix cells already span several screen pixels, and keep full device resolution for figure exports.
+- Cut HiDPI tile canvas work while zooming when CSS pixels can represent every matrix sample. Keep full device resolution for smaller cells and figure exports.
 
 - Reuse unchanged map layer canvases as tiles arrive and keep the Launcher Go back dialog within the screen at high display scaling.
 
