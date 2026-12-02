@@ -2,22 +2,39 @@ package ru.itmo.ctlab.hict.hict_server.launcher.ui;
 
 import com.formdev.flatlaf.FlatDarkLaf;
 import com.formdev.flatlaf.FlatLightLaf;
+import com.formdev.flatlaf.FlatLaf;
 
+import java.awt.Color;
 import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import javax.swing.UIManager;
 
 public enum Theme {
   SYSTEM, LIGHT, DARK;
 
   public void apply() {
-    if (this == DARK || (this == SYSTEM && systemDark())) {
+    boolean dark = this == DARK || (this == SYSTEM && systemDark());
+    if (dark) {
       FlatDarkLaf.setup();
     } else {
       FlatLightLaf.setup();
     }
+    UIManager.put("Panel.background", color(dark ? 0x1e2126 : 0xf6f7f9));
+    UIManager.put("Label.foreground", color(dark ? 0xeef0f3 : 0x1f2937));
+    UIManager.put("Label.disabledForeground", color(dark ? 0xaab2bf : 0x5b6472));
+    UIManager.put("HiCT.card", color(dark ? 0x2a2e35 : 0xffffff));
+    UIManager.put("HiCT.border", color(dark ? 0x3d434d : 0xd0d5dd));
+    UIManager.put("HiCT.notice", color(dark ? 0x1e2a44 : 0xeef2ff));
+    UIManager.put("HiCT.link", color(dark ? 0x8ab4ff : 0x1e55c5));
+    UIManager.put("HiCT.primary", color(0x2563eb));
+    UIManager.put("HiCT.error", color(dark ? 0xfca5a5 : 0xa52620));
+    UIManager.put("HiCT.success", color(dark ? 0x86efac : 0x146c43));
+    FlatLaf.updateUI();
   }
+
+  private static Color color(int rgb) { return new Color(rgb); }
 
   public static Theme fromSetting(String setting) {
     if (setting != null) {

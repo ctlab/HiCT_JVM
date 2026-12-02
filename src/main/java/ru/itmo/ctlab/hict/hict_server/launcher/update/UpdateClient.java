@@ -74,6 +74,19 @@ public final class UpdateClient {
     String channelId() { return channelName(channel); }
     public String keyId() { return manifest.keyId(); }
     String installedVersion() { return installedVersion; }
+
+    void verifySavedCopy(Path path) throws IOException, GeneralSecurityException {
+      if (!path.getFileName().toString().equals(asset.name())
+          || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) != asset.size()) {
+        throw damaged();
+      }
+      var digest = java.security.MessageDigest.getInstance("SHA-256");
+      try (var stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS);
+           var hashing = new java.security.DigestInputStream(stream, digest)) {
+        hashing.transferTo(java.io.OutputStream.nullOutputStream());
+      }
+      if (!HexFormat.of().formatHex(digest.digest()).equals(asset.sha256())) throw damaged();
+    }
   }
 
   public static final class Download implements AutoCloseable {

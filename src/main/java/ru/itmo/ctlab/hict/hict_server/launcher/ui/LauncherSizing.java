@@ -6,16 +6,22 @@ import com.formdev.flatlaf.util.UIScale;
 import java.awt.Dimension;
 import java.awt.GraphicsConfiguration;
 import java.awt.GraphicsEnvironment;
+import java.awt.Component;
+import java.awt.Insets;
 import java.awt.MouseInfo;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.Window;
+import javax.swing.JButton;
+import javax.swing.Icon;
+import javax.swing.UIManager;
+import javax.swing.border.AbstractBorder;
 
 public final class LauncherSizing {
   public enum Size {
     COMPACT("compact", "Compact", 1),
-    LARGE("large", "Large (2×)", 2),
-    EXTRA_LARGE("extraLarge", "Extra large (2.5×)", 2.5f);
+    LARGE("large", "Large", 18f / 13),
+    EXTRA_LARGE("extraLarge", "Extra large", 24f / 13);
 
     private final String value;
     private final String label;
@@ -56,6 +62,40 @@ public final class LauncherSizing {
     return UIScale.getZoomFactor() / (systemTextScale * desktopScaleCorrection);
   }
 
+  public static int em(double units) {
+    return (int) Math.round(UIManager.getFont("Label.font").getSize2D() * units);
+  }
+
+  public static Dimension size(double width, double height) {
+    return new Dimension(em(width), em(height));
+  }
+
+  public static AbstractBorder padding(double top, double left, double bottom, double right) {
+    return new AbstractBorder() {
+      @Override public Insets getBorderInsets(Component component, Insets insets) {
+        insets.set(em(top), em(left), em(bottom), em(right));
+        return insets;
+      }
+    };
+  }
+
+  public static JButton button(String text, Icon icon, double height) {
+    return new JButton(text, icon) {
+      @Override public Dimension getPreferredSize() {
+        var preferred = super.getPreferredSize();
+        preferred.height = Math.max(preferred.height, em(height));
+        return preferred;
+      }
+
+      @Override public Dimension getMinimumSize() { return getPreferredSize(); }
+    };
+  }
+
+  public static float smaller(float size) {
+    if (size > Size.LARGE.factor()) return Size.LARGE.factor();
+    return size > Size.COMPACT.factor() ? Size.COMPACT.factor() : size;
+  }
+
   public static void initializeDesktopScale() {
     var configured = System.getProperty("hict.launcher.linuxDesktopScale");
     if (configured != null) {
@@ -88,12 +128,19 @@ public final class LauncherSizing {
 
   /** Pack at the selected size and allow text to wrap within the current screen. */
   public static void fit(Window window, Window reference, int contentWidth, float selectedSize, boolean center) {
+    fitEm(window, reference, contentWidth / 13.0, selectedSize, center);
+  }
+
+  public static void fitEm(Window window, Window reference, double contentWidth, float selectedSize, boolean center) {
     var workArea = workArea(reference);
     int maxWidth = Math.max(1, workArea.width * 9 / 10);
     int maxHeight = Math.max(1, workArea.height * 9 / 10);
     Dimension preferred = pack(window, contentWidth, selectedSize, maxWidth, maxHeight);
-    if (preferred.height > maxHeight && selectedSize > 1.5f)
-      preferred = pack(window, contentWidth, 1.5f, maxWidth, maxHeight);
+    while ((preferred.height > maxHeight || window.getMinimumSize().width > maxWidth)
+        && smaller(selectedSize) < selectedSize) {
+      selectedSize = smaller(selectedSize);
+      preferred = pack(window, contentWidth, selectedSize, maxWidth, maxHeight);
+    }
     window.setSize(preferred.width, Math.min(preferred.height, maxHeight));
     window.validate();
     var anchor = reference != null && reference != window && reference.isShowing()
@@ -104,10 +151,10 @@ public final class LauncherSizing {
       Math.clamp(y, workArea.y, workArea.y + workArea.height - window.getHeight()));
   }
 
-  private static Dimension pack(Window window, int contentWidth, float size, int maxWidth, int maxHeight) {
+  private static Dimension pack(Window window, double contentWidth, float size, int maxWidth, int maxHeight) {
     apply(size);
     window.pack();
-    int width = Math.min(UIScale.scale(contentWidth), maxWidth);
+    int width = Math.min(Math.max(em(contentWidth), window.getMinimumSize().width), maxWidth);
     window.setSize(width, Math.min(window.getHeight(), maxHeight));
     window.validate();
     // Width-dependent text can calculate its height after the first layout.

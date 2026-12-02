@@ -58,10 +58,8 @@ import ru.itmo.ctlab.hict.hict_library.nativeprocessing.NativeCpuFeatures;
 
 import javax.swing.BorderFactory;
 import javax.swing.AbstractAction;
-import javax.swing.DefaultListCellRenderer;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
-import javax.swing.JList;
 import javax.swing.KeyStroke;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
@@ -72,6 +70,8 @@ import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
+import javax.swing.JMenuItem;
 import javax.swing.JProgressBar;
 import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
@@ -89,7 +89,6 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Desktop;
-import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Image;
@@ -260,28 +259,23 @@ public final class HictLauncherGui {
     private String logLevel;
     private JComboBox<String> logVerbosity;
     private boolean reflectingLogLevel;
-    private JPanel homePanel;
-    private JPanel logDrawer;
     private JPanel mapsRow;
     private JPanel addressRow;
-    private JPanel opensInRow;
-    private JTextArea runningDetails;
-    private JButton viewLogButton;
-    private JButton logButton;
-    private boolean rebuildingBrowserSelection;
+    private JLabel runningDetails;
+    private String detailText = "";
+    private String displayedMap;
+    private JDialog logWindow;
+    private Float previewLauncherSize;
     private boolean runningReady;
     private volatile SessionStatus sessionStatus = SessionStatus.EMPTY;
     private JTextArea logArea;
     private JLabel statusLabel;
-    private JTextArea runtimeTempNote;
     private JProgressBar startProgress;
     private PathField dataFolderPath;
     private JCheckBox followLogCheckbox;
     private JButton webUiLinkButton;
     private JButton startButton;
     private JButton stopButton;
-    private JButton configureButton;
-    private JComboBox<BrowserMode> browserPicker;
     private Timer statusTimer;
     private Timer updateStartupDeadline;
     private volatile boolean pendingUpdateStart;
@@ -350,13 +344,12 @@ public final class HictLauncherGui {
         }
       });
 
-      updateBrowserPickerToolTip();
       updateStatusLabels(false);
       this.statusTimer = new Timer(1_000, ignored -> pollStatusInBackground());
       this.statusTimer.setInitialDelay(0);
       this.statusTimer.start();
 
-      LauncherSizing.fit(this.frame, this.frame, 560, preferredLauncherSize(), true);
+      LauncherSizing.fitEm(this.frame, this.frame, 36, preferredLauncherSize(), true);
       this.frame.setVisible(true);
       appendLauncherLog("Launcher ready. DATA_DIR=" + getFieldValue("DATA_DIR"));
       final var portableNotice = firstNonBlank(System.getenv("HICT_PORTABLE_NOTICE"));
@@ -383,7 +376,7 @@ public final class HictLauncherGui {
       if (!this.uninstallRequested) this.updateUi.opened();
     }
 
-    private LauncherUpdateUi createUpdateUi() {
+    LauncherUpdateUi createUpdateUi() {
       return new LauncherUpdateUi(this.frame, this.launcherVersion, this.installation, new LauncherUpdateUi.Host() {
         @Override public UpdateClient.Channel channel() {
           return "development".equals(settings.getProperty("updateChannel", defaultUpdateChannel()))
@@ -493,44 +486,96 @@ public final class HictLauncherGui {
     }
 
     JPanel createMainPanel() {
-      var panel = new JPanel(new BorderLayout(0, 8));
-      var top = new JPanel(new BorderLayout());
-      top.add(createHeader(), BorderLayout.NORTH);
-      if (this.updateUi != null) top.add(this.updateUi.banner(), BorderLayout.SOUTH);
-      panel.add(top, BorderLayout.NORTH);
-      panel.add(createCenter(), BorderLayout.CENTER);
-      var bottom = new JPanel(new BorderLayout());
-      if (this.installationDialogs != null) bottom.add(this.installationDialogs.footer(), BorderLayout.NORTH);
-      if (this.updateUi != null) bottom.add(this.updateUi.footer(), BorderLayout.SOUTH);
-      panel.add(bottom, BorderLayout.SOUTH);
+      return createMainPanel(this.updateUi);
+    }
+
+    JPanel createMainPanel(LauncherUpdateUi updates) {
+      var panel = new JPanel(new BorderLayout());
+      panel.add(createHeader(), BorderLayout.NORTH);
+      var body = new JPanel(new BorderLayout(0, LauncherSizing.em(.7)));
+      body.setBorder(LauncherSizing.padding(0, 1, 1, 1));
+      if (updates != null) body.add(updates.banner(), BorderLayout.NORTH);
+      body.add(createStatusPanel(), BorderLayout.CENTER);
+      panel.add(body, BorderLayout.CENTER);
+      var footer = new JPanel(new BorderLayout(LauncherSizing.em(.5), 0));
+      footer.setBorder(BorderFactory.createCompoundBorder(
+        BorderFactory.createMatteBorder(1, 0, 0, 0, UIManager.getColor("HiCT.border")),
+        LauncherSizing.padding(.5, 1, .5, 1)));
+      if (updates != null) footer.add(updates.footer(), BorderLayout.CENTER);
+      if (this.installationDialogs != null) footer.add(this.installationDialogs.footer(), BorderLayout.EAST);
+      panel.add(footer, BorderLayout.SOUTH);
+      createLogArea();
       return panel;
     }
 
     private JPanel createHeader() {
-      var header = new JPanel(new BorderLayout(8, 0));
-      header.setBorder(new FlatEmptyBorder(12, 16, 8, 16));
+      var header = new JPanel(new BorderLayout(LauncherSizing.em(.6), 0));
+      header.setBorder(LauncherSizing.padding(.7, 1, .7, 1));
       var title = new JLabel("HiCT");
-      title.putClientProperty("FlatLaf.style", "font: bold +3");
+      title.putClientProperty("FlatLaf.style", "font: bold 135%");
       var icons = loadApplicationIcons();
       if (!icons.isEmpty()) {
-        title.setIcon(new javax.swing.ImageIcon(icons.getFirst()));
+        Image logo = icons.getFirst();
+        title.setIcon(new javax.swing.Icon() {
+          @Override public int getIconWidth() { return LauncherSizing.em(2); }
+          @Override public int getIconHeight() { return getIconWidth(); }
+          @Override public void paintIcon(Component component, java.awt.Graphics graphics, int x, int y) {
+            graphics.drawImage(logo, x, y, getIconWidth(), getIconHeight(), component);
+          }
+        });
       }
-      header.add(title, BorderLayout.WEST);
-      var version = new JLabel(this.launcherVersion);
+      var product = new JPanel(new FlowLayout(FlowLayout.LEADING, LauncherSizing.em(.6), 0));
+      product.add(title);
+      String shortVersion = this.launcherVersion.replaceFirst("^([0-9]+\\.[0-9]+\\.[0-9]+).*$", "$1");
+      var version = new JLabel(shortVersion + (this.launcherVersion.contains("-ci") ? " · Development" : ""));
       version.setToolTipText("HiCT " + this.launcherVersion);
-      header.add(version, BorderLayout.CENTER);
-      var buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
-      this.logButton = iconButton(LauncherIcon.LOG, "Log", this::toggleLog);
-      buttons.add(this.logButton);
-      this.configureButton = iconButton(LauncherIcon.SETTINGS, "Settings", this::toggleConfiguration);
-      buttons.add(this.configureButton);
-      buttons.add(iconButton(LauncherIcon.ABOUT, "About", this::showAboutDialog));
+      version.setForeground(UIManager.getColor("Label.disabledForeground"));
+      version.putClientProperty("FlatLaf.style", "font: 78%");
+      product.add(version);
+      header.add(product, BorderLayout.WEST);
+
+      var buttons = new JPanel(new FlowLayout(FlowLayout.TRAILING, LauncherSizing.em(.5), 0));
+      var settingsButton = LauncherSizing.button("Settings", LauncherIcon.SETTINGS, 2.4);
+      settingsButton.addActionListener(event -> toggleConfiguration());
+      var help = LauncherSizing.button("Help", LauncherIcon.ABOUT, 2.4);
+      var menu = new JPopupMenu();
+      addHelpItem(menu, "Show log", this::toggleLog);
+      addHelpItem(menu, "About HiCT", this::showAboutDialog);
+      addHelpItem(menu, "User guide", this::openUserGuide);
+      addHelpItem(menu, "Save diagnostics…", this::saveLogToFile);
+      help.addActionListener(event -> menu.show(help, 0, help.getHeight()));
+      buttons.add(settingsButton);
+      buttons.add(help);
       header.add(buttons, BorderLayout.EAST);
       return header;
     }
 
+    private static void addHelpItem(JPopupMenu menu, String title, Runnable action) {
+      var item = new JMenuItem(title);
+      item.addActionListener(event -> action.run());
+      menu.add(item);
+    }
+
+    private void openUserGuide() {
+      try (var source = HictLauncherGui.class.getResourceAsStream("/webui/docs/user-guide.md")) {
+        if (source == null) {
+          openSystemBrowserFromLauncher("https://github.com/ctlab/HiCT_JVM/blob/master/docs/user-guide.md");
+          return;
+        }
+        var guide = new JDialog(this.frame, "HiCT User guide", false);
+        var content = createReadOnlyTextArea(new String(source.readAllBytes(), StandardCharsets.UTF_8));
+        content.setRows(20);
+        guide.setContentPane(ScrollableWidthPanel.scroll(content));
+        guide.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        LauncherSizing.fitEm(guide, this.frame, 44, LauncherSizing.currentSize(), true);
+        guide.setVisible(true);
+      } catch (IOException error) {
+        showError("Could not open the HiCT user guide", error);
+      }
+    }
+
     private static JButton iconButton(LauncherIcon icon, String label, Runnable action) {
-      var button = new JButton(icon);
+      var button = LauncherSizing.button("", icon, 2.4);
       button.setToolTipText(label);
       button.getAccessibleContext().setAccessibleName(label);
       button.addActionListener(ignored -> action.run());
@@ -552,117 +597,85 @@ public final class HictLauncherGui {
       });
     }
 
-    private JPanel createCenter() {
-      var body = new JPanel(new BorderLayout());
-      body.setBorder(new FlatEmptyBorder(0, 16, 12, 16));
-      this.homePanel = new JPanel(new BorderLayout(0, 10));
-      this.homePanel.add(createStatusPanel(), BorderLayout.NORTH);
-
-      this.logArea = new JTextArea(7, 1);
+    private void createLogArea() {
+      this.logArea = new JTextArea(14, 1);
       this.logArea.setEditable(false);
       this.logArea.setLineWrap(true);
       this.logArea.setWrapStyleWord(true);
       this.logArea.setBackground(new Color(16, 24, 40));
       this.logArea.setForeground(new Color(208, 213, 221));
       this.logArea.setCaretColor(this.logArea.getForeground());
-      this.logArea.setBorder(new FlatEmptyBorder(6, 8, 6, 8));
       this.logArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, this.logArea.getFont().getSize()));
-      this.logDrawer = new JPanel(new BorderLayout(0, 4));
-      this.logDrawer.add(ScrollableWidthPanel.scroll(this.logArea), BorderLayout.CENTER);
-      this.logDrawer.add(createLogToolsRow(), BorderLayout.NORTH);
-      this.homePanel.add(this.logDrawer, BorderLayout.CENTER);
-      this.logDrawer.setVisible(false);
-
-      body.add(this.homePanel, BorderLayout.CENTER);
-      return body;
     }
 
     private JPanel createStatusPanel() {
-      var form = new FormBuilder();
+      var form = new FormBuilder(LauncherSizing.em(.35));
       var card = form.panel();
-      var outline = UIManager.getColor("Component.borderColor");
-      if (outline == null) {
-        outline = new Color(207, 214, 224);
-      }
-      card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(outline, 1, true),
-        new FlatEmptyBorder(14, 14, 6, 14)));
-
-      var indicators = new JPanel(new BorderLayout(6, 3));
+      card.setBorder(BorderFactory.createCompoundBorder(
+        BorderFactory.createLineBorder(UIManager.getColor("HiCT.border"), 1, true),
+        LauncherSizing.padding(.9, 1, .45, 1)));
       this.statusLabel = new JLabel("HiCT is not running");
-      this.statusLabel.putClientProperty("FlatLaf.style", "font: bold");
-      indicators.add(this.statusLabel, BorderLayout.WEST);
-      this.startProgress = new JProgressBar();
-      this.startProgress.setIndeterminate(true);
-      this.startProgress.setVisible(false);
-      indicators.add(this.startProgress, BorderLayout.SOUTH);
-      this.runningDetails = new JTextArea();
-      this.runningDetails.setEditable(false);
-      this.runningDetails.setFocusable(false);
-      this.runningDetails.setOpaque(false);
-      this.runningDetails.setLineWrap(true);
-      this.runningDetails.setWrapStyleWord(true);
-      indicators.add(this.runningDetails, BorderLayout.CENTER);
-      form.add(indicators);
+      this.statusLabel.putClientProperty("FlatLaf.style", "font: bold 110%");
+      form.add(this.statusLabel);
+
+      this.runningDetails = new JLabel() {
+        @Override public java.awt.Dimension getMinimumSize() { return LauncherSizing.size(0, 1.2); }
+
+        @Override public void setBounds(int x, int y, int width, int height) {
+          super.setBounds(x, y, width, height);
+          refreshMapLabel();
+        }
+      };
+      this.runningDetails.setForeground(UIManager.getColor("Label.disabledForeground"));
+      this.runningDetails.putClientProperty("FlatLaf.style", "font: 90%");
+      this.runningDetails.setVisible(false);
+      form.add(this.runningDetails);
 
       this.mapsRow = createDataFolderRow();
       form.add(this.mapsRow);
-      this.addressRow = new JPanel(new BorderLayout(8, 0));
-      this.addressRow.add(new JLabel("Address"), BorderLayout.WEST);
+      this.startButton = LauncherSizing.button("Start HiCT", null, 3);
+      this.startButton.putClientProperty("FlatLaf.style", "font: bold 110%; arc: 13");
+      this.startButton.setBackground(UIManager.getColor("HiCT.primary"));
+      this.startButton.setForeground(Color.WHITE);
+      this.startButton.addActionListener(ignored -> {
+        if (this.runningReady) openWebUi();
+        else startHiCT();
+      });
+      this.stopButton = LauncherSizing.button("Stop", null, 3);
+      this.stopButton.addActionListener(ignored -> requestStop(false));
+      this.stopButton.setVisible(false);
+      var actions = new JPanel(new BorderLayout(LauncherSizing.em(.5), 0));
+      actions.add(this.startButton, BorderLayout.CENTER);
+      actions.add(this.stopButton, BorderLayout.EAST);
+      form.add(actions);
+
+      this.startProgress = new JProgressBar();
+      this.startProgress.setIndeterminate(true);
+      this.startProgress.setVisible(false);
+      form.add(this.startProgress);
+
+      this.addressRow = new JPanel(new BorderLayout(LauncherSizing.em(.5), 0));
+      var address = new JLabel("Address");
+      address.setForeground(UIManager.getColor("Label.disabledForeground"));
+      this.addressRow.add(address, BorderLayout.WEST);
       this.webUiLinkButton = createLinkButton(webUiUrl());
       this.addressRow.add(this.webUiLinkButton, BorderLayout.CENTER);
       this.addressRow.add(iconButton(LauncherIcon.COPY, "Copy address", this::copyAddress), BorderLayout.EAST);
       this.addressRow.setVisible(false);
       form.add(this.addressRow);
 
-      this.startButton = new JButton("Start HiCT");
-      this.startButton.putClientProperty("JButton.buttonType", "roundRect");
-      this.startButton.putClientProperty("FlatLaf.style", "font: bold");
-      this.startButton.setMargin(UIScale.scale(new Insets(6, 14, 6, 14)));
-      this.startButton.setBackground(new Color(37, 99, 235));
-      this.startButton.setForeground(Color.WHITE);
-      this.startButton.addActionListener(ignored -> {
-        if (this.runningReady) openWebUi();
-        else startHiCT();
-      });
-      this.stopButton = new JButton("Stop");
-      this.stopButton.addActionListener(ignored -> requestStop(false));
-      this.stopButton.setVisible(false);
-      var actions = new JPanel(new BorderLayout(8, 0));
-      actions.add(this.startButton, BorderLayout.CENTER);
-      actions.add(this.stopButton, BorderLayout.EAST);
-      form.add(actions);
-
-      this.opensInRow = createBrowserModePanel();
-      form.add(this.opensInRow);
-      this.viewLogButton = new JButton("View log");
-      this.viewLogButton.addActionListener(ignored -> showActivityCard("log"));
-      this.viewLogButton.setVisible(false);
-      form.add(this.viewLogButton);
-      this.runtimeTempNote = new JTextArea();
-      this.runtimeTempNote.setEditable(false);
-      this.runtimeTempNote.setFocusable(false);
-      this.runtimeTempNote.setOpaque(false);
-      this.runtimeTempNote.setLineWrap(true);
-      this.runtimeTempNote.setWrapStyleWord(true);
-      this.runtimeTempNote.setVisible(false);
-      form.add(this.runtimeTempNote);
-
-      int installLength = this.appHome.toString().length();
-      if (isWindows() && installLength > 150) {
-        var warning = new JTextArea("HiCT is installed in a very deep folder (" + installLength
-          + " characters). Windows can refuse to load bundled tools there. HiCT starts them through a short link automatically."
-          + " If ModDotPlot still fails, move HiCT to a short folder such as C:\\HiCT.");
-        warning.setEditable(false);
-        warning.setFocusable(false);
-        warning.setLineWrap(true);
-        warning.setWrapStyleWord(true);
-        warning.setOpaque(false);
-        form.add(warning);
-      }
       makePanelsTransparent(card);
       card.setOpaque(true);
-      card.setBackground(com.formdev.flatlaf.FlatLaf.isLafDark() ? new Color(33, 37, 48) : Color.WHITE);
+      card.setBackground(UIManager.getColor("HiCT.card"));
       return card;
+    }
+
+    private void refreshMapLabel() {
+      var label = this.runningDetails;
+      if (label == null) return;
+      String text = label.getWidth() < 1 ? this.detailText
+        : PathField.middleEllipsis(this.detailText, label.getFontMetrics(label.getFont()), label.getWidth());
+      if (!text.equals(label.getText())) label.setText(text);
     }
 
     private static void makePanelsTransparent(JPanel panel) {
@@ -689,48 +702,11 @@ public final class HictLauncherGui {
       button.setFocusPainted(false);
       button.setOpaque(false);
       button.setMargin(new Insets(0, 0, 0, 0));
-      button.setForeground(new Color(24, 95, 180));
+      button.setForeground(UIManager.getColor("HiCT.link"));
       button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
       button.setToolTipText("Open in the system default browser");
       button.addActionListener(ignored -> openSystemBrowserFromLauncher(button.getText()));
       return button;
-    }
-
-    private JPanel createBrowserModePanel() {
-      var panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-      var label = new JLabel("Opens in");
-      this.browserPicker = new JComboBox<>(new BrowserMode[]{BrowserMode.TAURI, BrowserMode.ELECTRON, BrowserMode.SYSTEM});
-      label.setLabelFor(this.browserPicker);
-      this.browserPicker.setRenderer(new DefaultListCellRenderer() {
-        @Override public Component getListCellRendererComponent(JList<?> list, Object value,
-                                                                 int index, boolean selected, boolean focus) {
-          var component = (JLabel) super.getListCellRendererComponent(list, value, index, selected, focus);
-          var mode = (BrowserMode) value;
-          if (mode != null) {
-            component.setText(mode.label);
-            component.setEnabled(hasBrowserMode(mode));
-            component.setToolTipText(browserAvailability(mode));
-          }
-          return component;
-        }
-      });
-      this.browserPicker.setSelectedItem(resolveInitialBrowserMode());
-      this.browserPicker.setEnabled(environmentValue("browserMode") == null);
-      this.browserPicker.addActionListener(ignored -> {
-        if (this.rebuildingBrowserSelection) return;
-        if (hasBrowserMode(selectedBrowserMode())) onBrowserModeChanged();
-        else selectBrowserMode(BrowserMode.fromWireName(this.settings.getProperty("browserMode",
-          preferredBrowserMode().wireName)));
-      });
-      panel.add(label);
-      panel.add(this.browserPicker);
-      return panel;
-    }
-
-    private String browserAvailability(BrowserMode mode) {
-      if (!hasBrowserMode(mode)) return mode.label + " is not bundled in this package";
-      return mode == BrowserMode.SYSTEM ? mode.label : BrowserBundles.browserBundleNames(
-        BrowserBundles.select(this.browserBundles, mode.wireName));
     }
 
     private JPanel createLogToolsRow() {
@@ -785,7 +761,7 @@ public final class HictLauncherGui {
         return;
       }
       final var target = chooser.getSelectedFile().toPath();
-      final var text = this.logArea.getText();
+      final var text = systemInformation() + "\n\n" + this.logArea.getText();
       this.backgroundExecutor.submit(() -> {
         try {
           Files.writeString(target, text, StandardCharsets.UTF_8);
@@ -811,7 +787,7 @@ public final class HictLauncherGui {
         @Override public void removeUpdate(final DocumentEvent e) { refreshDataFolderLabel(); }
         @Override public void changedUpdate(final DocumentEvent e) { refreshDataFolderLabel(); }
       });
-      var change = new JButton("Change…");
+      var change = LauncherSizing.button("Change…", null, 2.4);
       change.setEnabled(environmentValue("DATA_DIR") == null);
       change.addActionListener(ignored -> {
         final var spec = ENVIRONMENT_SETTINGS.stream().filter(candidate -> "DATA_DIR".equals(candidate.key())).findFirst().orElseThrow();
@@ -819,7 +795,6 @@ public final class HictLauncherGui {
       });
       var buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
       buttons.add(change);
-      buttons.add(iconButton(LauncherIcon.OPEN_FOLDER, "Open folder", this::openDataFolder));
       controls.add(buttons, BorderLayout.EAST);
       row.add(controls, BorderLayout.CENTER);
       return row;
@@ -829,25 +804,6 @@ public final class HictLauncherGui {
       if (this.dataFolderPath != null) {
         this.dataFolderPath.setPath(getFieldValue("DATA_DIR"));
       }
-    }
-
-    private void openDataFolder() {
-      final var dir = safeNormalizePath(getFieldValue("DATA_DIR"));
-      if (dir == null) {
-        showErrorMessage("Cannot open folder", "DATA_DIR is not a valid path.");
-        return;
-      }
-      this.backgroundExecutor.submit(() -> {
-        try {
-          Files.createDirectories(dir);
-          if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
-            throw new IOException("Opening folders is not supported on this system: " + dir);
-          }
-          Desktop.getDesktop().open(dir.toFile());
-        } catch (final Exception ex) {
-          showError("Cannot open folder", ex);
-        }
-      });
     }
 
     private int resolveInitialLogLevelIndex() {
@@ -886,16 +842,19 @@ public final class HictLauncherGui {
     }
 
     private void toggleLog() {
-      showActivityCard(this.logDrawer.isVisible() ? "start" : "log");
-    }
-
-    private void showActivityCard(String card) {
-      boolean show = "log".equals(card);
-      this.logDrawer.setVisible(show);
-      this.logButton.putClientProperty("JButton.buttonType", show ? "roundRect" : null);
-      fitMainWindow(false);
-      this.frame.revalidate();
-      this.frame.repaint();
+      if (this.logWindow != null && this.logWindow.isShowing()) {
+        this.logWindow.toFront();
+        return;
+      }
+      var dialog = new JDialog(this.frame, "HiCT log", false);
+      this.logWindow = dialog;
+      var content = new JPanel(new BorderLayout(0, LauncherSizing.em(.5)));
+      content.add(createLogToolsRow(), BorderLayout.NORTH);
+      content.add(ScrollableWidthPanel.scroll(this.logArea), BorderLayout.CENTER);
+      dialog.setContentPane(content);
+      dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+      LauncherSizing.fitEm(dialog, this.frame, 44, LauncherSizing.currentSize(), true);
+      dialog.setVisible(true);
     }
 
     private void requestStop(boolean close) {
@@ -941,6 +900,7 @@ public final class HictLauncherGui {
       dialog.getRootPane().setDefaultButton(panel.saveButton());
       dialog.addWindowListener(new WindowAdapter() {
         @Override public void windowClosed(WindowEvent event) {
+          previewLauncherSize = null;
           fitMainWindow(false);
         }
 
@@ -956,7 +916,8 @@ public final class HictLauncherGui {
           if (choice == 1) dialog.dispose();
         }
       });
-      LauncherSizing.fit(dialog, this.frame, 740, LauncherSizing.currentSize(), true);
+      LauncherSizing.fitEm(dialog, this.frame, 46, preferredLauncherSize(), true);
+      panel.showScaleFallback(LauncherSizing.currentSize() + .01f < preferredLauncherSize());
       dialog.setVisible(true);
     }
 
@@ -979,7 +940,16 @@ public final class HictLauncherGui {
       return new SettingsPanel(new SettingsPanel.Context(defaults, current, environment, settingChoices(),
         this.toolVersionProbe, this::bundledTool, port -> isProcessAlive() && port == parsePort() ? null
           : checkPortBindable(getFieldValue("HICT_BIND_HOST"), port),
-        actions, draft -> applySettings(draft, current, close), close));
+        actions, draft -> applySettings(draft, current, close), close, this::previewSize));
+    }
+
+    private void previewSize(String value) {
+      this.previewLauncherSize = LauncherSizing.Size.fromSetting(value).factor();
+      fitMainWindow(false);
+      if (this.settingsWindow != null && this.settingsWindow.getContentPane() instanceof SettingsPanel panel) {
+        LauncherSizing.fitEm(this.settingsWindow, this.frame, 46, preferredLauncherSize(), false);
+        panel.showScaleFallback(LauncherSizing.currentSize() + .01f < preferredLauncherSize());
+      }
     }
 
     private Map<String, List<Choice>> settingChoices() {
@@ -1116,13 +1086,16 @@ public final class HictLauncherGui {
       }
     }
 
-    private void copySystemInformation() {
-      String message = "HiCT " + this.launcherVersion + "\n"
+    private String systemInformation() {
+      return "HiCT " + this.launcherVersion + "\n"
         + "JVM " + ru.itmo.ctlab.hict.hict_server.util.BuildVersion.backendRevision() + "\n"
         + "WebUI " + ru.itmo.ctlab.hict.hict_server.util.BuildVersion.webuiRevision() + "\n"
         + System.getProperty("os.name") + " " + System.getProperty("os.version") + " " + System.getProperty("os.arch")
         + "\nJava " + System.getProperty("java.version") + "\n" + nativeProcessingStatusText();
-      java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(message), null);
+    }
+
+    private void copySystemInformation() {
+      java.awt.Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(systemInformation()), null);
     }
 
     private Path bundledTool(String key) {
@@ -1158,7 +1131,7 @@ public final class HictLauncherGui {
       final var tabs = new JTabbedPane();
       tabs.addTab("About", ScrollableWidthPanel.scroll(createReadOnlyTextArea(aboutText())));
       tabs.addTab("Attribution", ScrollableWidthPanel.scroll(createReadOnlyTextArea(attributionText())));
-      tabs.setPreferredSize(UIScale.scale(new Dimension(520, 300)));
+      tabs.setPreferredSize(LauncherSizing.size(32, 16));
       var dialog = new JDialog(this.frame, "About HiCT", true);
       var content = new JPanel(new BorderLayout());
       content.setBorder(new FlatEmptyBorder(8, 12, 6, 12));
@@ -1222,12 +1195,13 @@ public final class HictLauncherGui {
     }
 
     private float preferredLauncherSize() {
-      return LauncherSizing.Size.fromSetting(this.settings.getProperty("launcherSize")).factor();
+      return this.previewLauncherSize != null ? this.previewLauncherSize
+        : LauncherSizing.Size.fromSetting(this.settings.getProperty("launcherSize")).factor();
     }
 
     private void fitMainWindow(boolean center) {
       if (this.frame != null && this.frame.isShowing())
-        LauncherSizing.fit(this.frame, this.frame, 560, preferredLauncherSize(), center);
+        LauncherSizing.fitEm(this.frame, this.frame, 36, preferredLauncherSize(), center);
     }
 
     private void browsePath(final SettingDescriptor spec, final JTextField field) {
@@ -1250,7 +1224,7 @@ public final class HictLauncherGui {
 
     private void startHiCT() {
       if (isProcessAlive()) {
-        showActivityCard("log");
+        toggleLog();
         appendLauncherLog("HiCT is already running.");
         return;
       }
@@ -1275,7 +1249,6 @@ public final class HictLauncherGui {
         return;
       }
       saveSettings();
-      showActivityCard("start");
 
       final Path dataDir;
       final Path tempDir;
@@ -1465,7 +1438,6 @@ public final class HictLauncherGui {
       );
       addTempCandidate(candidates, this.appHome.resolve("tmp").toString());
 
-      this.runtimeTempNote.setVisible(false);
       final var windowsPaths = new WindowsPaths(System::getenv);
       for (final var candidate : candidates) {
         final var normalizedCandidate = candidate.toAbsolutePath().normalize();
@@ -1473,8 +1445,6 @@ public final class HictLauncherGui {
         if (selected != null) {
           if (!selected.equals(normalizedCandidate)) {
             final var note = "Contains non-ASCII characters. HiCT uses " + selected + " for Java temporary files instead.";
-            this.runtimeTempNote.setText(note);
-            this.runtimeTempNote.setVisible(true);
             appendLauncherLog(note);
           }
           return selected;
@@ -1788,7 +1758,7 @@ public final class HictLauncherGui {
           stopBundledBrowsers("because the HiCT server process exited");
           SwingUtilities.invokeLater(() -> {
             if (!this.stopRequested && !this.closing && this.serverProcess == null) {
-              showActivityCard(this.exitedBeforeReady ? "log" : "start");
+              updateStatusLabels(false);
             }
             updateButtons();
           });
@@ -1904,8 +1874,7 @@ public final class HictLauncherGui {
             // Do not hide a failed shutdown behind the ready-to-start card.
             if ((this.serverProcess == null || !this.serverProcess.isAlive())
               && this.browserProcesses.stream().noneMatch(Process::isAlive)) {
-              showActivityCard("start");
-              updateButtons();
+                      updateButtons();
             }
           });
         }
@@ -2092,16 +2061,22 @@ public final class HictLauncherGui {
     }
 
     private void updateStatusLabels(final boolean reachable) {
-      boolean alive = isProcessAlive();
+      renderMainStatus(isProcessAlive(), reachable);
+    }
+
+    void renderMainStatus(boolean alive, boolean reachable) {
+      renderMainStatus(alive, reachable, this.lastExitCode, this.sessionStatus);
+    }
+
+    void renderMainStatus(boolean alive, boolean reachable, Integer exitCode, SessionStatus session) {
       String previousStatus = this.statusLabel.getText();
       this.runningReady = alive && reachable && !this.stopRequested;
       boolean starting = alive && !reachable && !this.stopRequested;
-      var exitCode = this.lastExitCode;
       String failure = exitCode == null || this.stopRequested ? null
         : unexpectedExitMessage(exitCode, !this.exitedBeforeReady);
       String status = "HiCT is not running";
       if (alive) {
-        status = this.stopRequested ? "Stopping…" : reachable ? "Running" : "Starting…";
+        status = this.stopRequested ? "Stopping…" : reachable ? "Running" : "Starting… (about 10 s)";
       } else if (failure != null) {
         status = "HiCT stopped unexpectedly";
       } else if (reachable) {
@@ -2109,10 +2084,10 @@ public final class HictLauncherGui {
       }
       this.statusLabel.setText(status);
       Color color = failure != null ? new Color(210, 57, 49)
-        : this.runningReady ? new Color(28, 155, 87) : new Color(136, 146, 161);
+        : this.runningReady ? new Color(18, 183, 106) : starting ? new Color(194, 122, 16) : new Color(152, 162, 179);
       this.statusLabel.setIcon(new javax.swing.Icon() {
-        @Override public int getIconWidth() { return 8; }
-        @Override public int getIconHeight() { return 8; }
+        @Override public int getIconWidth() { return LauncherSizing.em(.6); }
+        @Override public int getIconHeight() { return LauncherSizing.em(.6); }
         @Override public void paintIcon(Component component, java.awt.Graphics graphics, int x, int y) {
           graphics.setColor(color);
           graphics.fillOval(x, y, getIconWidth(), getIconHeight());
@@ -2120,46 +2095,44 @@ public final class HictLauncherGui {
       });
       this.statusLabel.setToolTipText(failure);
       this.startProgress.setVisible(starting || (alive && this.stopRequested));
-      this.viewLogButton.setVisible(failure != null);
       this.webUiLinkButton.setText(webUiUrl());
-      this.runningDetails.setText("");
-      if (this.runningReady) {
-        var name = this.sessionStatus.filename();
-        var detail = name == null ? "" : " · map open: " + name;
-        if (this.sessionStatus.heapUsedBytes() > 0) {
-          double decimalMegabytes = this.sessionStatus.heapUsedBytes() / 1_000_000.0;
-          detail += decimalMegabytes >= 1000
-            ? String.format(Locale.ROOT, " · %.1f GB heap", decimalMegabytes / 1000.0)
-            : String.format(Locale.ROOT, " · %.0f MB heap", decimalMegabytes);
-        }
-        this.runningDetails.setText(detail);
+      this.detailText = "";
+      String name = session.filename();
+      if (this.runningReady && name != null && !name.equals(this.displayedMap)) {
+        appendLauncherLog("Map: " + name);
       }
-      updateButtons();
+      this.displayedMap = this.runningReady ? name : null;
+      this.runningDetails.setToolTipText(this.runningReady ? name : null);
+      if (this.runningReady) {
+        if (name != null) {
+          int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf((char) 92));
+          this.detailText = "Map: " + name.substring(slash + 1).replaceFirst("\\.hict\\.hdf5$", "");
+        }
+        if (session.heapUsedBytes() > 0) {
+          double mb = session.heapUsedBytes() / 1_000_000.0;
+          if (!this.detailText.isEmpty()) this.detailText += " · ";
+          this.detailText += mb >= 1000 ? String.format(Locale.ROOT, "%.1f GB memory", mb / 1000)
+            : String.format(Locale.ROOT, "%.0f MB memory", mb);
+        }
+      }
+      this.runningDetails.setVisible(!this.detailText.isBlank());
+      refreshMapLabel();
+      updateButtons(alive);
       if (!previousStatus.equals(status)) fitMainWindow(false);
     }
 
-    private void updateBrowserPickerToolTip() {
-      if (this.browserPicker != null) {
-        this.browserPicker.setToolTipText(browserAvailability(selectedBrowserMode()));
-      }
+    private void updateButtons() {
+      updateButtons(isProcessAlive());
     }
 
-    private void updateButtons() {
-      boolean alive = isProcessAlive();
+    private void updateButtons(boolean alive) {
       this.startButton.setText(this.runningReady ? "Open HiCT" : "Start HiCT");
       this.startButton.setEnabled((this.runningReady || !alive) && !this.closing);
-      this.stopButton.setVisible(alive && !this.closing);
-      this.stopButton.setEnabled(alive && !this.stopRequested && !this.closing);
+      this.stopButton.setVisible(alive && this.runningReady && !this.closing);
+      this.stopButton.setEnabled(!this.stopRequested);
       this.mapsRow.setVisible(!alive);
-      this.opensInRow.setVisible(!this.runningReady);
       this.addressRow.setVisible(this.runningReady);
       if (this.frame != null) this.frame.revalidate();
-    }
-
-    private void onBrowserModeChanged() {
-      this.settings.setProperty("browserMode", selectedBrowserMode().wireName);
-      updateBrowserPickerToolTip();
-      saveSettings();
     }
 
     private NativeProcessingMode selectedNativeProcessingMode() { return this.nativeProcessingMode; }
@@ -2258,7 +2231,7 @@ public final class HictLauncherGui {
     }
 
     private BrowserMode selectedBrowserMode() {
-      return this.browserPicker == null ? resolveInitialBrowserMode() : (BrowserMode) this.browserPicker.getSelectedItem();
+      return resolveInitialBrowserMode();
     }
 
     private BrowserMode resolveInitialBrowserMode() {
@@ -2284,13 +2257,7 @@ public final class HictLauncherGui {
     }
 
     private void selectBrowserMode(final BrowserMode mode) {
-      this.rebuildingBrowserSelection = true;
-      try {
-        this.browserPicker.setSelectedItem(hasBrowserMode(mode) ? mode : BrowserMode.SYSTEM);
-      } finally {
-        this.rebuildingBrowserSelection = false;
-      }
-      updateBrowserPickerToolTip();
+      this.settings.setProperty("browserMode", (hasBrowserMode(mode) ? mode : preferredBrowserMode()).wireName);
     }
 
     private boolean hasBrowserMode(final BrowserMode mode) {

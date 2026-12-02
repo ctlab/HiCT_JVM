@@ -140,8 +140,13 @@ public final class LauncherInstallation {
     start(starter, status.dataDirectory(), null, false);
   }
 
+  public void restartPortablePackage(Path packageFile, Path data) throws IOException {
+    start(packageFile, data, null, true);
+  }
+
   private Process start(Path command, Path data, Path ready, boolean portable) throws IOException {
     var arguments = new ArrayList<>(List.of(command.toString(), "launcher"));
+    if (portable && command.getFileName().toString().endsWith(".run")) arguments.addFirst("/bin/sh");
     var process = new ProcessBuilder(arguments).directory(command.getParent().toFile());
     var environment = process.environment();
     for (String key : List.of("WEBUI_ROOT", "HICT_BROWSER_DIR", "HICT_TOOLCHAIN_DIR", "HICT_JHDF5_NATIVES_ARCHIVE")) {

@@ -1,9 +1,15 @@
 package ru.itmo.ctlab.hict.hict_server.launcher;
 
-import com.formdev.flatlaf.util.UIScale;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.Theme;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess.SessionStatus;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdateUi;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.UpdateClient;
+import java.awt.Color;
+import javax.swing.JPanel;
+import javax.swing.UIManager;
 import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingDescriptor.Page;
 
 import java.awt.Component;
@@ -31,15 +37,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class LauncherLayoutTest {
   private static final Set<String> PERFORMANCE_CONTROLS = Set.of("Automatic", "Light", "Heavy", "Custom",
     "Custom limits");
-  private static final WorkArea[] WORK_AREAS = {
-    new WorkArea(1366, 768, 1.5), new WorkArea(1920, 1080, 1.5),
-    new WorkArea(1920, 1080, 1), new WorkArea(3840, 2160, 2)
+  private static final int[][] WORK_AREAS = {
+    {1366, 768}, {1920, 1080}, {3840, 2160}
   };
-
-  private record WorkArea(int width, int height, double displayScale) {
-    Dimension cappedSize() {
-      return new Dimension((int) (width * .9 / displayScale), (int) (height * .9 / displayScale));
-    }
+  private enum State {
+    STOPPED, STARTING, RUNNING, UPDATE_AVAILABLE, READY_TO_RESTART, ERROR, RUNNING_WITH_UPDATE;
+    boolean running() { return this == RUNNING || this == RUNNING_WITH_UPDATE; }
+    String primary() { return running() ? "Open HiCT" : "Start HiCT"; }
   }
 
   @TempDir Path home;
@@ -49,10 +53,10 @@ final class LauncherLayoutTest {
     var report = Files.createDirectories(Path.of("build/reports/launcher-layout")).toAbsolutePath();
     var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
     var classpath = runtimeClasspath();
-    for (String scale : new String[]{"1", "1.5", "2", "2.5", "3"}) {
+    for (String scale : new String[]{"1", "1.25", "1.5", "2"}) {
       var output = report.resolve("scale-" + scale + ".txt");
       var process = new ProcessBuilder(java, "-Duser.home=" + home, "-Djava.awt.headless=true",
-        "-Dflatlaf.uiScale=" + scale, "-cp", classpath, LauncherLayoutTest.class.getName(), report.toString(), scale)
+        "-Dflatlaf.uiScale=1", "-cp", classpath, LauncherLayoutTest.class.getName(), report.toString(), scale)
         .redirectErrorStream(true).redirectOutput(output.toFile());
       process.environment().keySet().removeIf(key -> key.startsWith("HICT_") || key.equals("DATA_DIR"));
       process.environment().put("HICT_APP_HOME", home.toString());
@@ -78,32 +82,49 @@ final class LauncherLayoutTest {
     System.setErr(new java.io.PrintStream(System.err, true, StandardCharsets.UTF_8));
     try {
       SwingUtilities.invokeAndWait(() -> {
+        for (var theme : new Theme[]{Theme.LIGHT, Theme.DARK}) {
+          theme.apply();
+          verifyContrast();
+          for (var size : LauncherSizing.Size.values()) {
+            for (int[] workArea : WORK_AREAS) {
+              for (State state : State.values()) {
+                double systemScale = Double.parseDouble(args[1]);
+                var cap = new Dimension((int) (workArea[0] * .9 / systemScale), (int) (workArea[1] * .9 / systemScale));
+                float effective = size.factor();
+                JPanel main;
+                do {
+                  LauncherSizing.apply(effective);
+                  main = mainInState(state);
+                  main.setSize(Math.min(cap.width, LauncherSizing.em(36)), main.getPreferredSize().height);
+                  layOut(main);
+                  if (main.getPreferredSize().height + LauncherSizing.em(1.9) <= cap.height) break;
+                  float smaller = LauncherSizing.smaller(effective);
+                  if (smaller == effective) throw new AssertionError("Compact launcher exceeds the working area");
+                  effective = smaller;
+                } while (true);
+                if (size == LauncherSizing.Size.EXTRA_LARGE && systemScale == 1.5
+                    && workArea[0] == 1366 && state == State.RUNNING_WITH_UPDATE
+                    && Math.abs(effective - LauncherSizing.Size.LARGE.factor()) > .01) {
+                  throw new AssertionError("At 1366×768 and 150%, Extra large must fall back to Large. Got " + effective);
+                }
+                verify(main);
+                verifyMain(main, state);
+                System.out.printf("%s %s %s %sx%s %.2f %dx%d%n", theme, size, state, workArea[0], workArea[1],
+                  systemScale, main.getWidth(), main.getHeight());
+              }
+            }
+          }
+        }
         Theme.LIGHT.apply();
+        LauncherSizing.apply(LauncherSizing.Size.LARGE.factor());
         for (int width : new int[]{480, 640, 860}) {
           var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
-          var main = launcher.createMainPanel();
-          var name = "-" + args[1] + "-" + width + ".png";
-          checkAndCapture(main, width, Path.of(args[0], "home" + name));
           var settings = launcher.createSettingsPanel(() -> {});
           for (Page page : Page.values()) {
             settings.changePage(page);
-            checkAndCapture(settings, width, Path.of(args[0], page.name().toLowerCase(java.util.Locale.ROOT) + name));
+            checkAndCapture(settings, width, Path.of(args[0], page.name().toLowerCase(java.util.Locale.ROOT)
+              + "-" + args[1] + "-" + width + ".png"));
           }
-        }
-        for (var workArea : WORK_AREAS) {
-          var extent = workArea.cappedSize();
-          var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
-          var panel = launcher.createMainPanel();
-          var natural = panel.getPreferredSize();
-          if (natural.height > extent.height && UIScale.getUserScaleFactor() > 1.5f) {
-            UIScale.setZoomFactor(1.5f / UIScale.getUserScaleFactor());
-            SwingUtilities.updateComponentTreeUI(panel);
-          }
-          panel.setSize(Math.min(extent.width, UIScale.scale(560)), extent.height);
-          layOut(panel);
-          verify(panel);
-          verifyPrimaryAction(panel, panel, "Start HiCT");
-          UIScale.setZoomFactor(1);
         }
       });
     } catch (Throwable error) {
@@ -112,9 +133,83 @@ final class LauncherLayoutTest {
     }
   }
 
+  private static JPanel mainInState(State state) {
+    var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
+    var updater = launcher.createUpdateUi();
+    var panel = launcher.createMainPanel(updater);
+    var file = "folder/deep/workspace/idAnoQuad.Orlando2.1.pri."
+      + "a-very-long-sample-name-that-does-not-fit-at-large-display-scales.mapq0.1000.hict.hdf5";
+    launcher.renderMainStatus(state.running() || state == State.STARTING, state.running(),
+      state == State.ERROR ? 1 : null, new SessionStatus(file, false, 343_000_000));
+    try {
+      if (state == State.UPDATE_AVAILABLE || state == State.RUNNING_WITH_UPDATE) {
+        var field = LauncherUpdateUi.class.getDeclaredField("latest");
+        field.setAccessible(true);
+        field.set(updater, new UpdateClient.Check(UpdateClient.State.AVAILABLE, "3.0.436-ci1-4232ab8", "", null));
+        var refresh = LauncherUpdateUi.class.getDeclaredMethod("refresh");
+        refresh.setAccessible(true);
+        refresh.invoke(updater);
+      } else if (state == State.READY_TO_RESTART) {
+        var ready = LauncherUpdateUi.class.getDeclaredMethod("readyCard", String.class, Runnable.class, boolean.class);
+        ready.setAccessible(true);
+        updater.banner().add((JPanel) ready.invoke(null, "3.0.436-ci1-4232ab8", (Runnable) () -> {}, true));
+        updater.banner().setVisible(true);
+      }
+    } catch (ReflectiveOperationException error) {
+      throw new AssertionError(error);
+    }
+    return panel;
+  }
+
+  private static void verifyMain(Container main, State state) {
+    verifyPrimaryAction(main, main, state.primary());
+    verifyPrimaryAction(main, main, "Settings");
+    verifyPrimaryAction(main, main, "Help");
+    if (state.running()) verifyPrimaryAction(main, main, "Stop");
+    if (state == State.UPDATE_AVAILABLE || state == State.RUNNING_WITH_UPDATE) {
+      verifyPrimaryAction(main, main, "Update");
+    }
+    if (state == State.READY_TO_RESTART) verifyPrimaryAction(main, main, "Restart");
+    verifyNoScroll(main);
+  }
+
+  private static void verifyNoScroll(Container root) {
+    for (var child : root.getComponents()) {
+      if (!child.isVisible()) continue;
+      if (child instanceof JScrollPane) throw new AssertionError("Main Launcher contains a scroll pane");
+      if (child instanceof Container inner) verifyNoScroll(inner);
+    }
+  }
+
+  private static void verifyContrast() {
+    for (String text : Set.of("Label.foreground", "Label.disabledForeground", "HiCT.link")) {
+      for (String background : Set.of("Panel.background", "HiCT.card", "HiCT.notice")) {
+        verifyContrast(UIManager.getColor(text), UIManager.getColor(background));
+      }
+    }
+    verifyContrast(Color.WHITE, UIManager.getColor("HiCT.primary"));
+  }
+
+  private static void verifyContrast(Color foreground, Color background) {
+    double a = luminance(foreground);
+    double b = luminance(background);
+    if ((Math.max(a, b) + .05) / (Math.min(a, b) + .05) < 4.5) {
+      throw new AssertionError("Insufficient text contrast for " + foreground + " on " + background);
+    }
+  }
+
+  private static double luminance(Color c) {
+    return .2126 * linear(c.getRed()) + .7152 * linear(c.getGreen()) + .0722 * linear(c.getBlue());
+  }
+
+  private static double linear(int channel) {
+    double value = channel / 255.0;
+    return value <= .04045 ? value / 12.92 : Math.pow((value + .055) / 1.055, 2.4);
+  }
+
   private static void checkAndCapture(Container root, int logicalWidth, Path output) {
-    int width = UIScale.scale(logicalWidth);
-    int height = UIScale.scale(480);
+    int width = logicalWidth;
+    int height = LauncherSizing.em(30);
     root.setSize(width, height);
     layOut(root);
     verify(root);

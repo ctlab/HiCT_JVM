@@ -3,12 +3,14 @@ package ru.itmo.ctlab.hict.hict_server.launcher.update;
 import com.formdev.flatlaf.ui.FlatEmptyBorder;
 import com.formdev.flatlaf.util.UIScale;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
-import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
 
 import io.vertx.core.json.JsonObject;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallManager;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.PathField;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.ScrollableWidthPanel;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherIcon;
 
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
@@ -23,6 +25,7 @@ import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 import javax.swing.WindowConstants;
+import javax.swing.UIManager;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Component;
@@ -63,6 +66,8 @@ public final class LauncherUpdateUi {
     default void layoutChanged() {}
   }
 
+  private record PortableUpdate(Path path, UpdateClient.Offer offer) {}
+
   private enum RestartChoice { SAVE, DISCARD, CANCEL }
   private static final DateTimeFormatter CHECK_TIME =
     DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault());
@@ -78,7 +83,7 @@ public final class LauncherUpdateUi {
   private final JPanel stableSwitch = new JPanel();
   private final JPanel checkStatus = new JPanel();
   private final JPanel footer = new JPanel(new BorderLayout(5, 0));
-  private final WrappedText footerText = new WrappedText("", this::footerTextWidth);
+  private final JLabel footerText = new JLabel();
   private final JButton forceCheck;
   private UpdateClient.Check latest;
   private Instant checkedAt;
@@ -86,6 +91,8 @@ public final class LauncherUpdateUi {
   private boolean checking;
   private String hiddenVersion;
   private JsonObject receipt;
+  private PortableUpdate readyPortable;
+  private boolean restartingPortable;
 
   public LauncherUpdateUi(Window owner, String current, LauncherInstallation installation, Host host) {
     this.owner = owner;
@@ -94,15 +101,17 @@ public final class LauncherUpdateUi {
     this.host = host;
     this.operations = new LauncherUpdates(installation);
     this.storage = new LauncherUpdateState(installation.manager().paths());
-    banner.setBorder(BorderFactory.createEmptyBorder(2, 16, 4, 16));
     stableSwitch.setLayout(new BoxLayout(stableSwitch, BoxLayout.Y_AXIS));
     stableSwitch.setAlignmentX(Component.LEFT_ALIGNMENT);
     checkStatus.setLayout(new BoxLayout(checkStatus, BoxLayout.Y_AXIS));
     checkStatus.setAlignmentX(Component.LEFT_ALIGNMENT);
-    footer.setBorder(BorderFactory.createEmptyBorder(0, 16, 8, 16));
-    forceCheck = button("Check now", () -> check(true));
-    footer.add(footerText, BorderLayout.CENTER);
-    footer.add(forceCheck, BorderLayout.EAST);
+    footerText.setForeground(UIManager.getColor("Label.disabledForeground"));
+    footerText.putClientProperty("FlatLaf.style", "font: 85%");
+    forceCheck = link("Check now", () -> check(true));
+    var status = new JPanel(new FlowLayout(FlowLayout.LEADING, LauncherSizing.em(.5), 0));
+    status.add(footerText);
+    status.add(forceCheck);
+    footer.add(status, BorderLayout.WEST);
     loadCached();
     refresh();
   }
@@ -110,18 +119,6 @@ public final class LauncherUpdateUi {
   public JPanel banner() { return banner; }
   public JPanel footer() { return footer; }
   public Path statusFile() { return storage.file(); }
-
-  private int footerTextWidth() {
-    int width = footer.getWidth();
-    if (footer.getParent() != null && footer.getParent().getWidth() > 0) {
-      var insets = footer.getParent().getInsets();
-      width = footer.getParent().getWidth() - insets.left - insets.right;
-    }
-    var insets = footer.getInsets();
-    int buttonWidth = forceCheck != null && forceCheck.isVisible()
-      ? forceCheck.getPreferredSize().width + ((BorderLayout) footer.getLayout()).getHgap() : 0;
-    return width - insets.left - insets.right - buttonWidth;
-  }
 
   public void opened() {
     refresh();
@@ -213,7 +210,6 @@ public final class LauncherUpdateUi {
 
   private void refresh() {
     forceCheck.setEnabled(!checking && !disabled);
-    String channel = host.channel() == UpdateClient.Channel.STABLE ? "Stable" : "Development";
     String status = disabled ? "Update checks are off" : checking ? "Checking for updates…" : "";
     if (!checking && !disabled && latest != null) {
       status = switch (latest.state()) {
@@ -225,17 +221,23 @@ public final class LauncherUpdateUi {
         case TIMED_OUT -> "Update check timed out";
         case CHECK_FAILED -> "Couldn't check for updates";
         case EXPIRED -> "Couldn’t check for updates";
-        case NOT_CONFIGURED -> KeyringVerifier.UNCONFIGURED;
-        case CURRENT, UNSIGNED_RELEASE -> "Up to date";
+        case NOT_CONFIGURED -> "Updates not set up";
+        case CURRENT -> "Up to date";
+        case AVAILABLE -> "Update ready to download";
+        case UNSIGNED_RELEASE -> "Unsigned release available";
         default -> "";
       };
     }
-    if (checkedAt != null && !checking && !disabled) {
-      status += (status.isEmpty() ? "" : " · ") + "checked " + CHECK_TIME.format(checkedAt);
+    if (checkedAt != null && "Up to date".equals(status)) {
+      status += " · checked " + CHECK_TIME.format(checkedAt);
     }
-    footerText.setText(channel + (status.isEmpty() ? "" : " · " + status));
+    if (readyPortable != null) status = "Ready to restart";
+    footerText.setText(status);
+    footerText.setVisible(!status.isBlank());
     banner.removeAll();
-    if (receipt != null) banner.add(receiptCard(), BorderLayout.CENTER);
+    if (readyPortable != null) {
+      banner.add(readyCard(readyPortable.offer().version(), this::restartPortable, !restartingPortable));
+    } else if (receipt != null) banner.add(receiptCard(), BorderLayout.CENTER);
     else if (!disabled && shouldShowLatest()) banner.add(updateCard(), BorderLayout.CENTER);
     banner.setVisible(banner.getComponentCount() > 0);
     banner.revalidate();
@@ -262,48 +264,114 @@ public final class LauncherUpdateUi {
     }
   }
 
+  private static JPanel readyCard(String version, Runnable restart, boolean enabled) {
+    var action = primary("Restart", restart);
+    action.setEnabled(enabled);
+    return compactCard("HiCT " + version + " is ready", "Restart to use it", action, null);
+  }
+
   private JPanel updateCard() {
     String target = latest.version();
     return switch (latest.state()) {
       case AVAILABLE -> {
-        boolean installed = installation.installed();
-        String size = latest.offer() == null ? "" : "Download " + megabytes(latest.offer().bytes()) + " · ";
-        String detail = installed
-          ? size + "Signed by the HiCT release key · your maps, sessions and settings stay in place · you can go back to " + current
-          : latest.offer() == null ? "Updates download a new portable file into the folder of this one"
-          : "Download " + latest.offer().assetName() + " (" + megabytes(latest.offer().bytes()) + ") beside the current file.";
-        var controls = buttons(button(installed ? "Install and restart HiCT" : "Download update",
-            () -> install(false)), button("Later", this::hide), button("Skip this version", () -> dismiss(null)));
-        var extra = buttons(button("All changes…", () -> host.browse(latest.offer() == null
-          ? UpdateClient.RELEASE_PAGE : latest.offer().releasePage())));
-        if (!installed) extra.add(button("Install for this user instead", () -> install(true)));
-        var actions = new JPanel(new BorderLayout());
-        actions.add(controls, BorderLayout.NORTH);
-        actions.add(extra, BorderLayout.SOUTH);
-        List<String> highlights = latest.offer() == null ? List.of() : latest.offer().notes();
-        String message = highlights.isEmpty() ? detail : String.join("\n", highlights.stream().limit(2).toList())
-          + "\n\n" + detail;
-        yield card("HiCT " + target + " is available — you have " + current, message, actions);
+        var offer = latest.offer();
+        String summary = offer == null || offer.notes().isEmpty() ? "" : offer.notes().getFirst().strip();
+        if (summary.codePointCount(0, summary.length()) > 60) {
+          summary = summary.substring(0, summary.offsetByCodePoints(0, 59)).stripTrailing() + "…";
+        }
+        String detail = offer == null ? summary
+          : (summary.isEmpty() ? "" : summary + " · ") + megabytes(offer.bytes());
+        yield compactCard("HiCT " + target + " is available", detail,
+          primary("Update", () -> install(false)), link("What's new…", this::showOfferDetails));
       }
-      case NEW_MAJOR -> card("HiCT " + target + " is available — install it by hand once",
-        "HiCT is signed with new keys that this version cannot check. After you install the new version, updates are automatic again.",
-        buttons(button("Open the HiCT release page", () -> host.browse(UpdateClient.RELEASE_PAGE)),
-          button("Remind me next week", () -> dismiss(Instant.now().plus(Duration.ofDays(7))))));
-      case UNSIGNED_RELEASE -> card("",
-        "HiCT " + target + " is on GitHub, but it is not signed, so the Launcher will not install it. "
-          + "You can wait for a signed release or install it by hand.",
-        buttons(button("Open the release page", () -> host.browse(UpdateClient.RELEASE_PAGE)),
-          button("Dismiss", () -> dismiss(null))));
-      case WITHDRAWN -> card("Update blocked: signed with a withdrawn key",
-        "HiCT withdrew the key that signed this version. Nothing was installed.",
-        buttons(button("Copy details", () -> copy(latest.detail())), button("Dismiss", this::hide)));
-      case KEYRING_INVALID -> card("Update blocked", latest.message(), failureActions(latest));
-      default -> card("Update blocked: the download is not signed by HiCT",
-        "The update information from GitHub did not match the HiCT release key. Nothing was downloaded or installed and HiCT "
-          + current + " keeps working. This can mean the connection was intercepted.",
-        buttons(button("Copy details", () -> copy(latest.detail())), button("Report a problem…",
-          () -> host.browse(URI.create(GitHubUpdateTransport.REPOSITORY + "/issues"))), button("Dismiss", this::hide)));
+      case NEW_MAJOR -> compactCard("HiCT " + target + " is available", "A manual update is required",
+        button("Open release", () -> host.browse(UpdateClient.RELEASE_PAGE)), link("Later", this::hide));
+      case UNSIGNED_RELEASE -> compactCard("Unsigned release available", "HiCT " + target,
+        button("Open release", () -> host.browse(UpdateClient.RELEASE_PAGE)), link("Dismiss", this::hide));
+      default -> compactCard("Update blocked", "HiCT could not verify the release",
+        button("Details…", () -> showMessage("Update blocked", latest.message().isBlank() ? latest.detail() : latest.message())),
+        link("Dismiss", this::hide));
     };
+  }
+
+  private static JPanel compactCard(String title, String summary, JButton action, JButton details) {
+    var panel = new JPanel(new BorderLayout(LauncherSizing.em(.6), 0));
+    panel.setBackground(UIManager.getColor("HiCT.notice"));
+    panel.setBorder(BorderFactory.createCompoundBorder(
+      BorderFactory.createLineBorder(UIManager.getColor("HiCT.link"), 1, true),
+      BorderFactory.createEmptyBorder(LauncherSizing.em(.6), LauncherSizing.em(.9),
+        LauncherSizing.em(.6), LauncherSizing.em(.9))));
+    panel.add(new JLabel(LauncherIcon.UPDATES), BorderLayout.WEST);
+    var information = new JPanel(new BorderLayout());
+    information.setOpaque(false);
+    var heading = singleLine(title);
+    heading.putClientProperty("FlatLaf.style", "font: bold");
+    information.add(heading, BorderLayout.NORTH);
+    var summaryRow = new JPanel(new BorderLayout(LauncherSizing.em(.35), 0));
+    summaryRow.setOpaque(false);
+    var description = singleLine(summary);
+    description.setForeground(UIManager.getColor("Label.disabledForeground"));
+    description.putClientProperty("FlatLaf.style", "font: 90%");
+    summaryRow.add(description, BorderLayout.CENTER);
+    if (details != null) summaryRow.add(details, BorderLayout.EAST);
+    information.add(summaryRow, BorderLayout.CENTER);
+    panel.add(information, BorderLayout.CENTER);
+    panel.add(action, BorderLayout.EAST);
+    return panel;
+  }
+
+  private static JLabel singleLine(String text) {
+    var label = new JLabel(text) {
+      @Override public void setBounds(int x, int y, int width, int height) {
+        super.setBounds(x, y, width, height);
+        if (width > 0) setText(PathField.middleEllipsis(text, getFontMetrics(getFont()), width));
+      }
+    };
+    label.setToolTipText(text);
+    label.setMinimumSize(LauncherSizing.size(0, 1.2));
+    return label;
+  }
+
+  private void showOfferDetails() {
+    var checked = latest;
+    var offer = checked.offer();
+    var dialog = new JDialog(owner, "Update HiCT", java.awt.Dialog.ModalityType.APPLICATION_MODAL);
+    var content = new JPanel(new BorderLayout(0, LauncherSizing.em(.7)));
+    content.setBorder(LauncherSizing.padding(1, 1, 1, 1));
+    var heading = new JPanel(new BorderLayout(0, LauncherSizing.em(.25)));
+    heading.add(settingHeading("HiCT " + checked.version() + " · "
+      + (host.channel() == UpdateClient.Channel.STABLE ? "Stable" : "Development")), BorderLayout.NORTH);
+    heading.add(text("You have " + current + "." + (offer == null ? ""
+      : " Download " + megabytes(offer.bytes()) + ", signed by HiCT (key " + offer.keyId() + ").")), BorderLayout.CENTER);
+    content.add(heading, BorderLayout.NORTH);
+    var notes = text(offer == null ? "" : String.join("\n", offer.notes().stream().map(note -> "• " + note).toList()));
+    var scroll = ScrollableWidthPanel.scroll(notes);
+    scroll.setPreferredSize(LauncherSizing.size(32, 9));
+    var body = new JPanel(new BorderLayout());
+    body.add(scroll, BorderLayout.CENTER);
+    var release = link("All changes…", () -> host.browse(offer == null ? UpdateClient.RELEASE_PAGE : offer.releasePage()));
+    body.add(release, BorderLayout.SOUTH);
+    content.add(body, BorderLayout.CENTER);
+    var runs = new JPanel(new BorderLayout());
+    var controls = new JPanel(new BorderLayout());
+    controls.add(link("Skip this version", () -> { dialog.dispose(); dismiss(null); }), BorderLayout.WEST);
+    var update = primary("Update", () -> { dialog.dispose(); install(false); });
+    controls.add(buttons(button("Later", () -> { dialog.dispose(); hide(); }), update), BorderLayout.EAST);
+    runs.add(controls, BorderLayout.NORTH);
+    if (!installation.installed()) {
+      var portable = new JPanel(new BorderLayout(LauncherSizing.em(.4), 0));
+      portable.add(text("Portable copy: the new version is saved next to this one."), BorderLayout.CENTER);
+      portable.add(link("Install for this user instead…", () -> { dialog.dispose(); install(true); }), BorderLayout.EAST);
+      runs.add(portable, BorderLayout.CENTER);
+    }
+    content.add(runs, BorderLayout.SOUTH);
+    dialog.setContentPane(content);
+    dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+    dialog.getRootPane().setDefaultButton(update);
+    float ownerSize = LauncherSizing.currentSize();
+    LauncherSizing.fitEm(dialog, owner, 36, ownerSize, true);
+    dialog.setVisible(true);
+    LauncherSizing.apply(ownerSize);
   }
 
   private JPanel failureActions(UpdateClient.Check check) {
@@ -327,16 +395,14 @@ public final class LauncherUpdateUi {
   private JPanel receiptCard() {
     String version = receipt.getString("version");
     String previous = receipt.getString("previous");
+    var close = link("Dismiss", () -> { receipt = null; refresh(); });
     if ("failed".equals(receipt.getString("status"))) {
-      return card("HiCT " + version + " did not start, so " + previous + " was restored",
-        "The new version is kept for diagnosis.",
-        buttons(button("View its log", () -> host.open(operations.updateDirectory().resolve("startup-" + version + ".log"))),
-          button("Try " + version + " again", () -> { receipt = null; install(false); }),
-          button("Dismiss", () -> { receipt = null; refresh(); })));
+      return compactCard("HiCT " + version + " did not start",
+        previous + " was restored", button("View its log",
+          () -> host.open(operations.updateDirectory().resolve("startup-" + version + ".log"))), close);
     }
-    return card("HiCT was updated to " + version,
-      "It started normally. " + previous + " is kept. Go back to " + previous + " in Settings → Updates.",
-      buttons(button("Dismiss", () -> { receipt = null; refresh(); })));
+    return compactCard("HiCT was updated to " + version, "Go back in Settings → Updates",
+      button("Dismiss", () -> { receipt = null; refresh(); }), null);
   }
 
   public void updateStarted() {
@@ -505,8 +571,8 @@ public final class LauncherUpdateUi {
     var progress = new DownloadDialog(owner, latest == null ? null : latest.version());
     var channel = host.channel();
     var currentData = host.dataDirectory();
-    var task = new SwingWorker<Path, Void>() {
-      @Override protected Path doInBackground() throws Exception {
+    var task = new SwingWorker<PortableUpdate, Void>() {
+      @Override protected PortableUpdate doInBackground() throws Exception {
         var updater = client();
         var checked = updater.check(channel, current, UpdateClient.installedBuildNumber(),
           !forUser && operations.preferWindowsExe());
@@ -522,7 +588,7 @@ public final class LauncherUpdateUi {
           if (isCancelled()) throw new InterruptedException();
           SwingUtilities.invokeAndWait(progress::installing);
           if (isCancelled()) throw new InterruptedException();
-          if (!restart) return download.saveBeside(operations.portablePackage());
+          if (!restart) return new PortableUpdate(download.saveBeside(operations.portablePackage()), offer);
           host.stopForRestart(choice == RestartChoice.SAVE);
           try {
             var status = forUser ? operations.installForUser(download, currentData, step -> host.log(step.message()))
@@ -545,9 +611,14 @@ public final class LauncherUpdateUi {
         progress.dialog.dispose();
         LauncherSizing.apply(progress.ownerSize);
         try {
-          Path downloaded = get();
+          PortableUpdate downloaded = get();
           if (restart) host.closeAfterHandoff();
-          else showMessage("HiCT " + (latest == null ? "" : latest.version()) + " downloaded", downloaded.toString());
+          else if (downloaded.path().toString().endsWith(".zip")) {
+            showMessage("HiCT " + downloaded.offer().version() + " downloaded", downloaded.path().toString());
+          } else {
+            readyPortable = downloaded;
+            refresh();
+          }
         } catch (CancellationException ignored) {
           host.log("HiCT update download cancelled.");
         } catch (InterruptedException interrupted) {
@@ -567,6 +638,38 @@ public final class LauncherUpdateUi {
     progress.cancel.addActionListener(event -> task.cancel(true));
     task.execute();
     progress.dialog.setVisible(true);
+  }
+
+  private void restartPortable() {
+    PortableUpdate update = readyPortable;
+    if (update == null || restartingPortable) return;
+    RestartChoice choice = restartChoice();
+    if (choice == RestartChoice.CANCEL) return;
+    restartingPortable = true;
+    refresh();
+    var data = host.dataDirectory();
+    new SwingWorker<Void, Void>() {
+      @Override protected Void doInBackground() throws Exception {
+        update.offer().verifySavedCopy(update.path());
+        host.stopForRestart(choice == RestartChoice.SAVE);
+        installation.restartPortablePackage(update.path(), data);
+        return null;
+      }
+
+      @Override protected void done() {
+        restartingPortable = false;
+        try {
+          get();
+          host.closeAfterHandoff();
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+        } catch (ExecutionException failed) {
+          host.restartFailed();
+          showMessage("Could not restart HiCT", detail(failed));
+          refresh();
+        }
+      }
+    }.execute();
   }
 
   private static final class UpdateRefused extends IOException {
@@ -638,20 +741,6 @@ public final class LauncherUpdateUi {
     JOptionPane.showMessageDialog(owner, text(message), title, JOptionPane.INFORMATION_MESSAGE);
   }
 
-  private static JPanel card(String title, String message, JPanel controls) {
-    var panel = new JPanel(new BorderLayout(0, 4));
-    panel.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(new Color(117, 149, 189)),
-      new FlatEmptyBorder(8, 10, 4, 10)));
-    if (!title.isEmpty()) {
-      var heading = text(title);
-      heading.setFont(heading.getFont().deriveFont(Font.BOLD));
-      panel.add(heading, BorderLayout.NORTH);
-    }
-    panel.add(text(message), BorderLayout.CENTER);
-    panel.add(controls, BorderLayout.SOUTH);
-    return panel;
-  }
-
   private static JTextArea text(String value) {
     var label = new WrappedText(value, null);
     label.setFont(new JLabel().getFont());
@@ -666,8 +755,25 @@ public final class LauncherUpdateUi {
     return panel;
   }
 
+  private static JButton primary(String title, Runnable action) {
+    var button = LauncherSizing.button(title, null, 2.4);
+    button.setBackground(UIManager.getColor("HiCT.primary"));
+    button.setForeground(Color.WHITE);
+    button.addActionListener(ignored -> action.run());
+    return button;
+  }
+
+  private static JButton link(String title, Runnable action) {
+    var button = new JButton(title);
+    button.setForeground(UIManager.getColor("HiCT.link"));
+    button.setBorder(LauncherSizing.padding(0, .25, 0, .25));
+    button.setContentAreaFilled(false);
+    button.addActionListener(ignored -> action.run());
+    return button;
+  }
+
   private static JButton button(String text, Runnable action) {
-    var button = new JButton(text);
+    var button = LauncherSizing.button(text, null, 2.4);
     button.addActionListener(ignored -> action.run());
     return button;
   }

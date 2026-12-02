@@ -6,6 +6,7 @@ import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingDescriptor.Kind;
 import ru.itmo.ctlab.hict.hict_server.launcher.settings.PerformancePresets.Preset;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.FormBuilder;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherIcon;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.PathField;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.ScrollableWidthPanel;
 
@@ -13,7 +14,6 @@ import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
-import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.nio.file.Path;
@@ -43,6 +43,7 @@ import javax.swing.JToggleButton;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingWorker;
 import javax.swing.Timer;
+import javax.swing.UIManager;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
@@ -54,7 +55,8 @@ public final class SettingsPanel extends JPanel {
   public record Context(Map<String, String> defaults, Map<String, String> current, Map<String, String> environment,
                         Map<String, List<Choice>> options, ToolVersionProbe toolVersions,
                         Function<String, Path> bundledTool, Function<Integer, String> portCheck,
-                        Map<String, Runnable> advancedActions, Consumer<Map<String, String>> save, Runnable cancel) {}
+                        Map<String, Runnable> advancedActions, Consumer<Map<String, String>> save, Runnable cancel,
+                        Consumer<String> previewSize) {}
 
   private final Context context;
   private final Map<String, String> draft;
@@ -65,7 +67,8 @@ public final class SettingsPanel extends JPanel {
   private final JPanel sidebarHost = new JPanel(new BorderLayout());
   private final JPanel body = new JPanel(new BorderLayout(8, 0));
   private final JButton save = new JButton("Save");
-  private final JButton resetPage = new JButton("Restore defaults on this page");
+  private final JButton resetPage = new JButton("Restore defaults");
+  private final JLabel scaleNotice = new JLabel("Extra large doesn't fit this screen");
   private final JPanel pageHost = new JPanel(new BorderLayout());
   private final JPanel footer = new JPanel(new CardLayout());
   private final Map<Page, JComponent> extraPages = new EnumMap<>(Page.class);
@@ -87,7 +90,6 @@ public final class SettingsPanel extends JPanel {
 
     search.putClientProperty("JTextField.placeholderText", "Search settings");
     search.getAccessibleContext().setAccessibleName("Search settings");
-    search.setPreferredSize(new Dimension(140, search.getPreferredSize().height));
     observe(search, ignored -> render());
 
     sidebar.getAccessibleContext().setAccessibleName("Settings categories");
@@ -112,7 +114,7 @@ public final class SettingsPanel extends JPanel {
           });
           if (hasOverrides(candidate)) {
             label.setText(candidate + "  •");
-            if (!selected) label.setForeground(new Color(37, 99, 235));
+            if (!selected) label.setForeground(UIManager.getColor("HiCT.link"));
           }
         }
         return label;
@@ -129,8 +131,7 @@ public final class SettingsPanel extends JPanel {
     var narrow = new JPanel(new BorderLayout(6, 0));
     narrow.add(category, BorderLayout.WEST);
     navigation.add(narrow, "compact");
-    sidebarHost.setPreferredSize(new Dimension(UIScale.scale(155), 1));
-    sidebarHost.add(ScrollableWidthPanel.scroll(sidebar), BorderLayout.CENTER);
+    sidebarHost.add(sidebar, BorderLayout.CENTER);
     body.add(sidebarHost, BorderLayout.WEST);
     body.add(pageHost, BorderLayout.CENTER);
     add(navigation, BorderLayout.NORTH);
@@ -152,7 +153,9 @@ public final class SettingsPanel extends JPanel {
   }
 
   private void sizeNavigation() {
-    boolean compact = getWidth() < UIScale.scale(640);
+    sidebar.setFixedCellHeight(LauncherSizing.em(2.4));
+    sidebarHost.setPreferredSize(LauncherSizing.size(10, 1));
+    boolean compact = getWidth() < LauncherSizing.em(40);
     if (compactNavigation != null && compactNavigation == compact) return;
     compactNavigation = compact;
     var narrow = (JPanel) navigation.getComponent(0);
@@ -170,7 +173,13 @@ public final class SettingsPanel extends JPanel {
 
   private JPanel createActions() {
     var footer = new JPanel(new BorderLayout(0, 5));
-    footer.add(new JLabel("Changes apply the next time HiCT starts."), BorderLayout.NORTH);
+    var notice = new JPanel();
+    notice.setLayout(new javax.swing.BoxLayout(notice, javax.swing.BoxLayout.Y_AXIS));
+    notice.add(new JLabel("Changes apply the next time HiCT starts."));
+    scaleNotice.setForeground(UIManager.getColor("Label.disabledForeground"));
+    scaleNotice.setVisible(false);
+    notice.add(scaleNotice);
+    footer.add(notice, BorderLayout.NORTH);
     var actions = new JPanel(new BorderLayout(6, 0));
     resetPage.addActionListener(event -> restorePage());
     actions.add(resetPage, BorderLayout.WEST);
@@ -186,6 +195,11 @@ public final class SettingsPanel extends JPanel {
   }
 
   public JButton saveButton() { return save; }
+
+  public void showScaleFallback(boolean show) {
+    scaleNotice.setVisible(show);
+    revalidate();
+  }
 
   public boolean changed() { return !draft.equals(context.current()); }
 
@@ -232,6 +246,9 @@ public final class SettingsPanel extends JPanel {
     }
     preset = detectPreset();
     render();
+    if (page == Page.GENERAL && !context.environment().containsKey("launcherSize")) {
+      context.previewSize().accept(draft.get("launcherSize"));
+    }
   }
 
   private void render() {
@@ -367,11 +384,15 @@ public final class SettingsPanel extends JPanel {
     control.setName(descriptor.key());
     box.add(control, BorderLayout.CENTER);
     box.add(status, BorderLayout.SOUTH);
-    status.setForeground(new Color(181, 45, 36));
+    status.setForeground(UIManager.getColor("HiCT.error"));
     String error = descriptor.error(effective(descriptor));
     if (error != null) status.setText(error);
     status.setVisible(status.getText() != null && !status.getText().isBlank());
-    form.add(label, box, descriptor.hint());
+    if (descriptor.page() == Page.GENERAL && !descriptor.hint().isBlank()) {
+      control.setToolTipText(descriptor.hint());
+      control.getAccessibleContext().setAccessibleDescription(descriptor.hint());
+    }
+    form.add(label, box, descriptor.page() == Page.GENERAL ? "" : descriptor.hint());
   }
 
   private JComponent control(SettingDescriptor descriptor, JLabel status) {
@@ -409,7 +430,8 @@ public final class SettingsPanel extends JPanel {
   }
 
   private JComponent choiceControl(SettingDescriptor descriptor, String value, List<Choice> choices, JLabel status) {
-    if (descriptor.key().equals("theme") || descriptor.key().equals("logLevel")) {
+    if (descriptor.key().equals("theme") || descriptor.key().equals("logLevel")
+        || descriptor.key().equals("launcherSize")) {
       var segments = new ArrayList<>(choices);
       if (value.equals("ERROR")) {
         segments.set(0, new Choice("ERROR", "Errors only"));
@@ -542,6 +564,7 @@ public final class SettingsPanel extends JPanel {
     status.setText(error);
     status.setVisible(error != null);
     refreshSave();
+    if (error == null && descriptor.key().equals("launcherSize")) context.previewSize().accept(value);
   }
 
   private Preset detectPreset() {
@@ -571,7 +594,13 @@ public final class SettingsPanel extends JPanel {
       super(new GridLayout(1, 0, 2, 0));
       var group = new ButtonGroup();
       for (T choice : choices) {
-        var button = new JToggleButton(choice.toString());
+        var button = new JToggleButton(choice.toString()) {
+          @Override public java.awt.Dimension getPreferredSize() {
+            var preferred = super.getPreferredSize();
+            preferred.height = Math.max(preferred.height, LauncherSizing.em(2.2));
+            return preferred;
+          }
+        };
         buttons.put(choice, button);
         group.add(button);
         add(button);

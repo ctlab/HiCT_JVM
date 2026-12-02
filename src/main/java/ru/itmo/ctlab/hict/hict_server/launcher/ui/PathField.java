@@ -1,7 +1,7 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.ui;
 
 import java.awt.BorderLayout;
-import java.awt.Dimension;
+import java.awt.FontMetrics;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import javax.swing.JButton;
@@ -16,7 +16,7 @@ public final class PathField extends JPanel {
   public PathField(String name, Runnable browse) {
     super(new BorderLayout(6, 0));
     display.setEditable(false);
-    display.setMinimumSize(new Dimension(20, display.getPreferredSize().height));
+    display.setMinimumSize(LauncherSizing.size(1.5, 2.4));
     display.getAccessibleContext().setAccessibleName(name);
     display.addComponentListener(new ComponentAdapter() {
       @Override public void componentResized(ComponentEvent event) { refresh(); }
@@ -40,29 +40,31 @@ public final class PathField extends JPanel {
   private void refresh() {
     var insets = display.getInsets();
     var metrics = display.getFontMetrics(display.getFont());
-    int available = display.getWidth() - insets.left - insets.right - 4;
-    int count = path.codePointCount(0, path.length());
-    if (available < 1 || metrics.stringWidth(path) <= available || count <= 2) {
-      display.setText(path);
-    } else {
-      int low = 0;
-      int high = count - 1;
-      while (low < high) {
-        int size = (low + high + 1) / 2;
-        if (metrics.stringWidth(shortened(size)) <= available) {
-          low = size;
-        } else {
-          high = size - 1;
-        }
-      }
-      display.setText(shortened(low));
-    }
+    int available = display.getWidth() - insets.left - insets.right - LauncherSizing.em(.25);
+    display.setText(available < 1 ? path : middleEllipsis(path, metrics, available));
     display.setCaretPosition(0);
   }
 
-  private String shortened(int keep) {
-    int left = path.offsetByCodePoints(0, (keep + 1) / 2);
-    int right = path.offsetByCodePoints(path.length(), -(keep / 2));
-    return path.substring(0, left) + "\u2026" + path.substring(right);
+  public static String middleEllipsis(String value, FontMetrics metrics, int available) {
+    if (metrics.stringWidth(value) <= available) return value;
+    if (metrics.stringWidth("…") > available) return "";
+    int count = value.codePointCount(0, value.length());
+    int low = 0;
+    int high = Math.max(0, count - 1);
+    while (low < high) {
+      int size = (low + high + 1) / 2;
+      if (metrics.stringWidth(shortened(value, size)) <= available) {
+        low = size;
+      } else {
+        high = size - 1;
+      }
+    }
+    return shortened(value, low);
+  }
+
+  private static String shortened(String value, int keep) {
+    int left = value.offsetByCodePoints(0, (keep + 1) / 2);
+    int right = value.offsetByCodePoints(value.length(), -(keep / 2));
+    return value.substring(0, left) + "…" + value.substring(right);
   }
 }

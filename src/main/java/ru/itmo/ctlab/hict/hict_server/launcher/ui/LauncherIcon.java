@@ -11,13 +11,15 @@ public enum LauncherIcon implements Icon {
 
   LOG, SETTINGS, ABOUT, OPEN_FOLDER, COPY, NETWORK, PERFORMANCE, TOOLS, UPDATES, INSTALLATION, ADVANCED;
 
-  @Override public int getIconWidth() { return 16; }
-  @Override public int getIconHeight() { return 16; }
+  @Override public int getIconWidth() { return LauncherSizing.em(1.1); }
+  @Override public int getIconHeight() { return getIconWidth(); }
 
   @Override public void paintIcon(Component component, Graphics graphics, int x, int y) {
     Graphics2D icon = (Graphics2D) graphics.create();
     try {
       icon.translate(x, y);
+      double scale = getIconWidth() / 16.0;
+      icon.scale(scale, scale);
       icon.setColor(component.getForeground());
       icon.setStroke(new BasicStroke(1.25f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
       icon.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);

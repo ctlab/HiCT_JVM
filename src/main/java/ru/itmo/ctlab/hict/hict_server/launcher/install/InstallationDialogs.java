@@ -55,7 +55,6 @@ import javax.swing.WindowConstants;
 
 public final class InstallationDialogs {
   private static final String MAPS_FOLDER = "Your maps and sessions folder";
-  private static final String PORTABLE_NOTE = "HiCT runs in portable mode. You can keep using it like this, or install it for this user.";
   private static final DateTimeFormatter INSTALLED_DATE = DateTimeFormatter.ofPattern("d MMM").withZone(ZoneId.systemDefault());
 
   private final Window launcher;
@@ -118,19 +117,22 @@ public final class InstallationDialogs {
   }
 
   private void buildFooter() {
-    footer.setBorder(new FlatEmptyBorder(5, 16, 10, 16));
-    var note = text(PORTABLE_NOTE, true);
+    var note = new JLabel("Portable ·");
+    note.setForeground(UIManager.getColor("Label.disabledForeground"));
+    note.putClientProperty("FlatLaf.style", "font: 85%");
     var popup = new JPopupMenu();
     var hide = new JMenuItem("Don’t show again");
     hide.addActionListener(event -> savePreferences(preferences.mode(), false, launcher));
     popup.add(hide);
     note.setComponentPopupMenu(popup);
     footer.setComponentPopupMenu(popup);
-    var icon = new JLabel(LauncherIcon.ABOUT);
-    icon.setComponentPopupMenu(popup);
-    footer.add(icon, BorderLayout.WEST);
     footer.add(note, BorderLayout.CENTER);
-    footer.add(buttons(button("Install…", () -> chooseInstallation(launcher, false))), BorderLayout.SOUTH);
+    var install = new JButton("Install…");
+    install.addActionListener(event -> chooseInstallation(launcher, false));
+    install.setForeground(UIManager.getColor("HiCT.link"));
+    install.setContentAreaFilled(false);
+    install.setBorder(LauncherSizing.padding(0, .25, 0, .25));
+    footer.add(install, BorderLayout.EAST);
     updateFooter();
   }
 
@@ -151,10 +153,9 @@ public final class InstallationDialogs {
 
   private void chooseInstallation(Window owner, boolean first) {
     if (!checkStopped(owner)) return;
-    var dialog = dialog(owner, "HiCT");
-    var form = new FormBuilder(1);
-    form.add(logoHeading("Welcome to HiCT"));
-    form.add(text("How do you want to use it on this computer?", true));
+    var dialog = dialog(owner, "Welcome to HiCT");
+    var form = new FormBuilder(LauncherSizing.em(.5));
+    form.add(heading("How do you want to use HiCT on this computer?"));
     var install = new JRadioButton("Install for this user", true);
     install.putClientProperty("FlatLaf.style", "font: bold");
     var portable = new JRadioButton("Use portable");
@@ -165,13 +166,14 @@ public final class InstallationDialogs {
 
     var installOptions = new FormBuilder(1);
     var recommendation = new JLabel("Recommended");
-    recommendation.setForeground(new Color(23, 128, 61));
+    recommendation.setForeground(UIManager.getColor("HiCT.success"));
     recommendation.putClientProperty("FlatLaf.style", "font: bold");
     var installHeading = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
     installHeading.add(install);
     installHeading.add(recommendation);
     installOptions.add(installHeading);
-    installOptions.add(text("No administrator password. HiCT goes to your own folders and updates itself.", true));
+    installOptions.add(text("Adds HiCT to the " + (manager.paths().platform() == InstallPaths.Platform.WINDOWS
+      ? "Start menu" : "application menu") + ". No administrator password. Updates install automatically.", true));
     var menu = new JCheckBox(menuLabel(false), true);
     var dock = new JCheckBox("Keep HiCT in the Dock", true);
     boolean mac = manager.paths().platform() == InstallPaths.Platform.MAC;
@@ -194,7 +196,7 @@ public final class InstallationDialogs {
 
     var portableOption = new FormBuilder(1);
     portableOption.add(portable);
-    portableOption.add(text("Runs from this folder. Nothing is added to the system. You can install it later.", true));
+    portableOption.add(text("Runs from this folder. Nothing is added to the system.", true));
     var portableCard = option(portableOption.panel());
     form.add(portableCard);
 
@@ -211,7 +213,7 @@ public final class InstallationDialogs {
         path.setPath(chosen.toString());
       }
     }), BorderLayout.EAST);
-    form.add(MAPS_FOLDER, selectedRow, "Kept as it is when you update, uninstall or switch to portable.");
+    form.add(MAPS_FOLDER, selectedRow, "");
     path.setPath(selected[0].toString());
 
     var primary = primary("Install and start", () -> {
@@ -228,14 +230,15 @@ public final class InstallationDialogs {
       boolean installing = install.isSelected();
       markChoice(installCard, installing);
       markChoice(portableCard, !installing);
-      menu.setEnabled(installing);
-      dock.setEnabled(installing);
-      desktop.setEnabled(installing);
+      menu.setVisible(installing);
+      dock.setVisible(installing);
+      desktop.setVisible(installing);
       primary.setText(installing ? "Install and start" : "Start portable");
       if (!selectedByUser[0]) {
         selected[0] = installation.defaultData(currentData.get(), portableDefault.get(), installing);
         path.setPath(selected[0].toString());
       }
+      if (dialog.isShowing()) LauncherSizing.fitEm(dialog, owner, 36, LauncherSizing.currentSize(), false);
     };
     install.addActionListener(event -> change.run());
     portable.addActionListener(event -> change.run());
@@ -244,7 +247,7 @@ public final class InstallationDialogs {
       if (first) chooseData.accept(installation.defaultData(currentData.get(), portableDefault.get(), false));
       dialog.dispose();
     });
-    show(dialog, 560, form.panel(), footerNote(text("You can change this later in Settings → Installation.", true), primary), primary);
+    show(dialog, 468, form.panel(), footerNote(text("You can change this later in Settings → Installation.", true), primary), primary);
   }
 
   private void install(Window owner, InstallManager.Options settings) {
@@ -672,7 +675,7 @@ public final class InstallationDialogs {
   }
 
   private static JButton button(String label, Runnable action) {
-    var button = new JButton(label);
+    var button = LauncherSizing.button(label, null, 2.4);
     button.addActionListener(event -> action.run());
     return button;
   }
@@ -682,7 +685,7 @@ public final class InstallationDialogs {
   }
 
   private static JButton destructive(String label, Runnable action) {
-    return colored(label, new Color(217, 45, 32), action);
+    return colored(label, new Color(165, 38, 32), action);
   }
 
   private static JButton colored(String label, Color color, Runnable action) {

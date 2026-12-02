@@ -64,13 +64,13 @@ public final class SettingsCatalog {
     setting("HICT_NATIVE_LIBRARY_PATH", ADVANCED, "Overrides", "Native library file override", "", FILE, "", true),
     setting("HICT_JAVA_OPTS", ADVANCED, "Overrides", "Extra JVM options", "", TEXT, "", true),
     setting("HICT_BLASTN_BIN", TOOLS, "Tools", "BLAST+", "", FILE, "", false),
-    setting("browserMode", GENERAL, "General", "Open HiCT in", "If the HiCT window cannot start on this computer, the system browser is used.", ENUM, "tauri", false),
-    setting("openAfterStart", GENERAL, "General", "Open HiCT when the server has started", "", BOOL, "true", false),
-    setting("theme", GENERAL, "General", "Appearance", "Applies to the Launcher. The map viewer has its own theme setting.", ENUM, "system", false),
     setting("launcherSize", GENERAL, "General", "Text and window size", "", ENUM, "large", false),
-    setting("updateCheckOnStart", UPDATES, "Updates", "Check for updates when the Launcher starts (once a day)", "", BOOL, "true", false),
-    setting("updateChannel", UPDATES, "Updates", "Channel", "Development gets every test build from the jvm-sfx-native branch. It is signed with a separate development key.", ENUM, "stable", false),
+    setting("browserMode", GENERAL, "General", "Open HiCT in", "If the HiCT window cannot start on this computer, the system browser is used.", ENUM, "tauri", false),
+    setting("theme", GENERAL, "General", "Appearance", "Applies to the Launcher. The map viewer has its own theme setting.", ENUM, "system", false),
     setting("logLevel", GENERAL, "General", "Log detail", "Detailed and Debug make the log much longer. Use them when reporting a problem.", ENUM, "INFO", false),
+    setting("openAfterStart", GENERAL, "General", "Open HiCT when the server has started", "", BOOL, "true", false),
+    setting("updateCheckOnStart", UPDATES, "Updates", "Check for updates on start", "Automatic checks run at most once a day.", BOOL, "true", false),
+    setting("updateChannel", UPDATES, "Updates", "Channel", "Development gets every test build from the jvm-sfx-native branch. It is signed with a separate development key.", ENUM, "stable", false),
     setting("nativeProcessingMode", PERFORMANCE, "Performance", "Native processing", "Choose Java only to diagnose a crash.", ENUM, "auto", false)
   );
 
