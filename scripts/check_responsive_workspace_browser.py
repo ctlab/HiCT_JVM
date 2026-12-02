@@ -393,7 +393,7 @@ def main():
                             expect(source_toggle).to_have_attribute("aria-expanded", "true")
                         assert (
                             page.get_by_role(
-                                "button", name="Relink FASTA", exact=True
+                                "button", name=re.compile(r"^FASTA:")
                             ).get_attribute("title")
                             == fasta
                         )

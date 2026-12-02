@@ -103,7 +103,7 @@ def prepare(port, paths):
     primary, mod, dotplot, agp = paths
     api(port, "/open", {"filename": primary})
     api(port, "/load_agp", {"agpFilename": agp})
-    api(port, "/secondary/open", {"filename": mod})
+    api(port, "/sequence/overlays/open", {"filename": mod})
     api(port, "/sequence/overlays/open", {"filename": dotplot})
     snapshot = api(port, "/session/snapshot", {"fingerprintFiles": True})
     registered = next(layer for layer in snapshot["layers"] if layer["kind"] == "DOTPLOT")
@@ -139,6 +139,8 @@ def main():
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--measure-only", action="store_true")
+    parser.add_argument("--geometry-only", action="store_true",
+                        help="Run the reversal and viewport geometry gate for all three layer combinations")
     parser.add_argument("--client-profile", action="append", choices=CLIENT_PROFILES,
                         help="Add the three client scenarios for this profile")
     parser.add_argument("--webui", type=Path, help="Use a local WebUI build during development")
@@ -157,6 +159,11 @@ def main():
             snapshot = prepare(port, paths)
             address = f"http://127.0.0.1:{port}"
             with web_url(address, args.webui) as web:
+                if args.geometry_only:
+                    for scenario in CLIENT_SCENARIOS:
+                        run(web, address, out / scenario, snapshot, START, BORDER, synthetic=True,
+                            client_profile="normal", scenario=scenario, geometry_only=True)
+                    return
                 if args.measure_only:
                     run(web, address, out, snapshot, START, BORDER, synthetic=True)
                 else:

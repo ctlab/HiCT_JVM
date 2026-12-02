@@ -4,6 +4,12 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.431-ci1-2370a27 -->
 
+- Keep selection and alignment borders within the visible map at fine zoom. Draw separate Dotplot and ModDotPlot outlines when an assembly edit splits a region.
+
+- Add arrow-key navigation to the layer list, improve contrast on the selected layer placement button, and match the FASTA button’s accessible name to its visible label.
+
+- Check overlay drawing bounds in all four packaged platforms and profile scaffold reversal with hardware rasterization.
+
 - Reduce interactive raster work when matrix cells already span several screen pixels, and keep full device resolution for figure exports.
 
 - Reuse unchanged map layer canvases as tiles arrive and keep the Launcher Go back dialog within the screen at high display scaling.

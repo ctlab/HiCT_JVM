@@ -4307,11 +4307,19 @@ components:
         layerId: {type: string, nullable: true, description: Stable ID of the attached layer when the result is in Layers.}
     DotplotRegion:
       type: object
-      required: [index, rows, columns, levels, finest, addedAt, split]
+      required: [index, rows, columns, rowFragments, columnFragments, levels, finest, addedAt, split]
       properties:
         index: {type: integer}
         rows: {$ref: '#/components/schemas/DotplotBounds'}
         columns: {$ref: '#/components/schemas/DotplotBounds'}
+        rowFragments:
+          type: array
+          description: Current half-open assembly bp intervals with row coverage, sorted and merged where adjacent.
+          items: {$ref: '#/components/schemas/DotplotBounds'}
+        columnFragments:
+          type: array
+          description: Current half-open assembly bp intervals with column coverage, sorted and merged where adjacent.
+          items: {$ref: '#/components/schemas/DotplotBounds'}
         levels: {type: array, items: {type: integer, format: int64}}
         finest: {type: integer, format: int64}
         addedAt: {type: string, format: date-time}

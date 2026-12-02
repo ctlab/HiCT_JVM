@@ -11,6 +11,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from PIL import Image
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect, sync_playwright
 
 from sequence_browser_harness import BrowserCheck, configure_test_api
@@ -20,8 +21,9 @@ FINE_LEVELS = (15, 60, 240, 960)
 ZOOM_LEVELS = (2000, 1000, 960, 480, 240, 77.9415067, 60, 29, 15, 2, 1 / 24, 15, 1000)
 CLIENT_PROFILES = {
     "normal": (1, 1, 1536, 864),
-    "low-end": (4, 1.5, 1536, 864),
+    "software-compositing": (4, 1.5, 1536, 864),
     "stress": (6, 1.25, 1280, 720),
+    "gpu-raster": (1, 1, 1536, 864),
 }
 CLIENT_SCENARIOS = {
     "A": ("HIC",),
@@ -147,7 +149,7 @@ def client_metrics(timings, requests, tiles):
 
 def run(url, api, evidence, snapshot, start, border, check_limits=False, synthetic=False,
         capture_diagnostics=False, *, client_profile=None, scenario="C", enforce_client_limits=True,
-        sample_cpu=True, capture_timeline=False):
+        sample_cpu=True, capture_timeline=False, geometry_only=False, require_fine_levels=True):
     evidence.mkdir(parents=True, exist_ok=True)
     tiles, zooms, browser_timings = [], [], {}
     starts = {}
@@ -155,9 +157,32 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
     sparse_tile_requests = {}
     phase, zoom = "attach", None
     rate, dpr, width, height = CLIENT_PROFILES[client_profile] if client_profile else (1, 1, 1400, 900)
-    software = bool(client_profile and client_profile != "normal")
+    software = client_profile in {"software-compositing", "stress"}
+    gpu = client_profile == "gpu-raster"
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(args=["--disable-gpu", "--disable-gpu-rasterization"] if software else [])
+        args = ["--disable-gpu", "--disable-gpu-rasterization"] if software else []
+        if gpu:
+            args += ["--enable-gpu-rasterization", "--ignore-gpu-blocklist", "--enable-gpu",
+                     "--use-gl=angle", "--use-angle=vulkan"]
+        browser = playwright.chromium.launch(args=args, channel="chromium" if gpu else None)
+        if gpu:
+            gpu_page = browser.new_page()
+            gpu_page.goto("chrome://gpu")
+            try:
+                gpu_page.wait_for_function("""() => [...document.querySelector('info-view')
+                    ?.shadowRoot?.querySelectorAll('li') ?? []].some(item =>
+                        item.innerText.includes('Rasterization: Hardware accelerated'))""", timeout=15_000)
+            except PlaywrightTimeoutError:
+                pass
+            gpu_text = gpu_page.evaluate("""() => [...document.querySelector('info-view')
+                .shadowRoot.querySelectorAll('li')].map(item => item.innerText).join(String.fromCharCode(10))""")
+            (evidence / "chrome-gpu.txt").write_text(gpu_text)
+            assert "Rasterization: Hardware accelerated" in gpu_text, "Chromium did not confirm hardware rasterization"
+            devices = browser.new_browser_cdp_session().send("SystemInfo.getInfo")["gpu"]
+            (evidence / "gpu-device.json").write_text(json.dumps(devices, indent=2))
+            assert devices["devices"][0]["vendorId"] in {0x10DE, 0x1002, 0x8086}, devices["devices"]
+            gpu_page.close()
+            capture_timeline = True
         page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=dpr)
         page.set_default_timeout(45_000)
         configure_test_api(page, api)
@@ -199,18 +224,24 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
         assert set(by_kind) == {"DOTPLOT", "MODDOTPLOT", "HIC"}, by_kind
         dotplot = sources[by_kind["DOTPLOT"]]
         observed = tuple(sorted(dotplot["compatibility"]["secondaryResolutions"]))
-        assert observed[:4] == FINE_LEVELS, observed
+        if require_fine_levels:
+            assert observed[:4] == FINE_LEVELS, observed
         for source in sources.values():
             post("/sources/update", {"id": source["id"], "half": "FULL"})
 
-        def settle():
-            page.wait_for_function("""() => {
+        def settle(include_overview=False):
+            page.wait_for_function("""includeOverview => {
                 const manager = window.__hictBenchmark.manager();
                 if (!manager) return false;
-                const map = manager.getMap(), queue = map.tileQueue_;
-                return !map.getView().getAnimating() && !queue.getCount() && !queue.getTilesLoading()
-                    && map.renderComplete_;
-            }""")
+                const idle = map => {
+                    const queue = map.tileQueue_;
+                    return !map.getView().getAnimating() && !queue.getCount() && !queue.getTilesLoading();
+                };
+                const map = manager.getMap();
+                const overview = manager.minimap;
+                return idle(map) && map.renderComplete_ && (!includeOverview || !overview?.getTargetElement()
+                    || (!overview.animationDelayKey_ && idle(overview)));
+            }""", arg=include_overview)
 
         def navigate(scale, x, y, synchronous=True):
             return page.evaluate("""([scale, x, y, synchronous]) => {
@@ -277,7 +308,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                 profile.on("Tracing.dataCollected", collect)
                 profile.on("Tracing.tracingComplete", finish)
                 profile.send("Tracing.start", {
-                    "categories": "devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing,cc",
+                    "categories": "devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing,cc,gpu,viz",
                     "transferMode": "ReportEvents",
                 })
                 page.evaluate("performance.mark('HiCT navigation measurement begins')")
@@ -315,6 +346,14 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                         page.wait_for_timeout(50)
                     assert trace_finished, "Chromium did not finish writing its timeline"
                     (evidence / f"{phase}-timeline.json").write_text(json.dumps({"traceEvents": trace_events}))
+                    if gpu:
+                        raster = [event["dur"] for event in trace_events if event.get("ph") == "X"
+                                  and event.get("name") == "RasterDecoderImpl::DoRasterCHROMIUM"]
+                        # Some Chromium builds expose only the raster task slices.
+                        if not raster:
+                            raster = [event["dur"] for event in trace_events if event.get("ph") == "X"
+                                      and event.get("name") == "RasterTask"]
+                        browser_timings[phase]["rasterMs"] = sum(raster) / 1000
                     profile.remove_listener("Tracing.dataCollected", collect)
                     profile.remove_listener("Tracing.tracingComplete", finish)
             zoom = None
@@ -387,7 +426,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             for kind in CLIENT_SCENARIOS[scenario] if client_profile else ("DOTPLOT", "MODDOTPLOT"):
                 result = {}
                 levels = (("common", 1000), ("coarse", 10000)) if kind == "HIC" else (
-                    ("common", 1000), ("letters", 15 if kind == "DOTPLOT" else 1000))
+                    ("common", 1000), ("letters", observed[0] if kind == "DOTPLOT" else 1000))
                 for label, level in levels:
                     result[label] = {}
                     for x, y in coordinates:
@@ -412,6 +451,77 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                 output[kind] = result
             (evidence / f"{stage}-pixels.json").write_text(json.dumps(output, indent=2))
             return output
+
+        geometry = []
+
+        def check_outline_fragments():
+            if scenario == "A":
+                return
+            visible_ids = {by_kind[kind] for kind in CLIENT_SCENARIOS[scenario]}
+            result = next((item for item in post("/sequence/overlays/list")
+                           if item.get("layerId") in visible_ids and item["regions"]), None)
+            assert result, ("No registered outline for the visible sequence layer", scenario)
+            region = result["regions"][-1]
+            rows, columns = region["rows"], region["columns"]
+            scale = max(1000, (columns["end"] - columns["start"]) / 300, (rows["end"] - rows["start"]) / 240)
+            navigate(scale, (columns["start"] + columns["end"]) / 2, (rows["start"] + rows["end"]) / 2)
+            page.wait_for_function("""([id, region]) => {
+                const manager = window.__hictBenchmark.manager(), map = manager.getMap();
+                const display = manager.viewAndLayersManager.currentViewState.resolutionDesciptor;
+                const [width, height] = map.getSize();
+                const coordinate = bp => manager.contigDimensionHolder.getFractionalPxOfBp(bp, display.bpResolution)
+                    * display.pixelResolution;
+                const expected = [];
+                for (const row of region.rowFragments) for (const col of region.columnFragments) {
+                    const a = map.getPixelFromCoordinate([coordinate(col.start), -coordinate(row.start)]);
+                    const b = map.getPixelFromCoordinate([coordinate(col.end), -coordinate(row.end)]);
+                    if (!a || !b) return false;
+                    const box = [Math.max(0,a[0]),Math.max(0,a[1]),Math.min(width,b[0]),Math.min(height,b[1])];
+                    if (box[0] < box[2] && box[1] < box[3]) expected.push(box);
+                }
+                const group = document.querySelector(`.dotplot-region-outlines [data-layer="${CSS.escape(id)}"][data-region="${region.index}"]`);
+                const label = group?.querySelector('text');
+                if (!label || !expected.length || !label.getBoundingClientRect().width
+                    || (region.split && !label.textContent.includes('split by an edit'))) return false;
+                const boxes = [...group.querySelectorAll('[data-fragment]')].map(e => e.dataset.bounds.split(',').map(Number));
+                return boxes.length === expected.length && boxes.every((box,index) =>
+                    box.every((value,axis) => Math.abs(value - expected[index][axis]) <= 1));
+            }""", arg=[result["layerId"], region])
+
+        def check_geometry():
+            # Inspect the same steps independently of frame and request measurements.
+            for scale, offset in CLIENT_PAN:
+                navigate(scale, border + offset, border + offset, synchronous=False)
+                sample = page.evaluate("""async () => {
+                    const benchmark = window.__hictBenchmark, manager = benchmark.manager();
+                    const map = manager.getMap();
+                    map.renderSync();
+                    await new Promise(requestAnimationFrame);
+                    const [width, height] = map.getSize();
+                    const vectors = benchmark.vectorGeometry();
+                    const svg = [...document.querySelectorAll(
+                        '#hic-contact-map svg :is(path, polygon, polyline, rect, line, circle, ellipse, text, use)'
+                    )].filter(el => el.getClientRects().length).map(el => {
+                        const box = el.getBoundingClientRect(), style = getComputedStyle(el);
+                        const dash = style.strokeDasharray.split(/[, ]+/).map(Number.parseFloat).filter(Number.isFinite);
+                        const period = dash.reduce((sum, length) => sum + length, 0);
+                        const dashSegments = period && el instanceof SVGGeometryElement
+                            ? Math.ceil(el.getTotalLength() / period) * Math.ceil(dash.length / 2) : 0;
+                        return {width:box.width,height:box.height,dashSegments,role:'svg'};
+                    });
+                    return {width, height, vectors, svg};
+                }""")
+                drawn = sample["vectors"] + sample["svg"]
+                over = [shape for shape in drawn
+                        if shape["width"] > 3 * shape.get("viewport", [sample["width"], sample["height"]])[0] + 1
+                        or shape["height"] > 3 * shape.get("viewport", [sample["width"], sample["height"]])[1] + 1]
+                dashes = sum(shape["dashSegments"] for shape in drawn)
+                row = dict(phase=phase, bpPerPixel=scale, viewport=[sample["width"], sample["height"]],
+                           selection=sum(shape.get("role") == "entity-selection" for shape in sample["vectors"]),
+                           svg=len(sample["svg"]), vectors=len(sample["vectors"]), dashSegments=dashes, over=over)
+                geometry.append(row)
+                (evidence / "geometry.json").write_text(json.dumps(geometry, indent=2))
+                assert not over and dashes <= 20_000, row
 
         def group_timings():
             groups = defaultdict(list)
@@ -462,8 +572,11 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                 assert set(shown) == want, (shown, want)
             selected = ("HIC" if scenario == "A" else "MODDOTPLOT") if client_profile else "DOTPLOT"
             layer_list.locator(f'[role="option"][data-layer-id="{by_kind[selected]}"]').click()
-            if not client_profile or scenario == "C":
-                expect(page.locator(".dotplot-region-outlines [data-region='2']")).to_be_visible()
+            if require_fine_levels and (not client_profile or scenario == "C"):
+                expect(page.locator(".dotplot-region-outlines [data-region='2']").first).to_be_visible()
+            if client_profile:
+                page.evaluate("""([start, end]) => window.__hictBenchmark.manager()
+                    .viewAndLayersManager.selectEntityRangeByBp(start, end)""", [start, border])
             for phase in ("before", "after"):
                 zoom = None
                 if phase == "after":
@@ -476,7 +589,15 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                         edit["wallMs"] = (time.monotonic() - started) * 1000
                         (evidence / "reversal-timing.json").write_text(json.dumps(edit, indent=2))
                 if client_profile:
-                    measure_client_navigation()
+                    # Compare the same 1 kb starting viewport on both sides of
+                    # the edit. The minimap has its own tile queue and can
+                    # still be rebuilding the overview after main-map settle.
+                    navigate(CLIENT_PAN[0][0], border, border)
+                    settle(include_overview=True)
+                    if not geometry_only:
+                        measure_client_navigation()
+                    check_geometry()
+                    check_outline_fragments()
                 else:
                     measure_navigation()
                 values = measure_pixels(phase)
@@ -502,6 +623,15 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             settle()
             undone = measure_pixels("undo")
             assert undone == json.loads((evidence / "before-pixels.json").read_text())
+            if client_profile:
+                phase = "undo"
+                check_geometry()
+                check_outline_fragments()
+                for stage in ("before", "after", "undo"):
+                    for at_letters in (False, True):
+                        assert any(row["phase"] == stage and row["selection"]
+                                   and (row["bpPerPixel"] < 1 if at_letters else row["bpPerPixel"] == 1000)
+                                   for row in geometry), (stage, at_letters, geometry)
             if capture_diagnostics:
                 verify_diagnostics()
             assert not check.errors, check.errors
@@ -518,14 +648,21 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             browser.close()
         if check_limits:
             assert_timing_limits(summary, list(browser_timings.values()))
-        if client_profile:
+        if client_profile and not geometry_only:
             metrics = client_metrics(browser_timings, client_requests, tiles)
             metrics.update(profile=client_profile, scenario=scenario, throttle=rate,
                            devicePixelRatio=dpr, cssViewport=[width, height], softwareCompositing=software,
                            sampledCpu=sample_cpu, capturedTimeline=capture_timeline, exactUndo=True)
             (evidence / "client-metrics.json").write_text(json.dumps(metrics, indent=2))
-            if client_profile == "low-end" and enforce_client_limits:
+            if client_profile == "software-compositing" and enforce_client_limits:
                 assert not metrics["failures"], metrics["failures"]
+            if gpu:
+                before = browser_timings["before"]["rasterMs"]
+                after = browser_timings["after"]["rasterMs"]
+                gpu_metrics = dict(rasterBeforeMs=before, rasterAfterMs=after,
+                                   ratio=after / before if before else None, frameP95Ratio=metrics["frameP95Ratio"])
+                (evidence / "gpu-raster-metrics.json").write_text(json.dumps(gpu_metrics, indent=2))
+                assert before > 0 and after <= 2 * before and metrics["frameP95Ratio"] <= 1.3, gpu_metrics
         return groups, browser_timings
 
 

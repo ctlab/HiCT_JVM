@@ -275,7 +275,9 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
     long ordinalOf(int bin) { return ordinal + (reversed ? end - 1 - bin : bin - first); }
   }
 
-  public record RegionBounds(long start, long end, boolean split) { }
+  public record RegionBounds(long start, long end, boolean split, List<Region> fragments) {
+    public RegionBounds { fragments = List.copyOf(fragments); }
+  }
 
   /** Translate recorded physical bins into the current assembly, including split and reversed contigs. */
   public static List<RegionBounds> currentBounds(ChunkedFile map, long resolution, List<long[]> sortedAxes) {
@@ -361,8 +363,9 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
     }
 
     RegionBounds finish() {
-      return intervals.isEmpty() ? new RegionBounds(0, 0, true)
-        : new RegionBounds(intervals.firstKey(), intervals.lastEntry().getValue(), intervals.size() > 1);
+      if (intervals.isEmpty()) return new RegionBounds(0, 0, true, List.of());
+      var fragments = intervals.entrySet().stream().map(entry -> new Region(entry.getKey(), entry.getValue())).toList();
+      return new RegionBounds(intervals.firstKey(), intervals.lastEntry().getValue(), fragments.size() > 1, fragments);
     }
   }
   private static Map<Integer, List<Owner>> owners(Collection<ContigDescriptor> originals, int order, long resolution) {

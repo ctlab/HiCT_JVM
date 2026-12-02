@@ -172,7 +172,7 @@ def continue_dotplot(page, check, args, tool, entry):
     assert result["shown"] and len(result["regions"]) == 2, result
     layer = result["layerId"]
     for index, region in enumerate((first_region, second_region), 1):
-        expect(page.locator(f'.dotplot-region-outlines [data-layer="{layer}"][data-region="{index}"] rect')).to_be_visible()
+        expect(page.locator(f'.dotplot-region-outlines [data-layer="{layer}"][data-region="{index}"] text')).to_be_visible()
         # Sample a native tile that intersects only this region.
         size = 256
         tile = (region["columnStart"] + 40_000) // (400 * size)

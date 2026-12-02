@@ -79,7 +79,9 @@ public final class DotplotResultsHandlers extends HandlersHolder {
   private record Download(Path file, String name) { }
   private record State(Path data, Path root, ChunkedFile primary, String mapFilename, LocalMap<String, Object> shared) { }
   private record Bounds(long start, long end) { }
-  private record Region(int index, Bounds rows, Bounds columns, List<Long> levels, long finest, String addedAt, boolean split) { }
+  private record Region(int index, Bounds rows, Bounds columns, List<AssemblyAnalysisPlan.Region> rowFragments,
+                        List<AssemblyAnalysisPlan.Region> columnFragments, List<Long> levels,
+                        long finest, String addedAt, boolean split) { }
   private record Result(String id, String kind, String name, String settingsSummary, String file, String downloadFilename,
                         long sizeBytes, List<Long> resolutions, boolean shown, String displayMode, List<Region> regions,
                         String layerId) { }
@@ -174,7 +176,8 @@ public final class DotplotResultsHandlers extends HandlersHolder {
       var row = bounds.get(0);
       var column = bounds.get(1);
       result.add(new Region(result.size() + 1, new Bounds(row.start(), row.end()), new Bounds(column.start(), column.end()),
-        sizes, finest, Instant.ofEpochMilli(number(reader, update, "created_at_ms", fallbackTime)).toString(), row.split() || column.split()));
+        row.fragments(), column.fragments(), sizes, finest,
+        Instant.ofEpochMilli(number(reader, update, "created_at_ms", fallbackTime)).toString(), row.split() || column.split()));
     }
     return result;
   }

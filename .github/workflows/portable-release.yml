@@ -665,6 +665,25 @@ jobs:
           if-no-files-found: ignore
           overwrite: ${{ github.run_attempt != '1' }}
 
+      - name: Check packaged overlay geometry
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright==1.64.0 pillow
+          python3 -m playwright install chromium --with-deps --only-shell
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          if [[ "${HICT_LINUX_ABI_MODE:-glibc217}" == "musl-static" ]]; then version+="-musl"; fi
+          python3 scripts/ci/check_packaged_fine_reversal.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-linux-x86_64" --output geometry-gate --geometry-only
+
+      - name: Preserve packaged geometry evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: geometry-gate-linux-x86_64-${{ matrix.abi_mode }}${{ matrix.artifact_suffix }}
+          path: geometry-gate/
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
+
       - name: Build Linux AppImage on Ubuntu
         if: ${{ github.event_name == 'release' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.build_linux_appimage == 'true') }}
         env:
@@ -1392,7 +1411,7 @@ jobs:
         run: |
           $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
           $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
-          python scripts/ci/check_packaged_fine_reversal.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output fine-reversal --client-profile normal --client-profile low-end --client-profile stress
+          python scripts/ci/check_packaged_fine_reversal.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output fine-reversal --client-profile normal --client-profile software-compositing --client-profile stress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Preserve Windows reversal evidence
@@ -1806,6 +1825,24 @@ jobs:
           if-no-files-found: ignore
           overwrite: ${{ github.run_attempt != '1' }}
 
+      - name: Check packaged overlay geometry
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright==1.64.0 pillow
+          python3 -m playwright install chromium --only-shell
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          python3 scripts/ci/check_packaged_fine_reversal.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-arm64" --output geometry-gate --geometry-only
+
+      - name: Preserve packaged geometry evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: geometry-gate-darwin-arm64
+          path: geometry-gate/
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
+
       - name: Verify Apple Silicon per-user installation and app bundle
         run: |
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
@@ -2112,6 +2149,24 @@ jobs:
           path: |
             converter-gate/*.log
             converter-gate/*.json
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
+
+      - name: Check packaged overlay geometry
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          python3 -m pip install playwright==1.64.0 pillow
+          python3 -m playwright install chromium --only-shell
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          python3 scripts/ci/check_packaged_fine_reversal.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-x86_64" --output geometry-gate --geometry-only
+
+      - name: Preserve packaged geometry evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: geometry-gate-darwin-x86_64
+          path: geometry-gate/
           if-no-files-found: ignore
           overwrite: ${{ github.run_attempt != '1' }}
 

@@ -68,6 +68,31 @@ def run(args):
         before = order()
         selected = layers.locator("[aria-selected=true]")
         selected_id = selected.get_attribute("data-layer-id")
+        listbox = layers.get_by_role("listbox", name="Layer stack, top layer first")
+        index = before.index(selected_id)
+        neighbor_index = index + 1 if index + 1 < len(before) else index - 1
+        next_key, previous_key = ("ArrowDown", "ArrowUp") if neighbor_index > index else ("ArrowUp", "ArrowDown")
+        listbox.press(next_key)
+        expect(selected).to_have_attribute("data-layer-id", before[neighbor_index])
+        expect(listbox).to_have_attribute("aria-activedescendant", f"hict-layer-option-{before[neighbor_index]}")
+        listbox.press(previous_key)
+        expect(selected).to_have_attribute("data-layer-id", selected_id)
+        expect(listbox).to_have_attribute("aria-activedescendant", f"hict-layer-option-{selected_id}")
+        full = page.get_by_role("group", name="Shown", exact=True).get_by_role("button", name="Full", exact=True)
+        expect(full).to_have_attribute("aria-pressed", "true")
+        contrast = full.evaluate("""button => {
+            const style = getComputedStyle(button);
+            function luminance(color) {
+                const [r, g, b] = color.match(/\\d+(?:\\.\\d+)?/g).map(value => {
+                    const rgb = Number(value) / 255;
+                    return rgb <= 0.04045 ? rgb / 12.92 : ((rgb + 0.055) / 1.055) ** 2.4;
+                });
+                return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            }
+            const values = [luminance(style.color), luminance(style.backgroundColor)].sort((a, b) => b - a);
+            return (values[0] + 0.05) / (values[1] + 0.05);
+        }""")
+        assert contrast >= 4.5, contrast
         other_id = next(layer_id for layer_id in before if layer_id != selected_id)
         layers.get_by_role("button", name=f"Settings for {names[other_id]}", exact=True).click()
         dialog = page.get_by_role("dialog", name="Layer properties", exact=True)
