@@ -15,6 +15,42 @@ from check_layers_after_reverse_browser import ONE, TWO, fixtures
 from sequence_browser_harness import BrowserCheck, configure_test_api
 
 
+WATCH_TILE_COVERAGE = """layerId => {
+    const map = window.__hictBenchmark.manager().getMap();
+    const mapLayer = () => map.getLayers().getArray().find(layer => layer.get('layerId') === layerId);
+    const loaded = () => {
+        const layer = mapLayer();
+        const tiles = layer?.getVisible() ? layer.getRenderer().renderedTiles : [];
+        return new Map(tiles.filter(tile => tile.getState() === 2 && tile.getImage()?.width > 0)
+            .map(tile => [tile.tileCoord.join('/'), tile.key]));
+    };
+    map.renderSync();
+    const original = loaded();
+    const removed = new Set();
+    let frames = 0;
+    const sample = () => {
+        frames++;
+        const current = loaded();
+        for (const tile of original.keys()) {
+            if (!current.has(tile)) removed.add(tile);
+        }
+    };
+    map.on('postrender', sample);
+    window.__hictTileCoverage = {
+        sample,
+        hasReplacements: () => {
+            const current = loaded();
+            return [...original].every(([tile, key]) => current.has(tile) && current.get(tile) !== key);
+        },
+        finish: () => {
+            map.un('postrender', sample);
+            return { checkedTiles: original.size, frames, removed: [...removed] };
+        },
+    };
+    return original.size;
+}"""
+
+
 def run(args):
     args.output.mkdir(parents=True, exist_ok=True)
     fixtures(args.data_dir)
@@ -148,7 +184,35 @@ def run(args):
             upper.press("Enter")
         apply_live(set_upper)
         check.settle()
+        workspace_rejections = []
+        def record_workspace_conflict(response):
+            if urlsplit(response.url).path == "/workspace/state" and response.status == 409:
+                workspace_rejections.append(response.request.post_data_json)
+        page.on("response", record_workspace_conflict)
+        peer = browser.new_page(viewport={"width": 1480, "height": 980})
+        peer.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
+        configure_test_api(peer, args.api)
+        peer_check = BrowserCheck(peer, args.output)
+        peer.on("response", record_workspace_conflict)
+        peer.goto(args.url)
+        peer.wait_for_function("window.__hictBenchmark")
+        peer_check.menu("File", "Join running session")
+        peer_layers = peer.get_by_role("region", name="Layers", exact=True)
+        peer_layers.get_by_role("option").filter(has_text=dotplot["displayName"]).click()
+        peer.wait_for_timeout(1200)
+        peer_layers.get_by_role("option").filter(has_text=modplot["displayName"]).click()
+        peer_sidebar = peer.locator(".layer-settings")
+        peer_palette = peer_sidebar.get_by_role("combobox", name="Colours", exact=True)
+        expect(peer_palette).to_have_value("Blue–Yellow–Red")
+
+        def no_workspace_conflict():
+            for current in (page, peer):
+                expect(current.locator(".workspace-conflict")).to_have_count(0)
+            assert not workspace_rejections, workspace_rejections
+
         first_tile_ms = drag(scale, -18)
+        expect(peer_sidebar.get_by_label("Upper signal threshold", exact=True)).to_have_value(upper.input_value())
+        no_workspace_conflict()
         drag(scale, -24, cancel=True)
         requests.clear()
         scale.press("ArrowLeft")
@@ -169,6 +233,8 @@ def run(args):
         lower.fill("81")
         apply_live(lambda: lower.press("Enter"))
         expect(lower).not_to_have_attribute("aria-invalid", "true")
+        expect(peer_sidebar.get_by_label("Lower signal threshold", exact=True)).to_have_value("81")
+        no_workspace_conflict()
         plot = sidebar.locator(".curve-editor")
         x = plot.bounding_box()["width"] / 2
         apply_live(lambda: plot.dblclick(position={"x": x, "y": 30}))
@@ -176,17 +242,6 @@ def run(args):
         check.settle()
         curve_tile_ms = drag(point, 12, -8)
 
-        peer = browser.new_page(viewport={"width": 1440, "height": 1100})
-        peer.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
-        configure_test_api(peer, args.api)
-        peer_check = BrowserCheck(peer, args.output)
-        peer.goto(args.url)
-        peer.wait_for_function("window.__hictBenchmark")
-        peer_check.menu("File", "Join running session")
-        peer.get_by_role("region", name="Layers", exact=True).get_by_role("option").filter(
-            has_text=modplot["displayName"]).click()
-        peer_palette = peer.locator(".layer-settings").get_by_role("combobox", name="Colours", exact=True)
-        expect(peer_palette).to_have_value("Blue–Yellow–Red")
         dotplot_toggle = layers.get_by_role("option").filter(has_text=dotplot["displayName"]).locator(".eye")
         dotplot_toggle.click()
         check.settle()
@@ -206,36 +261,54 @@ def run(args):
 
         previous_pixel = painted_pixel()
         assert previous_pixel == pixel(modplot["id"])[:3], (point_on_page, previous_pixel, pixel(modplot["id"]))
-        held = []
+        def change_with_delayed_tiles(source, change, check_pixel=False):
+            held = []
+            checked = page.evaluate(WATCH_TILE_COVERAGE, source["id"])
+            assert checked, f"No visible {source['kind']} tiles to observe"
 
-        def hold_layer_tiles(route):
-            requested = parse_qs(urlsplit(route.request.url).query).get("source")
-            if requested == [modplot["id"]]:
-                held.append(route)
-            else:
-                route.fallback()
+            def hold_layer_tiles(route):
+                requested = parse_qs(urlsplit(route.request.url).query).get("source")
+                if requested == [source["id"]]:
+                    held.append(route)
+                else:
+                    route.fallback()
 
-        page.route("**/get_tile?*", hold_layer_tiles)
-        try:
-            apply_live(lambda: sidebar.get_by_role("combobox", name="Colours", exact=True).select_option("White–Blue–Red"))
-            deadline = monotonic() + 2
-            while not held and monotonic() < deadline:
-                page.wait_for_timeout(20)
-            assert held, "The replacement tile requests were not held"
-            page.wait_for_timeout(150)
-            assert painted_pixel() == previous_pixel, "The previous layer disappeared before its replacements arrived"
-        finally:
-            page.unroute("**/get_tile?*", hold_layer_tiles)
-            for route in held:
-                route.fallback()
+            page.route("**/get_tile?*", hold_layer_tiles)
+            try:
+                apply_live(change, source)
+                deadline = monotonic() + 3
+                while not held and monotonic() < deadline:
+                    page.wait_for_timeout(20)
+                assert held, "The replacement tile requests were not held"
+                page.wait_for_timeout(150)
+                page.evaluate("window.__hictTileCoverage.sample()")
+                if check_pixel:
+                    assert painted_pixel() == previous_pixel, "The previous layer disappeared during the update"
+            finally:
+                page.unroute("**/get_tile?*", hold_layer_tiles)
+                for route in held:
+                    route.fallback()
+            page.wait_for_function("window.__hictTileCoverage.hasReplacements()")
+            evidence = page.evaluate("window.__hictTileCoverage.finish()")
+            assert evidence["frames"] >= 2 and not evidence["removed"], evidence
+            return evidence
+
+        tiles = {"moddotplot": change_with_delayed_tiles(
+            modplot, lambda: sidebar.get_by_role("combobox", name="Colours", exact=True).select_option("White–Blue–Red"),
+            check_pixel=True)}
         expect(peer_palette).to_have_value("White–Blue–Red", timeout=5000)
+        no_workspace_conflict()
         assert not peer_check.errors, peer_check.errors
         peer.close()
-        check.settle()
         replacement = painted_pixel()
         assert replacement == pixel(modplot["id"])[:3] and replacement != previous_pixel, (replacement, previous_pixel)
         dotplot_toggle.click()
         check.settle()
+        layers.get_by_role("option").filter(has_text=primary["displayName"]).click()
+        tiles["hic"] = change_with_delayed_tiles(primary,
+            lambda: sidebar.get_by_role("combobox", name="Colours", exact=True).select_option("Grey"))
+        (args.output / "tile-coverage.json").write_text(json.dumps(tiles, indent=2))
+        row.click()
         assert sidebar.get_by_role("button", name="Apply", exact=True).count() == 0
         check.menu("View", "Rendering pipeline…")
         dialog = page.get_by_role("dialog", name="Rendering pipeline", exact=True)
