@@ -18,10 +18,12 @@ import javax.swing.UIManager;
 import javax.swing.border.AbstractBorder;
 
 public final class LauncherSizing {
+  static final int BASE_FONT_SIZE = 13;
+
   public enum Size {
     COMPACT("compact", "Compact", 1),
-    LARGE("large", "Large", 18f / 13),
-    EXTRA_LARGE("extraLarge", "Extra large", 24f / 13);
+    LARGE("large", "Large", 18f / BASE_FONT_SIZE),
+    EXTRA_LARGE("extraLarge", "Extra large", 24f / BASE_FONT_SIZE);
 
     private final String value;
     private final String label;
@@ -128,7 +130,7 @@ public final class LauncherSizing {
 
   /** Pack at the selected size and allow text to wrap within the current screen. */
   public static void fit(Window window, Window reference, int contentWidth, float selectedSize, boolean center) {
-    fitEm(window, reference, contentWidth / 13.0, selectedSize, center);
+    fitEm(window, reference, (double) contentWidth / BASE_FONT_SIZE, selectedSize, center);
   }
 
   public static void fitEm(Window window, Window reference, double contentWidth, float selectedSize, boolean center) {

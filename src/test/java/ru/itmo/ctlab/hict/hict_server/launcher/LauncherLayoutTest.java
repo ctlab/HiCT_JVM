@@ -105,7 +105,11 @@ final class LauncherLayoutTest {
         for (var theme : new Theme[]{Theme.LIGHT, Theme.DARK}) {
           theme.apply();
           verifyContrast();
+          int[] fontSizes = {13, 18, 24};
           for (var size : LauncherSizing.Size.values()) {
+            LauncherSizing.apply(size.factor());
+            assertEquals(fontSizes[size.ordinal()], UIManager.getFont("Label.font").getSize(),
+              "Launcher font size at " + size.label());
             for (int[] workArea : WORK_AREAS) {
               for (State state : State.values()) {
                 double systemScale = Double.parseDouble(args[1]);

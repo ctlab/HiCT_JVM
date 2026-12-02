@@ -12,6 +12,8 @@
 
 - Wrap long Launcher Settings labels and keep tile cache revisions out of saved sessions.
 
+- Keep Compact, Large and Extra large text sizes consistent across platforms and preserve desktop scaling.
+
 - Keep selection and alignment borders within the visible map at fine zoom. Draw separate Dotplot and ModDotPlot outlines when an assembly edit splits a region.
 
 - Add arrow-key navigation to the layer list, improve contrast on the selected layer placement button, and match the FASTA button’s accessible name to its visible label.
