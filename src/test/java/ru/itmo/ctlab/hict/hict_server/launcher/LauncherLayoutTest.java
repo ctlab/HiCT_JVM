@@ -22,6 +22,7 @@ import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.FontMetrics;
 import java.awt.Font;
+import java.awt.GraphicsEnvironment;
 import java.awt.Point;
 import java.awt.image.BufferedImage;
 import java.net.URLClassLoader;
@@ -36,6 +37,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import javax.imageio.ImageIO;
 import javax.swing.AbstractButton;
+import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
@@ -102,6 +104,29 @@ final class LauncherLayoutTest {
       assertEquals(field, label.getLabelFor());
       assertTrue(metrics.stringWidth(text) > label.getWidth(), "The fixture must need a second line");
       assertTrue(label.getHeight() >= metrics.getHeight() * 2, "The label must have room for wrapped text");
+    });
+  }
+
+  @Test
+  void freshLauncherUsesTheLargeMainWindowOnTheCurrentDisplay() throws Exception {
+    org.junit.jupiter.api.Assumptions.assumeFalse(GraphicsEnvironment.isHeadless());
+    SwingUtilities.invokeAndWait(() -> {
+      Theme.LIGHT.apply();
+      var size = LauncherSizing.Size.fromSetting(null);
+      assertEquals(LauncherSizing.Size.LARGE, size);
+      var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
+      var frame = new JFrame();
+      try {
+        LauncherSizing.apply(size.factor());
+        frame.setContentPane(launcher.createMainPanel());
+        var workArea = LauncherSizing.workArea(frame);
+        LauncherSizing.fitMainWindow(frame, size.factor(), true);
+        assertEquals(Math.min(LauncherSizing.em(62), workArea.width * 9 / 10), frame.getWidth());
+        assertTrue(frame.getHeight() >= Math.min(LauncherSizing.em(37), workArea.height * 9 / 10));
+        assertTrue(workArea.contains(frame.getBounds()));
+      } finally {
+        frame.dispose();
+      }
     });
   }
 

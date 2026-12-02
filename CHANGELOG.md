@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Restore the larger default Launcher window on displays where it fits.
+
 - Assert both overlay job logs report worker counts and the reason for a single-worker job.
 
 - Verify the certificate fixture is rejected again after removing its disposable keychain.

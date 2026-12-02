@@ -143,6 +143,16 @@ public final class LauncherSizing {
   }
 
   public static void fitEm(Window window, Window reference, double contentWidth, float selectedSize, boolean center) {
+    fitEm(window, reference, contentWidth, 0, selectedSize, center);
+  }
+
+  public static void fitMainWindow(Window window, float selectedSize, boolean center) {
+    boolean compact = selectedSize <= Size.COMPACT.factor();
+    fitEm(window, window, compact ? 36 : 62, compact ? 0 : 37, selectedSize, center);
+  }
+
+  private static void fitEm(Window window, Window reference, double contentWidth, double contentHeight,
+                            float selectedSize, boolean center) {
     var workArea = workArea(reference);
     int maxWidth = Math.max(1, workArea.width * 9 / 10);
     int maxHeight = Math.max(1, workArea.height * 9 / 10);
@@ -152,7 +162,7 @@ public final class LauncherSizing {
       selectedSize = smaller(selectedSize);
       preferred = pack(window, contentWidth, selectedSize, maxWidth, maxHeight);
     }
-    window.setSize(preferred.width, Math.min(preferred.height, maxHeight));
+    window.setSize(preferred.width, Math.min(Math.max(preferred.height, em(contentHeight)), maxHeight));
     window.validate();
     var anchor = reference != null && reference != window && reference.isShowing()
       ? reference.getBounds() : workArea;

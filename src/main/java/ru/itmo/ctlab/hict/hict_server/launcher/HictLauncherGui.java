@@ -351,7 +351,7 @@ public final class HictLauncherGui {
       this.statusTimer.setInitialDelay(0);
       this.statusTimer.start();
 
-      LauncherSizing.fitEm(this.frame, this.frame, 36, preferredLauncherSize(), true);
+      LauncherSizing.fitMainWindow(this.frame, preferredLauncherSize(), true);
       this.frame.setVisible(true);
       appendLauncherLog("Launcher ready. DATA_DIR=" + getFieldValue("DATA_DIR"));
       final var portableNotice = firstNonBlank(System.getenv("HICT_PORTABLE_NOTICE"));
@@ -1285,7 +1285,7 @@ public final class HictLauncherGui {
 
     private void fitMainWindow(boolean center) {
       if (this.frame != null && this.frame.isShowing())
-        LauncherSizing.fitEm(this.frame, this.frame, 36, preferredLauncherSize(), center);
+        LauncherSizing.fitMainWindow(this.frame, preferredLauncherSize(), center);
     }
 
     private void browsePath(final SettingDescriptor spec, final JTextField field) {
