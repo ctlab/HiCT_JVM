@@ -61,15 +61,16 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
    * across successive rewrites, with a 64-entry minimum per physical block.
    */
   public static ResourceEstimate estimate(ChunkedFile map, List<Long> resolutions, Region rows, Region columns) {
-    return estimate(map, resolutions, rows, columns, 0, false, (bp, estimate) -> {});
+    return estimate(map, resolutions, rows, columns, (bp, estimate) -> {});
   }
 
   public static ResourceEstimate estimate(ChunkedFile map, List<Long> resolutions, Region rows, Region columns,
-      long fastaBytes, boolean includesPaf, java.util.function.BiConsumer<Long, ResourceEstimate> levelEstimate) {
+      java.util.function.BiConsumer<Long, ResourceEstimate> levelEstimate) {
     final var tuples = map.getAssemblyInfo().contigs();
     final long length = tuples.stream().mapToLong(t -> t.descriptor().getLengthBp()).reduce(0, Math::addExact);
     if (rows.end > length || columns.end > length) throw new IllegalArgumentException("Selection outside active assembly");
-    var estimate = initialEstimate(fastaBytes, includesPaf);
+    int contigCount = map.getOriginalDescriptors().size();
+    var estimate = initialEstimate(contigCount);
     long syntheticStripes = 0;
     for (long bp : resolutions) {
       final var order = map.getResolutionToIndex().get(bp);
@@ -89,30 +90,30 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
       final long colBins = rows.equals(columns) ? rowBins : estimateAxis(tuples, columns, order, bp);
       final long rowStripes = Math.min(stripes, estimateStripes(tuples, rows, order, bp));
       final long colStripes = rows.equals(columns) ? rowStripes : Math.min(stripes, estimateStripes(tuples, columns, order, bp));
-      estimate = addLevel(estimate, rowBins, colBins, rowStripes, colStripes, stripes, order == null);
+      estimate = addLevel(estimate, rowBins, colBins, rowStripes, colStripes, stripes, contigCount);
       levelEstimate.accept(bp, estimate);
     }
     return estimate;
   }
 
   public static ResourceEstimate estimateFasta(List<Long> contigLengths, List<Long> resolutions,
-      long fastaBytes, boolean includesPaf, java.util.function.BiConsumer<Long, ResourceEstimate> levelEstimate) {
-    var estimate = initialEstimate(fastaBytes, includesPaf);
+      java.util.function.BiConsumer<Long, ResourceEstimate> levelEstimate) {
+    var estimate = initialEstimate(contigLengths.size());
     long totalStripes = 0;
     for (long bp : resolutions) {
       long bins = contigLengths.stream().mapToLong(length -> Math.ceilDiv(length, bp)).reduce(0, Math::addExact);
       long stripes = Math.ceilDiv(bins, SEQUENCE_STRIPE_WIDTH);
       totalStripes = Math.addExact(totalStripes, stripes);
       checkStripes(bp, stripes, totalStripes);
-      estimate = addLevel(estimate, bins, bins, stripes, stripes, stripes, true);
+      estimate = addLevel(estimate, bins, bins, stripes, stripes, stripes, contigLengths.size());
       levelEstimate.accept(bp, estimate);
     }
     return estimate;
   }
 
-  private static ResourceEstimate initialEstimate(long fastaBytes, boolean includesPaf) {
-    long scratch = Math.addExact(Math.multiplyExact(3L, fastaBytes), includesPaf ? fastaBytes / 8 : 0);
-    return new ResourceEstimate(0, 0, scratch, 0);
+  private static ResourceEstimate initialEstimate(int contigCount) {
+    long metadata = 32 * 1024L + 64L * contigCount;
+    return new ResourceEstimate(0, 0, metadata, metadata);
   }
 
   private static void checkStripes(long bp, long stripes, long totalStripes) {
@@ -123,15 +124,18 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
   }
 
   private static ResourceEstimate addLevel(ResourceEstimate cumulative, long rowBins, long colBins,
-      long rowStripes, long colStripes, long stripes, boolean synthetic) {
+      long rowStripes, long colStripes, long stripes, int contigCount) {
     long windows = Math.addExact(rowBins, colBins);
     long cells = Math.multiplyExact(rowBins, colBins);
-    long stripeBytes = Math.multiplyExact(stripes, 4096L);
-    long expected = Math.addExact(Math.multiplyExact(windows, 1024L), stripeBytes);
+    // HDF5 group/dataset headers, copied contig metadata and compressed stripe
+    // metadata are written even when the requested region covers only one bin.
+    long metadata = Math.addExact(40 * 1024L + 9L * contigCount, Math.multiplyExact(stripes, 64L));
+    // Likely nonzero cells per window and compressed bytes per stored value.
+    long expected = Math.addExact(metadata, Math.multiplyExact(Math.min(cells, Math.multiplyExact(windows, 16L)), 4L));
     long blocks = Math.multiplyExact(rowStripes, colStripes);
     long worstCase = Math.addExact(Math.multiplyExact(cells, 96L),
       Math.multiplyExact(blocks, (64L * 3 + 2) * Long.BYTES));
-    if (synthetic) worstCase = Math.addExact(worstCase, stripeBytes);
+    worstCase = Math.addExact(worstCase, metadata);
     return new ResourceEstimate(Math.addExact(cumulative.windows(), windows), Math.addExact(cumulative.cells(), cells),
       Math.addExact(cumulative.expectedBytes(), expected), Math.addExact(cumulative.worstCaseBytes(), worstCase));
   }

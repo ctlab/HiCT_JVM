@@ -826,6 +826,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     var fasta = fastaWrapper.getPath().toRealPath();
     var stamp = Stamp.read(fasta);
     final SequenceAnalysisEstimateResponseDTO estimate;
+    final long previousBytes;
     AssemblyAnalysisPlan analysis;
     try {
       AssemblyAnalysisPlan.Region rows, columns;
@@ -842,10 +843,13 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       var pyramid = AssemblyAnalysisPlan.pyramidLevels(resolutions, primary.getChunkedFile().getResolutions());
       var overview = pyramid.stream().filter(bp -> !resolutions.contains(bp)).toList();
       final long bytesPerWindow = 256L + (alignment ? 0L : Long.BYTES * settings.getInteger("sketch_size"));
-      estimate = estimateOverlay(map, rows, columns, resolutions, overview, pyramid,
-        Math.max(stamp.size(), layout.length()), alignment, bytesPerWindow, freeDiskSpace.usableBytes(root));
-      if (preview) return estimateWithExistingSets(estimate, map, data, root, fasta, stamp,
-        alignment, settings, gapLength(request));
+      var existing = existingOverlay(map, data, root, fasta, stamp, alignment, settings, gapLength(request));
+      previousBytes = request.getBoolean("mergeCompatible") && existing.previous() != null
+        ? Files.size(existing.previous().file()) : 0;
+      estimate = estimateOverlay(map, axis, layout, rows, columns, resolutions, overview, pyramid,
+        alignment, settings.getDouble("delta", 0.0), bytesPerWindow, freeDiskSpace.usableBytes(root), previousBytes);
+      if (preview) return estimate.toJson().put("hasResultsOfKind", existing.sameKind())
+        .put("hasCompatibleResults", existing.previous() != null);
       requireOverlayBudget(estimate, budgetRequest.acceptLargeOutput());
       request.put("overviewLevels", new JsonArray(overview));
       analysis = AssemblyAnalysisPlan.capture(map, resolutions, rows, columns);
@@ -862,39 +866,54 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     var job = new Job(id, directory, data, analysis.sequence(), request.copy(), data.relativize(template).toString().replace('\\', '/'), alignment ? "dotplot" : "moddotplot");
     var processor = map.getFastaProcessor();
     jobs.put(id, job);
-    try { workers.execute(() -> runOverlay(job, processor, fasta, stamp, template, templateStamp, executable, aligner, analysis, layout, settings, estimate.expectedBytes())); }
+    try { workers.execute(() -> runOverlay(job, processor, fasta, stamp, template, templateStamp, executable, aligner, analysis, layout, settings, estimate.expectedBytes() - previousBytes)); }
     catch (RejectedExecutionException e) { jobs.remove(id); Files.delete(directory); throw new HttpException(429, "Sequence analysis queue is full"); }
     return job.statusJson();
   }
 
-  private static JsonObject estimateWithExistingSets(SequenceAnalysisEstimateResponseDTO estimate,
+  private record ExistingOverlay(boolean sameKind, DotplotResultRegistry.Previous previous) {}
+
+  private static ExistingOverlay existingOverlay(
       ChunkedFile map, Path data, Path root, Path fasta, Stamp fastaStamp,
       boolean alignment, JsonObject settings, long gapLength) throws Exception {
-    var response = estimate.toJson();
     var template = map.getHdfFilePath().toRealPath();
     var kind = alignment ? "dotplot" : "moddotplot";
     boolean sameKind = DotplotResultRegistry.entries(data, root, data.relativize(template).toString().replace('\\', '/'))
       .stream().anyMatch(entry -> kind.equals(entry.metadata().getString("kind")));
-    if (!sameKind) return response;
+    if (!sameKind) return new ExistingOverlay(false, null);
     var tool = SequenceToolAvailability.requireOverlay(alignment);
     var aligner = alignment ? SequenceToolAvailability.requireAligner() : null;
     var key = DotplotResultRegistry.key(template, Stamp.read(template), fasta + "|" + fastaStamp, kind, settings,
       "preserve-agp;separator=" + gapLength, sha256(tool), aligner == null ? "" : sha256(aligner));
-    return response.put("hasResultsOfKind", true).put("hasCompatibleResults", DotplotResultRegistry.latest(data, root, key) != null);
+    return new ExistingOverlay(true, DotplotResultRegistry.latest(data, root, key));
   }
 
   private static SequenceAnalysisEstimateResponseDTO estimateOverlay(
-      ChunkedFile map, AssemblyAnalysisPlan.Region rows, AssemblyAnalysisPlan.Region columns,
-      List<Long> requested, List<Long> overview, List<Long> pyramid, long fastaBytes,
-      boolean alignment, long bytesPerWindow, long usableBytes) {
-    var budget = new OverlayBudget(usableBytes, Runtime.getRuntime().maxMemory() / 4 / bytesPerWindow);
+      ChunkedFile map, SequenceDisplayAxis axis, AssemblySequenceLayout layout,
+      AssemblyAnalysisPlan.Region rows, AssemblyAnalysisPlan.Region columns,
+      List<Long> requested, List<Long> overview, List<Long> pyramid,
+      boolean alignment, double delta, long bytesPerWindow, long usableBytes, long previousBytes) {
+    if (rows.end() > axis.assemblyLength() || columns.end() > axis.assemblyLength())
+      throw new IllegalArgumentException("Selection outside active assembly");
+    long firstRow = axis.displayBefore(rows.start()), lastRow = axis.displayBefore(rows.end());
+    long firstColumn = axis.displayBefore(columns.start()), lastColumn = axis.displayBefore(columns.end());
+    if (firstRow == lastRow || firstColumn == lastColumn)
+      throw new IllegalArgumentException("Choose a region that contains visible contigs.");
+    long flank = (long) Math.ceil(requested.getLast() * (1 + delta));
+    long left = Math.max(0, Math.min(firstRow, firstColumn) - flank);
+    long right = Math.max(lastRow, lastColumn);
+    right += Math.min(flank, axis.length() - right);
+    long bases = layout.padded(right, false) - layout.padded(left, true);
+    long fastaBytes = Math.addExact(16L, Math.addExact(bases, Math.ceilDiv(bases, 80L)));
+    var budget = new OverlayBudget(usableBytes, Runtime.getRuntime().maxMemory() / 4 / bytesPerWindow,
+      alignment ? legacyScratchBytes(fastaBytes, true) : fastaBytes, previousBytes, alignment);
     try {
-      AssemblyAnalysisPlan.estimate(map, pyramid, rows, columns, fastaBytes, alignment, budget::observe);
+      AssemblyAnalysisPlan.estimate(map, pyramid, rows, columns, budget::observe);
     } catch (AssemblyAnalysisPlan.ResourceLimitException limit) {
       budget.hardLimit(limit.resolution(), limit.getMessage());
     }
-    return new SequenceAnalysisEstimateResponseDTO(rows.end() - rows.start(), columns.end() - columns.start(),
-      requested, overview, budget.expectedBytes, budget.worstCaseBytes, budget.diskBudgetBytes,
+    return new SequenceAnalysisEstimateResponseDTO(lastRow - firstRow, lastColumn - firstColumn,
+      requested, overview, budget.expectedBytes, budget.worstCaseBytes, budget.temporaryBytes, budget.diskBudgetBytes,
       budget.warningLevel, budget.limitingLevel, budget.hardLimitReason);
   }
 
@@ -907,17 +926,23 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
   static SequenceAnalysisEstimateResponseDTO estimateFastaLengths(List<Long> contigLengths,
       List<Long> requested, List<Long> overview, long fastaBytes, boolean alignment,
       long bytesPerWindow, long usableBytes) {
-    var budget = new OverlayBudget(usableBytes, Runtime.getRuntime().maxMemory() / 4 / bytesPerWindow);
+    var budget = new OverlayBudget(usableBytes, Runtime.getRuntime().maxMemory() / 4 / bytesPerWindow,
+      legacyScratchBytes(fastaBytes, alignment), 0, alignment);
     long length = contigLengths.stream().mapToLong(Long::longValue).reduce(0, Math::addExact);
     var pyramid = new TreeSet<>(requested);
     pyramid.addAll(overview);
     try {
-      AssemblyAnalysisPlan.estimateFasta(contigLengths, List.copyOf(pyramid), fastaBytes, alignment, budget::observe);
+      AssemblyAnalysisPlan.estimateFasta(contigLengths, List.copyOf(pyramid), budget::observe);
     } catch (AssemblyAnalysisPlan.ResourceLimitException limit) {
       budget.hardLimit(limit.resolution(), limit.getMessage());
     }
     return new SequenceAnalysisEstimateResponseDTO(length, length, requested, overview, budget.expectedBytes,
-      budget.worstCaseBytes, budget.diskBudgetBytes, budget.warningLevel, budget.limitingLevel, budget.hardLimitReason);
+      budget.worstCaseBytes, budget.temporaryBytes, budget.diskBudgetBytes, budget.warningLevel, budget.limitingLevel, budget.hardLimitReason);
+  }
+
+  private static long legacyScratchBytes(long fastaBytes, boolean alignment) {
+    // The aligner path can retain an assembly FASTA plus row and column FASTAs and a PAF.
+    return Math.addExact(Math.multiplyExact(3L, fastaBytes), alignment ? fastaBytes / 8 : 0);
   }
 
   private static String levelBudgetMessage(long bp) {
@@ -926,23 +951,33 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
   }
 
   private static final class OverlayBudget {
-    final long usableBytes, diskBudgetBytes, maxWindows;
-    long expectedBytes, worstCaseBytes;
+    final long usableBytes, diskBudgetBytes, maxWindows, fastaBytes, previousBytes;
+    final boolean alignment;
+    long expectedBytes, worstCaseBytes, temporaryBytes;
     Long warningLevel, limitingLevel;
     String hardLimitReason;
 
-    OverlayBudget(long usableBytes, long maxWindows) {
+    OverlayBudget(long usableBytes, long maxWindows, long fastaBytes, long previousBytes, boolean alignment) {
       this.usableBytes = usableBytes;
       this.diskBudgetBytes = usableBytes / 2;
       this.maxWindows = maxWindows;
+      this.fastaBytes = fastaBytes;
+      this.temporaryBytes = fastaBytes;
+      this.previousBytes = previousBytes;
+      this.alignment = alignment;
     }
 
     void observe(long bp, AssemblyAnalysisPlan.ResourceEstimate estimate) {
-      expectedBytes = estimate.expectedBytes();
-      worstCaseBytes = estimate.worstCaseBytes();
-      if (estimate.windows() > maxWindows || expectedBytes > usableBytes - MINIMUM_FREE_DISK_BYTES)
+      expectedBytes = Math.addExact(estimate.expectedBytes(), previousBytes);
+      worstCaseBytes = Math.addExact(estimate.worstCaseBytes(), previousBytes);
+      // JSON window coordinates and a sparse SQLite sample spool for the aligner.
+      long planBytes = Math.multiplyExact(96L, estimate.windows());
+      long spoolBytes = alignment ? Math.multiplyExact(32L, Math.min(estimate.cells(),
+        Math.multiplyExact(16L, estimate.windows()))) : 0;
+      temporaryBytes = Math.addExact(fastaBytes, Math.addExact(planBytes, spoolBytes));
+      if (estimate.windows() > maxWindows || Math.addExact(expectedBytes, temporaryBytes) > usableBytes - MINIMUM_FREE_DISK_BYTES)
         hardLimit(bp, levelBudgetMessage(bp));
-      if (warningLevel == null && worstCaseBytes > diskBudgetBytes) warningLevel = bp;
+      if (warningLevel == null && Math.addExact(worstCaseBytes, temporaryBytes) > diskBudgetBytes) warningLevel = bp;
     }
 
     void hardLimit(long bp, String reason) {
@@ -1027,9 +1062,8 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
         var layout = AssemblySequenceLayout.capture(map, 0L).visibleSequence(axis);
         var full = new AssemblyAnalysisPlan.Region(0, axis.assemblyLength());
         long bytesPerWindow = 256L + Long.BYTES * settings.getInteger("sketch_size");
-        var estimate = estimateOverlay(map, full, full, resolutions, List.of(), resolutions,
-          Math.max(sourceStamp.size(), scan.totalBases()),
-          false, bytesPerWindow, freeDiskSpace.usableBytes(job.directory));
+        var estimate = estimateOverlay(map, axis, layout, full, full, resolutions, List.of(), resolutions,
+          false, settings.getDouble("delta"), bytesPerWindow, freeDiskSpace.usableBytes(job.directory), 0);
         requireOverlayBudget(estimate, SequenceAnalysisBudgetRequestDTO.fromJson(job.request).acceptLargeOutput());
         var analysis = AssemblyAnalysisPlan.capture(map, resolutions, full, full);
         job.snapshot = analysis.sequence();

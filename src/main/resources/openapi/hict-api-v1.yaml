@@ -4264,17 +4264,18 @@ components:
       required: [files]
     SequenceAnalysisEstimate:
       type: object
-      required: [rowBp, columnBp, requestedLevels, overviewLevels, expectedBytes, worstCaseBytes, estimatedBytes, diskBudgetBytes]
+      required: [rowBp, columnBp, requestedLevels, overviewLevels, expectedBytes, worstCaseBytes, estimatedBytes, temporaryBytes, diskBudgetBytes]
       properties:
         rowBp: {type: integer, format: int64}
         columnBp: {type: integer, format: int64}
         requestedLevels: {type: array, items: {type: integer, format: int64}}
         overviewLevels: {type: array, items: {type: integer, format: int64}}
-        expectedBytes: {type: integer, format: int64, description: 'Sparse output plus temporary storage estimate'}
-        worstCaseBytes: {type: integer, format: int64, description: 'Dense output bound'}
+        expectedBytes: {type: integer, format: int64, description: 'Sparse result size estimate, less than or equal to worstCaseBytes'}
+        worstCaseBytes: {type: integer, format: int64, description: 'Dense result size bound'}
         estimatedBytes: {type: integer, format: int64, description: 'Compatibility alias for expectedBytes'}
-        diskBudgetBytes: {type: integer, format: int64, description: 'Free-space budget for the dense output warning'}
-        warningLevel: {type: integer, format: int64, description: 'First resolution whose worst-case storage exceeds the free-space budget'}
+        temporaryBytes: {type: integer, format: int64, description: 'Estimated additional disk space for job inputs and intermediate files'}
+        diskBudgetBytes: {type: integer, format: int64, description: 'Free-space budget for the dense result plus temporary storage warning'}
+        warningLevel: {type: integer, format: int64, description: 'First resolution whose worst-case result plus temporary storage exceeds the free-space budget'}
         limitingLevel: {type: integer, format: int64, description: 'First resolution exceeding a hard limit'}
         hardLimitReason: {type: string}
         hasResultsOfKind: {type: boolean}

@@ -172,7 +172,7 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
       }
       Files.createDirectories(outputDirectory);
       long usable = Files.getFileStore(outputDirectory).getUsableSpace();
-      long expected = 0, worst = 0, bases = 0;
+      long expected = 0, worst = 0, temporary = 0, bases = 0;
       var overview = new TreeSet<Long>();
       Long warning = null, limit = null;
       String reason = null;
@@ -180,6 +180,7 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
         var estimate = SelfDotplotPipeline.estimate(options.pipeline(fasta, outputDirectory, "estimate"), usable);
         expected = Math.addExact(expected, estimate.expectedBytes());
         worst = Math.addExact(worst, estimate.worstCaseBytes());
+        temporary = Math.addExact(temporary, estimate.temporaryBytes());
         bases = Math.addExact(bases, estimate.rowBp());
         overview.addAll(estimate.overviewLevels());
         if (warning == null) warning = estimate.warningLevel();
@@ -190,13 +191,13 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
       }
       long base = options.binSize();
       long budget = usable / 2;
-      if (warning == null && worst > budget) warning = base;
-      if (limit == null && expected > usable - SequenceAnalysisHandlersHolder.MINIMUM_FREE_DISK_BYTES) {
+      if (warning == null && Math.addExact(worst, temporary) > budget) warning = base;
+      if (limit == null && Math.addExact(expected, temporary) > usable - SequenceAnalysisHandlersHolder.MINIMUM_FREE_DISK_BYTES) {
         limit = base;
         reason = "The analysis exceeds the memory or disk budget at " + base + " bp. Select a smaller region or fewer resolutions.";
       }
       var cost = new SequenceAnalysisEstimateResponseDTO(bases, bases, List.of(base), List.copyOf(overview),
-        expected, worst, budget, warning, limit, reason);
+        expected, worst, temporary, budget, warning, limit, reason);
       if (preview) return cost.toJson();
       SequenceAnalysisHandlersHolder.requireOverlayBudget(cost, SequenceAnalysisBudgetRequestDTO.fromJson(body).acceptLargeOutput());
       cleanupOldJobs();

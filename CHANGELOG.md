@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Estimate dotplot results and temporary space separately using the visible sequence in the selected region.
+
 - Keep selected Launcher versions across updates and start any installed version from Settings.
 
 - Use the primary Hi-C ruler for fine overlays, FASTA letters and tracks. Flag hidden contigs in selections and searches while retaining them in the assembly.

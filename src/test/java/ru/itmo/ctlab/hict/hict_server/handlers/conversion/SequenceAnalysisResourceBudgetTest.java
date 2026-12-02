@@ -34,7 +34,27 @@ class SequenceAnalysisResourceBudgetTest {
     assertEquals(estimate.expectedBytes(), payload.getLong("estimatedBytes"));
     assertEquals(estimate.expectedBytes(), payload.getLong("expectedBytes"));
     assertEquals(estimate.worstCaseBytes(), payload.getLong("worstCaseBytes"));
-    assertTrue(measured <= estimate.expectedBytes() && estimate.expectedBytes() <= 50 * measured);
+    assertEquals(estimate.temporaryBytes(), payload.getLong("temporaryBytes"));
+    assertTrue(estimate.temporaryBytes() > BORRELIA_FASTA_BYTES);
+    assertTrue(estimate.expectedBytes() <= estimate.worstCaseBytes());
+    assertTrue(measured / 2 <= estimate.expectedBytes() && estimate.expectedBytes() <= 2 * measured,
+      () -> "Estimated " + estimate.expectedBytes() + " result bytes, measured " + measured);
+  }
+
+  @Test
+  void temporaryFilesCanUseTheFreeSpaceBudgetButNeverInflateTheResult() {
+    var requested = List.of(5000L);
+    var sizes = List.of(20_000L);
+    var smallFasta = SequenceAnalysisHandlersHolder.estimateFastaLengths(sizes, requested, List.of(),
+      20_000L, false, 256, 4 * GIB);
+    var largeFasta = SequenceAnalysisHandlersHolder.estimateFastaLengths(sizes, requested, List.of(),
+      GIB, false, 256, 4 * GIB);
+    assertEquals(smallFasta.expectedBytes(), largeFasta.expectedBytes());
+    assertEquals(smallFasta.worstCaseBytes(), largeFasta.worstCaseBytes());
+    assertTrue(largeFasta.temporaryBytes() > smallFasta.temporaryBytes());
+    assertTrue(largeFasta.expectedBytes() <= largeFasta.worstCaseBytes());
+    assertEquals(5000L, largeFasta.warningLevel());
+    assertEquals(5000L, largeFasta.limitingLevel());
   }
 
   @Test
