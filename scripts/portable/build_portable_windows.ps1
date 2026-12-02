@@ -242,7 +242,7 @@ function Build-CustomPortableExe {
   )
   Push-Location $DistDirectory
   try {
-    Invoke-Native -FilePath $SevenZipExe -Arguments @("a", "-t7z", "-mx=9", "-mmt=on", "-ms=off", $archivePath, ".\$AppDirectoryName")
+    Invoke-Native -FilePath $SevenZipExe -Arguments @("a", "-t7z", "-mx=9", "-mmt=on", "-ms=on", $archivePath, ".\$AppDirectoryName")
   }
   finally {
     Pop-Location
@@ -813,7 +813,7 @@ if ($CreateSelfExtractingExe) {
     )
     Push-Location $appDir
     try {
-      Invoke-Native -FilePath $sevenZipExe -Arguments @("a", "-t7z", "-mx=9", "-mmt=on", "-ms=off", $archivePath, ".\*")
+      Invoke-Native -FilePath $sevenZipExe -Arguments @("a", "-t7z", "-mx=9", "-mmt=on", "-ms=on", $archivePath, ".\*")
     }
     finally {
       Pop-Location
