@@ -264,8 +264,23 @@ final class LauncherLayoutTest {
         }
         Theme.LIGHT.apply();
         LauncherSizing.apply(LauncherSizing.Size.LARGE.factor());
+        var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
+        var about = launcher.createAboutPanel();
+        int aboutWidth = 560;
+        about.setSize(aboutWidth, LauncherSizing.em(20));
+        layOut(about);
+        layOut(about);
+        var heading = (Container) about.getComponent(0);
+        var identity = (WrappedText) heading.getComponent(1);
+        assertTrue(identity.getText().matches("(?s)Version: .+\\RJVM revision: .+\\RWebUI revision: .+"));
+        assertTrue(SwingUtilities.getAncestorOfClass(JScrollPane.class, identity) == null);
+        assertTrue(identity.getHeight() >= identity.getPreferredSize().height, "All version lines must be visible");
+        checkAndCapture(about, aboutWidth, Path.of(args[0], "about-" + args[1] + ".png"));
+        var maps = Path.of(System.getenv("HICT_HOME"), "data").toAbsolutePath().normalize();
+        var portable = new LauncherInstallation(Path.of(System.getenv("HICT_APP_HOME")));
+        assertEquals(maps, portable.defaultData(null, portable.payload(), false));
+        assertEquals(maps, portable.defaultData(null, portable.payload(), true));
         for (int width : new int[]{480, 640, 860}) {
-          var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
           var settings = launcher.createSettingsPanel(() -> {});
           for (Page page : Page.values()) {
             settings.changePage(page);

@@ -47,6 +47,7 @@ import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.PathField;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.ScrollableWidthPanel;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.Theme;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
 import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsCatalog;
 import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsPanel;
 import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsPanel.Choice;
@@ -1178,13 +1179,7 @@ public final class HictLauncherGui {
 
     private void showAboutDialog() {
       final var tabs = new JTabbedPane();
-      var about = new JPanel(new BorderLayout());
-      var title = new JLabel("HiCT", new LauncherBrandIcon(), SwingConstants.LEADING);
-      title.setBorder(LauncherSizing.padding(.4, .5, 0, .5));
-      title.putClientProperty("FlatLaf.style", "font: bold 135%");
-      about.add(title, BorderLayout.NORTH);
-      about.add(createReadOnlyTextArea(aboutText()), BorderLayout.CENTER);
-      tabs.addTab("About", about);
+      tabs.addTab("About", createAboutPanel());
       tabs.addTab("Attribution", ScrollableWidthPanel.scroll(attributionPanel()));
       tabs.setPreferredSize(LauncherSizing.size(32, 20));
       var dialog = new JDialog(this.frame, "About HiCT", true);
@@ -1212,12 +1207,31 @@ public final class HictLauncherGui {
       LauncherSizing.apply(ownerSize);
     }
 
+    JPanel createAboutPanel() {
+      var about = new JPanel(new BorderLayout(0, LauncherSizing.em(.4)));
+      var heading = new JPanel(new BorderLayout(0, LauncherSizing.em(.4)));
+      heading.setBorder(LauncherSizing.padding(.4, .5, 0, .5));
+      var title = new JLabel("HiCT", new LauncherBrandIcon(), SwingConstants.LEADING);
+      title.putClientProperty("FlatLaf.style", "font: bold 135%");
+      heading.add(title, BorderLayout.NORTH);
+      var version = new WrappedText(buildIdentity(), heading::getWidth);
+      version.setFont(UIManager.getFont("Label.font"));
+      heading.add(version, BorderLayout.CENTER);
+      about.add(heading, BorderLayout.NORTH);
+      var details = new ScrollableWidthPanel(new BorderLayout());
+      details.add(createReadOnlyTextArea(aboutText()), BorderLayout.NORTH);
+      var scroll = ScrollableWidthPanel.scroll(details);
+      scroll.setBorder(null);
+      about.add(scroll, BorderLayout.CENTER);
+      return about;
+    }
+
     private JTextArea createReadOnlyTextArea(final String text) {
       final var textArea = new JTextArea(text);
       textArea.setEditable(false);
       textArea.setLineWrap(true);
       textArea.setWrapStyleWord(true);
-      textArea.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, UIManager.getFont("Label.font").getSize()));
+      textArea.setFont(UIManager.getFont("Label.font"));
       textArea.setBorder(BorderFactory.createEmptyBorder(
         8,
         8,
@@ -1230,8 +1244,7 @@ public final class HictLauncherGui {
 
     private String aboutText() {
       return "Hi-C scaffolding and visualization workstation." + System.lineSeparator()
-        + buildIdentity() + System.lineSeparator() + System.lineSeparator()
-        + "Authors:" + System.lineSeparator()
+        + System.lineSeparator() + "Authors:" + System.lineSeparator()
         + AttributionInfo.authorsLine() + System.lineSeparator()
         + "License: " + AttributionInfo.licenseLine() + System.lineSeparator()
         + System.lineSeparator()

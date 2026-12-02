@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Keep the version and both revisions visible in Launcher About and verify the first-start maps folder on each platform.
+
 - Wrap the Launcher footer and Network messages when space is tight, and reset Settings scroll when switching categories.
 
 - Test trusted SSL certificates in disposable hosted Windows and macOS system stores without interactive prompts.
