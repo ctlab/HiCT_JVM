@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Wait for secondary square-root coverage weights to finish preparing in the track workspace browser check.
+
 - Redesign the Launcher with labelled Settings and Help, a separate log window, a compact update banner, and layouts scaled to the screen and preferred text size.
 
 - Apply colour and curve changes when an interaction ends. Keep previous tiles visible until the changed layer loads and show Apply for deferred work.

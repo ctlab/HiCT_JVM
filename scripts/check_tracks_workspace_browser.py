@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from playwright.sync_api import expect,sync_playwright
 from sequence_browser_harness import BrowserCheck,HictTestServer, configure_test_api
 
@@ -241,7 +242,13 @@ with h5py.File(sys.argv[1],'r+') as f:
                         close()
                         requests = 'window.__hictBenchmark.manager().networkManager.requestManager'
                         page.evaluate(f"{requests}.prepareCoverageNormalization('SECONDARY')")
-                        page.wait_for_function(f"async () => (await {requests}.coverageNormalizationStatus('SECONDARY')).state === 'READY'")
+                        deadline = time.monotonic() + 30
+                        while True:
+                            status = page.evaluate(f"{requests}.coverageNormalizationStatus('SECONDARY')")
+                            if status['state'] == 'READY' and status['prepared']:
+                                break
+                            assert status['state'] == 'RUNNING' and time.monotonic() < deadline, status
+                            time.sleep(0.1)
                         page.evaluate(f"{requests}.selectNormalizationWeights('SQRT_COVERAGE', 'SECONDARY')")
                         for source in ['PRIMARY','SECONDARY']:
                             queries=page.evaluate("""async source=>{const q={bpResolution:4,startRowPx:0,endRowPx:5,startColPx:0,endColPx:5,source},api=window.__hictBenchmark.manager().networkManager.requestManager;
