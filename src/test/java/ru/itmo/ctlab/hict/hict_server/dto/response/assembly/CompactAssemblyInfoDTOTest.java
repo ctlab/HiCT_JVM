@@ -32,7 +32,7 @@ class CompactAssemblyInfoDTOTest {
     var json = new JsonObject(Json.encodeToBuffer(new CompactAssemblyInfoDTO.Response(dto, 29)));
     var expected = new JsonObject("""
       {"version":29,"assemblyInfo":{"format":"compact-v1","resolutions":[250,500],
-        "contigs":[[7,"alias","original α\\\"","source😀",123,0,1701,[0,4],[0,1]]],
+        "contigs":[[7,"alias","original α\\\"","source😀",123,0,1701,[0,4],[0,0]]],
         "scaffolds":[[2147483657,"scaffold alias","scaffold",1000,[123,987]],
                      [2147483658,"detached","detached",0,null]]}}
       """);

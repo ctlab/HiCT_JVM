@@ -41,14 +41,13 @@ class SequenceTrackQueryTest {
     assertNull(track.getError()); assertNull(track.getStatusMessage());
     var result = new double[length]; Arrays.fill(result,Double.NaN);
     for(var bin : track.getBins()) {
-      assertTrue(bin.getStartBp()>=0 && bin.getEndBp()<=length);
-      assertEquals(bin.getStartBp(),bin.getStartPx());assertEquals(bin.getEndBp(),bin.getEndPx());
-      for(long p=bin.getStartBp();p<bin.getEndBp();p++) result[(int)p]=bin.getValue();
+      assertTrue(bin.getStartPx()>=0 && bin.getEndPx()<=length);
+      for(long p=bin.getStartPx();p<bin.getEndPx();p++) result[(int)p]=bin.getValue();
     }
     return result;
   }
 
-  @Test void everyBaseIncludingHiddenAndBinlessFragmentsKeepsSourceFeaturesSignalsReadsAndWeights() throws Exception {
+  @Test void tracksShareTheCompactDisplayAndRetainFullAssemblyCoordinates() throws Exception {
     var path = fixture();var original = Files.readAllBytes(path);
     try(var file = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(path,1,2));
         var tracks = new Track1DManager(directory,directory.resolve("processed"))) {
@@ -68,31 +67,32 @@ class SequenceTrackQueryTest {
         for(long resolution : List.of(4L,10L)) {
           var query=tracks.querySequenceTracks(file,null,0,17,17,resolution);
           assertEquals("SEQUENCE_BP",query.getDisplayGrid());assertEquals(resolution,query.getSourceBpResolution());
-          assertEquals(1,query.getBpResolution());assertEquals(17,query.getEndBp());
-          var signal=values(query.getTracks().get(0),17);var genes=query.getTracks().get(1);
-          var reads=values(query.getTracks().get(2),17);var weights=values(query.getTracks().get(3),17);
+          assertEquals(1,query.getBpResolution());assertEquals(14,query.getEndBp());
+          var signal=values(query.getTracks().get(0),14);var genes=query.getTracks().get(1);
+          var reads=values(query.getTracks().get(2),14);var weights=values(query.getTracks().get(3),14);
           assertEquals(resolution,query.getTracks().get(3).getSamplingBpResolution());
-          assertEquals(17,genes.getBins().size());
-          for(int p=0;p<17;p++) {
-            int source=reverse?16-p:p;
-            assertEquals(source==0?7:source<3?2:source<6?9:4,signal[p],0,"signal source="+source);
+          assertEquals(14,genes.getBins().size());
+          for(int p=0;p<14;p++) {
+            int source=reverse?16-p:p+3;
+            assertEquals(source<6?9:4,signal[p],0,"signal source="+source);
             double coverage=Double.isNaN(reads[p])?0:reads[p];
             assertEquals(source>=2 && source<12?1:0,coverage,0,"read source="+source);
-            double expectedWeight=source==0 || resolution==4 && source>=8 && source<12?Double.NaN:resolution==4?2+source/4:11+source/10;
+            double expectedWeight=resolution==4 && source>=8 && source<12?Double.NaN:resolution==4?2+source/4:11+source/10;
             assertEquals(expectedWeight,weights[p],0,"weight source="+source);
             var feature=genes.getBins().stream().filter(b->b.getLabel().equals("base"+source)).findFirst().orElseThrow();
-            assertEquals(p,feature.getStartBp());assertEquals(p+1,feature.getEndBp());assertEquals(reverse?"-":"+",feature.getStrand());
+            int assembly = reverse ? p : p+3;
+            assertEquals(assembly,feature.getStartBp());assertEquals(assembly+1,feature.getEndBp());
+            assertEquals(p,feature.getStartPx());assertEquals(p+1,feature.getEndPx());assertEquals(reverse?"-":"+",feature.getStrand());
           }
-          var context=tracks.querySequenceFeatureContext(file,null,reverse?16:0,reverse?17:1,64,resolution,0);
+          var context=tracks.querySequenceFeatureContext(file,null,reverse?13:0,reverse?14:1,64,resolution,0);
           assertEquals("SEQUENCE_BP",context.getQuery().getDisplayGrid());
-          assertEquals(17,context.getQuery().getTracks().get(1).getBins().size());
+          assertEquals(14,context.getQuery().getTracks().get(1).getBins().size());
         }
-        // Even a single coarse display bucket must not invent a value for the
-        // one base without native bins. Every other base takes the finite max.
-        var coarse=values(tracks.querySequenceTracks(file,null,0,17,1,4).getTracks().get(3),17);
-        for(int p=0;p<17;p++) {
-          int source=reverse?16-p:p;
-          assertEquals(source==0 || source>=8 && source<12?Double.NaN:6,coarse[p],0);
+        // The coarse bucket still leaves stretches with NaN weights unpainted.
+        var coarse=values(tracks.querySequenceTracks(file,null,0,14,1,4).getTracks().get(3),14);
+        for(int p=0;p<14;p++) {
+          int source=reverse?16-p:p+3;
+          assertEquals(source>=8 && source<12?Double.NaN:6,coarse[p],0);
         }
       }
       assertTrue(tracks.querySequenceTracks(file,null,17,20,8,4).getTracks().stream().allMatch(t->t.getBins().isEmpty()));

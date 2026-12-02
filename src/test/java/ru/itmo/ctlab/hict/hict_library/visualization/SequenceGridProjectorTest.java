@@ -96,7 +96,7 @@ class SequenceGridProjectorTest {
     }
   }
 
-  @Test void hiddenFragmentsRemainVisibleAtSequenceScaleAndMissingBinsAreTransparent() throws Exception {
+  @Test void hiddenFragmentsCollapseAtSequenceScaleWithOrWithoutStoredBins() throws Exception {
     final var path = ReinforcementHdf5Fixture.create(directory,"hidden",List.of(4L,10L));
     try (var file = open(path)) {
       final var source = original(file,4,5);
@@ -104,13 +104,13 @@ class SequenceGridProjectorTest {
       final int id = file.getAssemblyInfo().contigs().getFirst().descriptor().getContigId();
       file.getContigTree().mapDescriptors(d -> d.getContigId() != id ? d : descriptor(d,false));
       assertEquals(5,file.getContigTree().getLengthInUnits(QueryLengthUnit.PIXELS,resolution(file,4)));
-      final var image = SequenceGridProjector.prepare(file,resolution(file,4),0,17,0,17,()->false).render(SequenceGridProjectorTest::colors);
-      for (int r = 0; r < 17; r++) for (int c = 0; c < 17; c++)
-        assertEquals(color(source[r/4][c/4]),image.getRGB(c,r));
-      file.getContigTree().mapDescriptors(d -> d.getContigId() != id ? d : descriptor(d,true));
-      final var missing = SequenceGridProjector.prepare(file,resolution(file,4),0,17,0,17,()->false).render(SequenceGridProjectorTest::colors);
-      for (int r = 0; r < 17; r++) for (int c = 0; c < 17; c++)
-        assertEquals(r == 0 || c == 0 ? 0 : color(source[r/4][c/4]),missing.getRGB(c,r));
+      for (boolean removeBins : List.of(false, true)) {
+        file.getContigTree().mapDescriptors(d -> d.getContigId() != id ? d : descriptor(d, removeBins));
+        final var image = SequenceGridProjector.prepare(file,resolution(file,4),0,17,0,17,()->false)
+          .render(SequenceGridProjectorTest::colors);
+        for (int r = 0; r < 17; r++) for (int c = 0; c < 17; c++)
+          assertEquals(r == 16 || c == 16 ? 0 : color(source[(r+1)/4][(c+1)/4]),image.getRGB(c,r));
+      }
     }
   }
 
