@@ -20,6 +20,7 @@ import ru.itmo.ctlab.hict.hict_server.dto.request.sequence.AlignmentDetailReques
 import ru.itmo.ctlab.hict.hict_server.dto.request.sequence.RepeatPeriodRequestDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.request.sequence.SequenceAnalysisBudgetRequestDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.sequence.SequenceAnalysisEstimateResponseDTO;
+import ru.itmo.ctlab.hict.hict_server.sources.OverlayGeneration;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 import java.io.*;
 import java.nio.file.*;
@@ -855,6 +856,16 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       requireOverlayBudget(estimate, budgetRequest.acceptLargeOutput());
       request.put("overviewLevels", new JsonArray(overview));
       analysis = AssemblyAnalysisPlan.capture(map, resolutions, rows, columns);
+      var repeat = settings.copy().put("scope", request.getString("scope")).put("resolutions", new JsonArray(resolutions))
+        .put("gapLengthBp", gapLength(request)).put("threads", request.getInteger("threads", -1))
+        .put("displayMode", request.getString("displayMode")).put("mergeCompatible", false);
+      if (!alignment) repeat.put("sketchSize", repeat.remove("sketch_size")).remove("ambiguous");
+      if ("selection".equals(request.getString("scope"))) {
+        repeat.put("region", new JsonObject()
+          .put("rowStart", axis.displayBefore(rows.start())).put("rowEnd", axis.displayBefore(rows.end()))
+          .put("columnStart", axis.displayBefore(columns.start())).put("columnEnd", axis.displayBefore(columns.end())));
+      }
+      request.put("hictGenerationOptions", repeat);
     } catch (ArithmeticException overflow) {
       throw new HttpException(413, "This analysis is too large. Select a smaller region or fewer resolutions.");
     } catch (IllegalArgumentException | ClassCastException e) { throw new HttpException(400, e.getMessage()); }
@@ -1214,6 +1225,10 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       checkOverlayDisk(job);
       job.checkCancelled();
       if (!Files.isRegularFile(output)) throw new IOException("Dotplot did not create its sidecar");
+      if (!standalone) {
+        OverlayGeneration.write(output, fragmentsJson(analysis.sequence()), job.request.getJsonObject("hictGenerationOptions"));
+        job.checkCancelled();
+      }
       job.elapsedNs = System.nanoTime() - timer;
       try { Files.move(output, published, StandardCopyOption.ATOMIC_MOVE); }
       catch (AtomicMoveNotSupportedException e) { Files.move(output, published); }

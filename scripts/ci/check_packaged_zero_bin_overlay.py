@@ -64,8 +64,8 @@ def run(package, evidence):
 def verify_session(port, data, evidence, browser_url=None):
     api(port, "/open", {"filename": "zero-bin.hict.hdf5"})
     api(port, "/link_fasta", {"fastaFilename": "zero-bin.fa"})
-    api(port, "/move_selection_range", dict(startBP=80007, endBP=102320, targetStartBP=25000,
-                                             exactContig=True))
+    moved = api(port, "/move_selection_range", dict(startBP=80007, endBP=102320, targetStartBP=25000,
+                                                      exactContig=True))
     # Independent source coordinates. The contig at 25,000–47,313 has
     # zero bins at both native levels and adds zero bases to the display.
     start, end = 5000, 55000 + 22313
@@ -91,14 +91,24 @@ def verify_session(port, data, evidence, browser_url=None):
     assert direct_job["effectiveThreads"] == 1, direct_job
     assert any("because this job has only 1 block of work" in line for line in direct_job["logs"]), direct_job
     baseline = restore(port, "undo")
+    generation_states = {"beforeUndo": descriptors(moved), "afterUndo": descriptors(baseline), "generated": []}
     for output in overlays:
+        with h5py.File(output, "r") as handle:
+            generation_states["generated"].append(json.loads(handle["sequence_analysis/hict_generation"][()]))
         api(port, "/sources/attach", {"path": output.relative_to(data).as_posix()})
+    generation_states["layers"] = api(port, "/sources/list", {})["sources"]
+    (evidence / "generation-states.json").write_text(json.dumps(generation_states, indent=2), encoding="utf8")
     if browser_url:
         from check_zero_bin_browser_geometry import geometry_probe
         with geometry_probe(browser_url, f"http://127.0.0.1:{port}", data, evidence) as probe:
             run_edit_matrix(port, data, evidence, baseline, observe=probe.observe)
+            restore(port, "undo")  # Scaffold used by the edit matrix.
+            restore(port, "undo")  # Split used by the edit matrix.
+            probe.check_generation_restored()
     else:
         run_edit_matrix(port, data, evidence, baseline)
+        restore(port, "undo")
+        restore(port, "undo")
     active = api(port, "/attach", {})["openFileResponse"]
     exact_split(port, descriptors(active)[0]["contigId"], 12998)
     for output in overlays:

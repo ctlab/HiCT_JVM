@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import sys
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check_zero_bin_edits import FEATURES
@@ -36,6 +36,30 @@ class GeometryProbe:
         fasta = (data / "zero-bin.fa").read_text(encoding="ascii").split(">")
         self.sequences = {entry.splitlines()[0]: "".join(entry.splitlines()[1:]) for entry in fasta if entry}
         self.records = []
+
+    def check_regenerate(self):
+        page = self.page
+        expect(page.locator(".hict-layer-list .edited-joins")).to_have_count(2)
+        expect(page.locator(".hict-layer-resolutions button[data-regenerate-layer]")).to_have_count(2)
+        page.screenshot(path=self.evidence / "edited-joins.png")
+        for filename, title in (("dotplot.hict.hdf5", "Dotplot from current assembly"),
+                                ("moddotplot.hict.hdf5", "ModDotPlot")):
+            row = page.locator(".hict-layer-list .hict-layer[data-layer-id]").filter(
+                has=page.get_by_text(filename, exact=True))
+            if title == "ModDotPlot":
+                layer_id = row.get_attribute("data-layer-id")
+                page.locator(f'.hict-layer-resolutions [data-regenerate-layer="{layer_id}"]').click()
+            else:
+                row.get_by_role("button", name="Regenerate…").click()
+            dialog = page.get_by_role("dialog", name=title, exact=True)
+            expect(dialog.locator("#moddotplot-scope")).to_have_value("selection")
+            expect(dialog.locator("#sequence-overlay-resolutions")).to_have_value("50, 250, 12000")
+            dialog.locator("header").get_by_role("button", name="Close").click()
+
+    def check_generation_restored(self):
+        self.page.evaluate("() => window.__hictBenchmark.manager().viewAndLayersManager.refreshRegisteredLayers()")
+        expect(self.page.locator(".hict-layer-list .edited-joins")).to_have_count(0)
+        expect(self.page.locator(".hict-layer-resolutions button[data-regenerate-layer]")).to_have_count(0)
 
     def observe(self, label, axis, _response):
         page = self.page
@@ -90,6 +114,8 @@ class GeometryProbe:
         }""")
         self.records.append({"step": label, "expectedCenterBp": compact, **sample})
         (self.evidence / "browser-coordinates.json").write_text(json.dumps(self.records, indent=2), encoding="utf8")
+        if label == "split-in-fine-bin":
+            self.check_regenerate()
         assert sample["grid"] == "SEQUENCE_BP" and abs(sample["center"][0] - compact) <= .5, sample
         assert abs(sample["center"][1] + compact) <= .5, sample
         assert sample.get("bases"), sample

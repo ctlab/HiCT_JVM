@@ -66,6 +66,8 @@ public final class SourceRegistry implements Shareable {
     private JsonObject compatibility;
     private SimpleVisualizationOptions visualization;
     private String resultSetId;
+    private OverlayGeneration generation;
+    private boolean generationLoaded;
     private final Set<Lease> readers = Collections.newSetFromMap(new IdentityHashMap<>());
     private long version;
     private long contentVersion;
@@ -100,6 +102,15 @@ public final class SourceRegistry implements Shareable {
         throw new IllegalArgumentException("Only dotplot layers can be bound to a result set");
       }
       resultSetId = id;
+    }
+
+    private synchronized JsonObject generationStatus(ChunkedFile assemblyFile) {
+      if (kind != Kind.DOTPLOT && kind != Kind.MODDOTPLOT) return null;
+      if (!generationLoaded) {
+        generation = OverlayGeneration.read(file().getHdfFilePath());
+        generationLoaded = true;
+      }
+      return generation == null ? null : generation.status(assemblyFile.sequenceDisplayAxis());
     }
 
     public synchronized void setVisualization(SimpleVisualizationOptions next) {
@@ -341,6 +352,11 @@ public final class SourceRegistry implements Shareable {
 
   public synchronized JsonObject describe(SourceHandle source) {
     var result = source.describe(source.id.equals(assembly));
+    var assemblySource = sources.get(assembly);
+    if (source != assemblySource && assemblySource != null && source.sharesReference()) {
+      var generation = source.generationStatus(assemblySource.file());
+      if (generation != null) result.put("generation", generation);
+    }
     var comparison = source.comparison;
     if (comparison != null) {
       boolean missingA = !sources.containsKey(comparison.a());

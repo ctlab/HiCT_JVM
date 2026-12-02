@@ -3064,6 +3064,17 @@ components:
         capabilities: { $ref: '#/components/schemas/GenericMap' }
         comparison: { $ref: '#/components/schemas/SourceComparison' }
         resultSetId: { type: string, format: uuid, description: Registered dotplot result set whose successive versions share this layer. }
+        generation:
+          type: object
+          required: [editedJoins]
+          description: Present when the overlay contains a generation snapshot. Edits preserve the generated source-bin scores.
+          properties:
+            editedJoins: { type: integer, minimum: 0, description: Current joins absent from the captured assembly. }
+            options:
+              description: Settings for a new generation job with the original scope projected to the current assembly, when that scope is still available.
+              anyOf:
+                - $ref: '#/paths/~1sequence~1moddotplot~1jobs/post/requestBody/content/application~1json/schema'
+                - $ref: '#/paths/~1sequence~1dotplot~1jobs/post/requestBody/content/application~1json/schema'
         error: { type: string }
     BackgroundJob:
       type: object
