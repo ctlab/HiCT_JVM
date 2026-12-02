@@ -48,14 +48,15 @@ def system_store(root, cert, env):
         return
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Run the Windows and macOS store tests on a disposable hosted runner")
+    der = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
+    thumbprint = hashlib.sha1(der, usedforsecurity=False).hexdigest()
     if sys.platform == "win32":
-        der = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
-        thumbprint = hashlib.sha1(der, usedforsecurity=False).hexdigest()
-        command("certutil", "-user", "-addstore", "Root", str(cert), stdout=subprocess.DEVNULL)
+        # The Current User Root operation can open an interactive confirmation.
+        command("certutil", "-f", "-addstore", "Root", str(cert))
         try:
             yield env
         finally:
-            command("certutil", "-user", "-delstore", "Root", thumbprint, stdout=subprocess.DEVNULL)
+            command("certutil", "-delstore", "Root", thumbprint)
         return
     security = "/usr/bin/security"
     original = shlex.split(command(security, "list-keychains", "-d", "user", capture_output=True, text=True).stdout)
@@ -64,9 +65,15 @@ def system_store(root, cert, env):
     command(security, "create-keychain", "-p", password, keychain)
     try:
         command(security, "unlock-keychain", "-p", password, keychain)
-        command(security, "import", str(cert), "-k", keychain, "-t", "cert")
         command(security, "list-keychains", "-d", "user", "-s", keychain, *original)
-        yield env
+        # OpenJDK exposes certificates with trust settings. Import alone does
+        # not grant trust. Set and remove the fixture's SSL trust explicitly.
+        command("sudo", "-n", security, "add-trusted-cert", "-d", "-r", "trustRoot",
+                "-p", "ssl", "-k", keychain, str(cert))
+        try:
+            yield env
+        finally:
+            command("sudo", "-n", security, "remove-trusted-cert", "-d", str(cert))
     finally:
         try:
             command(security, "list-keychains", "-d", "user", "-s", *original)

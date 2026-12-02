@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Test trusted SSL certificates in disposable hosted Windows and macOS system stores without interactive prompts.
+
 - Keep the Layers title clear at narrow widths and show concise thresholds with full precision while editing.
 
 - Check packaged Dotplot and ModDotPlot on zero-bin contigs and replay edits against an independent assembly and track oracle.
