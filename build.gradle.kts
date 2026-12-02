@@ -1389,6 +1389,9 @@ tasks.named("clean") {
 }
 
 tasks.named<ProcessResources>("processResources") {
+  from(files("LICENSE", "THIRD_PARTY_LICENSES.md")) {
+    into("licenses")
+  }
   from(webUIRepositoryDirectory.file("package.json")) {
     rename { "webui-package.json" }
   }

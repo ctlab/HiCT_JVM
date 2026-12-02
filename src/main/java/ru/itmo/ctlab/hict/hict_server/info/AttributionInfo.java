@@ -26,6 +26,10 @@ package ru.itmo.ctlab.hict.hict_server.info;
 
 import org.jetbrains.annotations.NotNull;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 public final class AttributionInfo {
@@ -58,6 +62,20 @@ public final class AttributionInfo {
 
   public static @NotNull String licenseLine() {
     return LICENSE_LINE;
+  }
+
+  public static @NotNull String copyrightLine() {
+    try (var resource = AttributionInfo.class.getResourceAsStream("/licenses/LICENSE")) {
+      if (resource != null) {
+        try (var reader = new BufferedReader(new InputStreamReader(resource, StandardCharsets.UTF_8))) {
+          return reader.lines().filter(line -> line.startsWith("Copyright (c) ")).findFirst()
+            .orElse("Copyright (c) 2021-2026 " + AUTHORS_LINE);
+        }
+      }
+    } catch (IOException | java.io.UncheckedIOException unavailable) {
+      // Direct development launches can use the shared author list.
+    }
+    return "Copyright (c) 2021-2026 " + AUTHORS_LINE;
   }
 
   public static @NotNull List<String> usedSoftwareLines() {

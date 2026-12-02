@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Show the HiCT version, copyright and bundled license locations in the runfile and command-line version notice.
+
 - Render sharp Launcher logos, show copyable build details in About, and honour the configured maps folder on first start.
 
 - Adapt ModDotPlot block sizes to the available CPUs and explain the thread count in both dotplot job logs.

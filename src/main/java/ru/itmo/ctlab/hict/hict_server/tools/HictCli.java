@@ -99,8 +99,12 @@ public class HictCli implements Runnable {
   public static final class VersionProvider implements CommandLine.IVersionProvider {
     @Override
     public String[] getVersion() {
+      String application = System.getenv("HICT_APP_HOME");
+      String licenses = application == null || application.isBlank() ? "licenses/" : Path.of(application).resolve("licenses") + "/";
       return new String[]{
         "HiCT " + BuildVersion.version(),
+        ru.itmo.ctlab.hict.hict_server.info.AttributionInfo.copyrightLine(),
+        "MIT License. Third-party components keep their own licenses: " + licenses + " and " + licenses + "THIRD_PARTY_LICENSES.md",
         "JVM revision " + BuildVersion.backendRevision(),
         "WebUI revision " + BuildVersion.webuiRevision()
       };

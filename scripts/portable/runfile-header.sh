@@ -3,6 +3,11 @@ set -eu
 
 # @HICT_RUNFILE_FIELDS@
 
+notice() {
+  printf '%s\n' "HiCT $APP_VERSION" "$APP_COPYRIGHT" \
+    "MIT License. Third-party components keep their own licenses: $1/licenses/ and $1/licenses/THIRD_PARTY_LICENSES.md"
+}
+
 case $0 in
   /*) self_path=$0 ;;
   *) self_path=$PWD/$0 ;;
@@ -203,6 +208,7 @@ fi
 
 if [ "$install_mode" = 1 ]; then
   extract_to="$bootstrap_dir/install"
+  notice "$extract_to/$APP_PACKAGE_NAME"
   printf '%s\n' 'Extracting HiCT for installation. Please wait...' >&2
   extract_payload "$extract_to"
   "$extract_to/$APP_PACKAGE_NAME/bin/hict" install --from "$extract_to/$APP_PACKAGE_NAME" --yes "$@"
@@ -224,11 +230,13 @@ payload_ready() {
     [ "$stored_hash" = "$PAYLOAD_SHA256" ]
 }
 
-printf '%s\n\n' 'HiCT - Hi-C scaffolding and visualization workstation' \
-  'Preparing the portable HiCT package. The first start extracts the application payload and can take a while.'
-
 extract_base="$cache_root/$APP_PACKAGE_NAME-$PAYLOAD_SHA256.complete"
 extract_root=$extract_base
+case ${1:-} in
+  --version|-V) ;; # The CLI prints the same notice with its build revisions.
+  *) notice "$extract_base/$APP_PACKAGE_NAME" ;;
+esac
+printf '%s\n\n' 'Preparing the portable HiCT package. The first start extracts the application payload and can take a while.'
 cache_attempt=0
 while ! payload_ready "$extract_root"; do
   if [ ! -e "$extract_root" ] && [ ! -L "$extract_root" ] &&

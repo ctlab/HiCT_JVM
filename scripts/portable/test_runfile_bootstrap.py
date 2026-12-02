@@ -149,6 +149,28 @@ class RunfileBootstrap(unittest.TestCase):
         )
         self.assert_tree_matches(output)
 
+    def test_start_prints_the_release_notice_before_preparing(self):
+        result = self.assert_returns(["sh", self.fixture], env=self.env)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0], "HiCT 2.0.0-fixture")
+        copyright_line = next(line for line in (SCRIPTS.parents[1] / "LICENSE").read_text(encoding="utf-8").splitlines()
+                              if line.startswith("Copyright (c) "))
+        self.assertEqual(lines[1], copyright_line)
+        self.assertTrue(lines[2].startswith("MIT License. Third-party components keep their own licenses: "), lines[2])
+        self.assertIn("/licenses/ and ", lines[2])
+        self.assertTrue(lines[2].endswith("/licenses/THIRD_PARTY_LICENSES.md"), lines[2])
+        self.assertTrue(lines[3].startswith("Preparing the portable HiCT package."), lines[3])
+
+    def test_packaged_cli_version_starts_with_the_same_notice(self):
+        if not config.version:
+            self.skipTest("Pass the release package and version to check its version notice")
+        result = self.assert_returns(["sh", self.runfile, "--version"], env=self.env)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines.count("HiCT " + config.version), 1)
+        version = lines.index("HiCT " + config.version)
+        self.assertTrue(lines[version + 1].startswith("Copyright (c) "), lines)
+        self.assertTrue(lines[version + 2].endswith("/licenses/THIRD_PARTY_LICENSES.md"), lines)
+
     def test_payload_damage_is_atomic(self):
         corrupted = self.work / "corrupted.run"
         shutil.copyfile(self.runfile, corrupted)

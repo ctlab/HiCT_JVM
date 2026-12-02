@@ -9,6 +9,7 @@ import tempfile
 
 BLOCK_SIZE = 4096
 HEADER = Path(__file__).with_name("runfile-header.sh")
+LICENSE = HEADER.parents[2] / "LICENSE"
 
 
 def round_up(size):
@@ -16,6 +17,8 @@ def round_up(size):
 
 
 def write_runfile(args):
+    copyright_line = next(line for line in LICENSE.read_text(encoding="utf-8").splitlines()
+                          if line.startswith("Copyright (c) "))
     unpacker_size = args.unpacker.stat().st_size if args.unpacker else 0
     unpacker_blocks = round_up(unpacker_size) // BLOCK_SIZE
     payload_size = args.payload.stat().st_size
@@ -35,6 +38,7 @@ def write_runfile(args):
     def header(header_blocks):
         fields = {
             "APP_VERSION": args.version,
+            "APP_COPYRIGHT": copyright_line,
             "APP_PACKAGE_NAME": args.package_name,
             "RUN_PLATFORM": args.platform,
             "PAYLOAD_OFFSET": (header_blocks + unpacker_blocks) * BLOCK_SIZE,
