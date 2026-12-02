@@ -66,14 +66,12 @@ def system_store(root, cert, env):
     try:
         command(security, "unlock-keychain", "-p", password, keychain)
         command(security, "list-keychains", "-d", "user", "-s", keychain, *original)
-        # OpenJDK exposes certificates with trust settings. Import alone does
-        # not grant trust. Set and remove the fixture's SSL trust explicitly.
+        # Import does not grant trust. On the disposable runner, keep the
+        # certificate in this keychain so deleting it clears the usable root.
+        # Removing admin trust directly requires an interactive confirmation.
         command("sudo", "-n", security, "add-trusted-cert", "-d", "-r", "trustRoot",
                 "-p", "ssl", "-k", keychain, str(cert))
-        try:
-            yield env
-        finally:
-            command("sudo", "-n", security, "remove-trusted-cert", "-d", str(cert))
+        yield env
     finally:
         try:
             command(security, "list-keychains", "-d", "user", "-s", *original)
@@ -122,6 +120,7 @@ def main():
                     probe("system", True, trusted)
                     probe("system", False, trusted, "127.0.0.1")
                     probe("bundled", False, trusted)
+                probe("system", False, default)
             finally:
                 server.shutdown()
                 worker.join()

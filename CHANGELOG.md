@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Verify the certificate fixture is rejected again after removing its disposable keychain.
+
 - Keep the version and both revisions visible in Launcher About and verify the first-start maps folder on each platform.
 
 - Wrap the Launcher footer and Network messages when space is tight, and reset Settings scroll when switching categories.
