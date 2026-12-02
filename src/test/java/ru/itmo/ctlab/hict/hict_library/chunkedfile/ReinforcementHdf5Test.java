@@ -12,6 +12,28 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReinforcementHdf5Test {
+  @Test
+  void usesTheSameDistanceAcrossAHiddenContigAtNativeAndLetterScales(@TempDir Path directory) throws Exception {
+    var path = ReinforcementHdf5Fixture.zeroBin(directory);
+    try (var file = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(path, 1, 2))) {
+      var axisBefore = file.sequenceDisplayAxis();
+      assertEquals(102320, axisBefore.assemblyLength());
+      assertEquals(80007, axisBefore.length());
+      file.scaffoldingOperations().moveSelectionRangeBp(80007, 102320, 25000, true);
+      var axis = file.sequenceDisplayAxis();
+      assertEquals(10000, axis.displayBefore(52313) - axis.displayBefore(20000));
+      assertEquals(25000, axis.displayBefore(47313));
+      assertEquals(3, axis.overlapping(0, axis.length()).size());
+      var region = new ru.itmo.ctlab.hict.hict_library.assembly.AssemblyAnalysisPlan.Region(20000, 52313);
+      var plan = ru.itmo.ctlab.hict.hict_library.assembly.AssemblyAnalysisPlan.capture(file,
+        List.of(50L, 250L, 5000L, 12000L), region, region);
+      assertEquals(80007, plan.sequence().length());
+      for (var level : plan.levels()) {
+        assertEquals(20000 / level.resolution() * level.resolution(), level.rows().getFirst().start());
+        assertTrue(level.rows().stream().anyMatch(window -> window.start() == 25000));
+      }
+    }
+  }
   @TempDir Path directory;
 
   @Test void convertedPixelsZeroRowsPartialBinsAndReversalMatchLiteralOracle() throws Exception {

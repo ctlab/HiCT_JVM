@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.TreeMap;
 
 /** Small real Cooler -> HiCT inputs. No downloaded data or native converter executable. */
@@ -70,7 +71,53 @@ public final class ReinforcementHdf5Fixture {
     return output;
   }
 
+  public static Path zeroBin(Path directory) throws Exception {
+    var levels = List.of(5000L, 25000L);
+    long[] lengths = {25000, 25000, 30007, 22313};
+    String[] names = {"chr1", "chr2", "chr3", "unplaced"};
+    var path = create(directory, "zero-bin", levels, lengths[0] + lengths[1] + lengths[2],
+      new long[][]{{0, 0, 7}, {24000, 25000, 31}, {40000, 50500, 19}, {80006, 80006, 11}});
+    try (var file = HDF5Factory.open(path.toFile())) {
+      for (var key : List.of("contig_name", "contig_length_bp", "ordered_contig_ids", "contig_direction", "contig_scaffold_id"))
+        if (file.object().exists("/contig_info/" + key)) file.object().delete("/contig_info/" + key);
+      file.string().writeArray("/contig_info/contig_name", names);
+      file.int64().writeArray("/contig_info/contig_length_bp", lengths);
+      file.int64().writeArray("/contig_info/ordered_contig_ids", new long[]{0, 1, 2, 3});
+      file.int64().writeArray("/contig_info/contig_direction", new long[]{1, 1, 1, 1});
+      file.int64().writeArray("/contig_info/contig_scaffold_id", new long[]{-1, -1, -1, -1});
+      for (long bp : levels) {
+        String root = "/resolutions/" + bp;
+        long left = lengths[0] / bp, middle = lengths[1] / bp, right = Math.ceilDiv(lengths[2], bp);
+        for (var key : List.of("/contigs/contig_length_bins", "/contigs/contig_hide_type", "/contigs/atl", "/atl/basis_atu"))
+          file.object().delete(root + key);
+        file.int64().writeArray(root + "/contigs/contig_length_bins", new long[]{left, middle, right, 0});
+        file.int8().writeArray(root + "/contigs/contig_hide_type", new byte[]{1, 1, 1, 0});
+        file.int64().writeMatrix(root + "/contigs/atl", new long[][]{{0, 0}, {1, 1}, {2, 2}});
+        file.int64().writeMatrix(root + "/atl/basis_atu", new long[][]{
+          {0, 0, left, 1}, {0, left, left + middle, 1}, {0, left + middle, left + middle + right, 1}});
+      }
+    }
+    var random = new Random(20261203);
+    var bases = new StringBuilder();
+    for (int i = 0; i < 31000; i++) bases.append("ACGT".charAt(random.nextInt(4)));
+    var fasta = new StringBuilder();
+    for (int i = 0; i < names.length; i++) {
+      fasta.append('>').append(names[i]).append('\n');
+      String sequence = i == 3 ? "T".repeat((int) lengths[i]) : bases.substring(0, (int) lengths[i]);
+      for (int start = 0; start < sequence.length(); start += 80)
+        fasta.append(sequence, start, Math.min(start + 80, sequence.length())).append('\n');
+    }
+    Files.writeString(directory.resolve("zero-bin.fa"), fasta);
+    Files.writeString(directory.resolve("zero-bin.bed"), "chr1\t1\t8\tleft landmark\nchr2\t12002\t12014\tacross cut\n"
+      + "chr3\t30000\t30007\tright landmark\nunplaced\t5\t12\thidden landmark\n");
+    return path;
+  }
+
   public static void main(String[] args) throws Exception {
+    if (args.length == 2 && args[0].equals("zero-bin")) {
+      zeroBin(Path.of(args[1]));
+      return;
+    }
     if (args.length == 2 && args[0].equals("statistics")) {
       create(Path.of(args[1]), "scan", List.of(4L), 2052,
         new long[][]{{0, 0, 2}, {2048, 2048, 8}, {0, 2048, 4}});

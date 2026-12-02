@@ -44,6 +44,18 @@ public final class AssemblySequenceLayout {
   }
   public AssemblySequenceSnapshot sequence() { return sequence; }
   public List<Gap> gaps() { return gaps; }
+
+  /** Analysis uses the same contig visibility as the map, while exports use the full layout. */
+  public AssemblySequenceLayout visibleSequence(SequenceDisplayAxis axis) {
+    if (axis.assemblyLength() != sequence.length()) throw new IllegalArgumentException("Assembly and display lengths disagree");
+    if (axis.length() == sequence.length()) return this;
+    var projected = new ArrayList<Gap>();
+    for (var gap : gaps) {
+      long position = axis.displayBefore(gap.position());
+      if (position > 0 && position < axis.length()) projected.add(new Gap(position, gap.length()));
+    }
+    return new AssemblySequenceLayout(axis.sequence(), projected);
+  }
   /** Versioned signature includes sequence joins and padding, not names or contact bins. */
   public String fingerprint(long separator) {
     try {

@@ -348,17 +348,25 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     final var file = map.getChunkedFile();
     final var fasta = linked.getPath().toRealPath();
     final var stamp = Stamp.read(fasta);
-    final var snapshot = AssemblySequenceSnapshot.capture(file);
-    final FASTAProcessor.SequenceWindow rowWindow;
-    final FASTAProcessor.SequenceWindow colWindow;
+    final var snapshot = request.sequenceScale() ? file.sequenceDisplayAxis().sequence() : AssemblySequenceSnapshot.capture(file);
+    final String rows, columns, coordinateSystem;
     try {
-      rowWindow = file.getFastaProcessor().readTrackRegion(fasta, request.rowStart(), request.rowEnd(), request.includeGaps());
-      colWindow = file.getFastaProcessor().readTrackRegion(fasta, request.columnStart(), request.columnEnd(), request.includeGaps());
+      var processor = file.getFastaProcessor();
+      if (request.sequenceScale()) {
+        rows = processor.readRegion(fasta, request.rowStart(), request.rowEnd(), snapshot);
+        columns = processor.readRegion(fasta, request.columnStart(), request.columnEnd(), snapshot);
+        coordinateSystem = "VISIBLE_BP";
+      } else {
+        var row = processor.readTrackRegion(fasta, request.rowStart(), request.rowEnd(), request.includeGaps());
+        rows = row.sequence();
+        columns = processor.readTrackRegion(fasta, request.columnStart(), request.columnEnd(), request.includeGaps()).sequence();
+        coordinateSystem = row.coordinateSystem();
+      }
     } catch (IllegalArgumentException invalid) {
       throw new HttpException(400, invalid.getMessage());
     }
     stamp.check(fasta);
-    final var key = new AlignmentKey(snapshot.fingerprint(), fasta, stamp, request, rowWindow.sequence(), colWindow.sequence());
+    final var key = new AlignmentKey(snapshot.fingerprint(), fasta, stamp, request, rows, columns);
     final var id = alignmentJobs.get(key);
     final var previous = id == null ? null : jobs.get(id);
     if (previous != null && previous.state.equals("finished")) return alignmentStatus(previous);
@@ -371,7 +379,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       file.getHdfFilePath().toString(), "alignment_detail");
     jobs.put(job.id, job);
     alignmentJobs.put(key, job.id);
-    try { workers.execute(() -> runAlignmentDetail(job, aligner, key, rowWindow.coordinateSystem())); }
+    try { workers.execute(() -> runAlignmentDetail(job, aligner, key, coordinateSystem)); }
     catch (RejectedExecutionException full) {
       jobs.remove(job.id);
       alignmentJobs.remove(key, job.id);
@@ -809,8 +817,9 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     try { request = request.copy().put("gapLengthBp", gapLength(request)).put("displayMode", resultDisplayMode(request)); }
     catch (IllegalArgumentException invalid) { throw new HttpException(400, invalid.getMessage()); }
     var map = wrapper.getChunkedFile();
-    var layout = AssemblySequenceLayout.capture(map, gapLength(request));
-    long length = map.getAssemblyInfo().contigs().stream().mapToLong(t -> t.descriptor().getLengthBp()).sum();
+    var axis = map.sequenceDisplayAxis();
+    var layout = AssemblySequenceLayout.capture(map, gapLength(request)).visibleSequence(axis);
+    long length = axis.assemblyLength();
     var data = ((ShareableWrappers.PathWrapper) shared.get("dataDirectory")).getPath().toRealPath();
     var root = data.resolve("processed/sequence-analysis"); Files.createDirectories(root);
     if (!root.toRealPath().startsWith(data)) throw new HttpException(400, "Analysis output must remain inside DATA_DIR");
@@ -1014,8 +1023,9 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       stopOverlayMonitoring(job, monitoring);
       job.checkCancelled();
       try (var map = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(template, 1, 2))) {
-        var layout = AssemblySequenceLayout.capture(map, 0L);
-        var full = new AssemblyAnalysisPlan.Region(0, layout.sequence().length());
+        var axis = map.sequenceDisplayAxis();
+        var layout = AssemblySequenceLayout.capture(map, 0L).visibleSequence(axis);
+        var full = new AssemblyAnalysisPlan.Region(0, axis.assemblyLength());
         long bytesPerWindow = 256L + Long.BYTES * settings.getInteger("sketch_size");
         var estimate = estimateOverlay(map, full, full, resolutions, List.of(), resolutions,
           Math.max(sourceStamp.size(), scan.totalBases()),
@@ -1192,7 +1202,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
         || failure instanceof InterruptedIOException || failure instanceof CancellationException) ? "cancelled" : "failed";
       job.error = terminal.equals("failed") ? Objects.toString(job.stopReason,
         Objects.toString(failure.getMessage(), failure.getClass().getSimpleName())) : null;
-      job.log(job.error == null ? "Dotplot cancelled; previous overlay retained" : "Dotplot failed: " + job.error);
+      job.log(job.error == null ? overlayToolName(job) + " cancelled; previous overlay retained" : job.error);
     } finally {
       stopOverlayMonitoring(job, monitoring);
       job.logWriter = null; job.process = null; job.thread = null;
@@ -1262,10 +1272,13 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       job.process = process;
       try {
         job.checkCancelled();
+        String reason = null;
+        final String errorPrefix = "HiCT adapter error: ";
         try (var lines = new BufferedReader(new InputStreamReader(process.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
           for (String line; (line = lines.readLine()) != null;) {
             job.checkCancelled();
             job.log(line);
+            if (line.startsWith(errorPrefix)) reason = line.substring(errorPrefix.length()).strip();
             if (line.contains("MemoryError") || line.contains("std::bad_alloc") || line.contains("Cannot allocate memory")) {
               job.stopForFailure(MEMORY_ERROR);
               job.checkCancelled();
@@ -1273,8 +1286,15 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
           }
         }
         int code = process.waitFor();
-        if (code != 0) throw new IOException("Dotplot adapter exited with code " + code + "; see job log");
+        if (code != 0) {
+          if (reason == null || reason.isBlank()) reason = "The bundled tool exited with code " + code + ".";
+          throw new IOException(overlayToolName(job) + " could not finish: " + reason);
+        }
       } finally { if (process.isAlive()) ProcessTree.stop(process); job.process = null; }
+  }
+
+  private static String overlayToolName(Job job) {
+    return "moddotplot".equals(job.kind) ? "ModDotPlot" : "Dotplot";
   }
   private void trimCompletedJobs() {
     jobs.values().stream().filter(j -> j.finished > 0).sorted(Comparator.comparingLong((Job j) -> j.finished).reversed())

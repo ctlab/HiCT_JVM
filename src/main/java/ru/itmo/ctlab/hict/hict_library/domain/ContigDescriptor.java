@@ -92,7 +92,12 @@ public class ContigDescriptor {
     final var resolutionCount = this.lengthBinsAtResolution.length;
     this.presenceAtResolution = new CopyOnWriteArrayList<>();
     this.presenceAtResolution.add(ContigHideType.SHOWN);
-    this.presenceAtResolution.addAll(presenceAtResolution);
+    if (!presenceAtResolution.isEmpty() && (presenceAtResolution.getFirst() != ContigHideType.SHOWN
+        || lengthBinsAtResolution.getFirst() == 0)) {
+      this.presenceAtResolution.addAll(java.util.Collections.nCopies(atus.size(), ContigHideType.HIDDEN));
+    } else {
+      this.presenceAtResolution.addAll(presenceAtResolution);
+    }
     assert (atus.size() == resolutionCount - 1) : "Only ATUs for non-zero resolutions must be supplied";
     this.atus = new CopyOnWriteArrayList<>();
     this.atus.add(new CopyOnWriteArrayList<>());

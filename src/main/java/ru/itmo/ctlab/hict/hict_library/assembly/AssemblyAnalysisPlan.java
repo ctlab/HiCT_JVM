@@ -77,6 +77,7 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
       final long stripes;
       if (order == null) {
         final long bins = map.getOriginalDescriptors().values().stream()
+          .filter(SequenceDisplayAxis::isVisible)
           .mapToLong(d -> Math.ceilDiv(d.getLengthBp(), bp)).reduce(0, Math::addExact);
         stripes = Math.ceilDiv(bins, SEQUENCE_STRIPE_WIDTH);
         syntheticStripes = Math.addExact(syntheticStripes,stripes);
@@ -141,7 +142,7 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
       var descriptor = tuple.descriptor();
       long end = Math.addExact(start, descriptor.getLengthBp());
       long span = Math.min(end,region.end) - Math.max(start,region.start);
-      if (span > 0) {
+      if (span > 0 && SequenceDisplayAxis.isVisible(descriptor)) {
         long bins = Math.ceilDiv(span,bp) + 1;
         // One extra stripe accounts for an unaligned first bin, including reversed fragments.
         long stripes = order == null ? Math.ceilDiv(bins, SEQUENCE_STRIPE_WIDTH) + 1 : descriptor.getAtus().get(order).size();
@@ -160,7 +161,7 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
       final var descriptor = tuple.descriptor();
       final long end = Math.addExact(start, descriptor.getLengthBp());
       final long span = Math.min(end, region.end) - Math.max(start, region.start);
-      if (span > 0) {
+      if (span > 0 && SequenceDisplayAxis.isVisible(descriptor)) {
         final long bound = Math.addExact((span - 1) / bp, 2);
         result = Math.addExact(result, order == null ? bound : Math.min(bound, descriptor.getLengthBinsAtResolution()[order]));
       }
@@ -176,12 +177,13 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
     lock.lock();
     try {
       var tuples = map.getAssemblyInfo().contigs();
-      var sequence = new AssemblySequenceSnapshot(tuples.stream().map(t -> {
-        var d = t.descriptor();
-        return new AssemblySequenceSnapshot.Fragment(d.getContigNameInSourceFASTA(), d.getOffsetInSourceFASTA(),
-          d.getOffsetInSourceFASTA() + d.getLengthBp(), t.direction() == ContigDirection.REVERSED);
-      }).toList());
-      if (rows.end > sequence.length() || columns.end > sequence.length()) throw new IllegalArgumentException("Selection outside active assembly");
+      var display = map.sequenceDisplayAxis();
+      var sequence = display.sequence();
+      if (rows.end > display.assemblyLength() || columns.end > display.assemblyLength())
+        throw new IllegalArgumentException("Selection outside active assembly");
+      if (display.displayBefore(rows.start()) == display.displayBefore(rows.end())
+          || display.displayBefore(columns.start()) == display.displayBefore(columns.end()))
+        throw new IllegalArgumentException("Choose a region that contains visible contigs.");
       if (resolutions.isEmpty()) throw new IllegalArgumentException("Choose at least one resolution");
       var levels = new ArrayList<Level>();
       for (long resolution : new TreeSet<>(resolutions)) {
@@ -189,13 +191,13 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
         if (resolution <= 0) throw new IllegalArgumentException("Resolution must be positive: " + resolution);
         final List<Window> r, c;
         if (order == null) {
-          var sourceBins = sequenceBins(map.getOriginalDescriptors().values(), resolution);
-          r = sequenceAxis(tuples, sourceBins, resolution, sequence.length(), rows);
-          c = rows.equals(columns) ? r : sequenceAxis(tuples, sourceBins, resolution, sequence.length(), columns);
+          var sourceBins = sequenceBins(map.getOriginalDescriptors().values(), resolution, null);
+          r = sequenceAxis(tuples, sourceBins, resolution, display, rows);
+          c = rows.equals(columns) ? r : sequenceAxis(tuples, sourceBins, resolution, display, columns);
         } else {
           var owners = owners(map.getOriginalDescriptors().values(), order, resolution);
-          r = axis(tuples, owners, order, resolution, sequence.length(), rows);
-          c = rows.equals(columns) ? r : axis(tuples, owners, order, resolution, sequence.length(), columns);
+          r = axis(tuples, owners, order, resolution, display, rows);
+          c = rows.equals(columns) ? r : axis(tuples, owners, order, resolution, display, columns);
         }
         if (r.isEmpty() || c.isEmpty()) throw new IllegalArgumentException("Selection contains no owned contact bins at " + resolution + " bp; choose a larger region or finer resolution");
         levels.add(new Level(resolution, r, c));
@@ -206,13 +208,17 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
 
   private record SourceBins(ContigDescriptor contig, long firstBin) { }
 
-  private static Map<String, List<SourceBins>> sequenceBins(Collection<ContigDescriptor> originals, long resolution) {
+  private static Map<String, List<SourceBins>> sequenceBins(Collection<ContigDescriptor> originals, long resolution,
+                                                          long[] storedCounts) {
     var bySourceName = new HashMap<String, List<SourceBins>>();
     long firstBin = 0;
     for (var contig : originals.stream().sorted(Comparator.comparingInt(ContigDescriptor::getContigId)).toList()) {
+      final long count = storedCounts != null ? storedCounts[contig.getContigId()]
+        : SequenceDisplayAxis.isVisible(contig) ? Math.ceilDiv(contig.getLengthBp(), resolution) : 0;
+      if (count == 0) continue;
       bySourceName.computeIfAbsent(contig.getContigNameInSourceFASTA(), ignored -> new ArrayList<>())
         .add(new SourceBins(contig, firstBin));
-      firstBin = Math.addExact(firstBin, Math.ceilDiv(contig.getLengthBp(), resolution));
+      firstBin = Math.addExact(firstBin, count);
     }
     return bySourceName;
   }
@@ -235,15 +241,16 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
   }
 
   private static List<Window> sequenceAxis(List<ContigTree.ContigTuple> tuples, Map<String, List<SourceBins>> sources,
-                                           long resolution, long sequenceLength, Region region) {
+                                           long resolution, SequenceDisplayAxis display, Region region) {
     var windows = new LinkedHashMap<Long, Window>();
     long position = 0;
     for (var tuple : tuples) {
       if (position >= region.end()) break;
       var active = tuple.descriptor();
       long next = Math.addExact(position, active.getLengthBp());
-      if (next > region.start()) {
+      if (next > region.start() && SequenceDisplayAxis.isVisible(active)) {
         var source = findSourceBins(sources, active);
+        long displayStart = display.displayBefore(position);
         long offset = active.getOffsetInSourceFASTA() - source.contig().getOffsetInSourceFASTA();
         long left = Math.max(0, region.start() - position);
         long right = Math.min(active.getLengthBp(), region.end() - position);
@@ -255,10 +262,10 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
           long nominalStart = ordinal * resolution;
           long startInSource = Math.max(offset, nominalStart);
           long endInSource = nominalStart + Math.min(resolution, offset + active.getLengthBp() - nominalStart);
-          long start = position + (reversed ? offset + active.getLengthBp() - endInSource : startInSource - offset);
+          long start = displayStart + (reversed ? offset + active.getLengthBp() - endInSource : startInSource - offset);
           long sourceBin = source.firstBin() + ordinal;
           var window = new Window(Math.toIntExact(sourceBin / SEQUENCE_STRIPE_WIDTH), (int) (sourceBin % SEQUENCE_STRIPE_WIDTH),
-            start, start + Math.min(resolution, sequenceLength - start), start + endInSource - startInSource);
+            start, start + Math.min(resolution, display.length() - start), start + endInSource - startInSource);
           // An unaligned cut can expose the same physical bin twice. Keep the
           // longest surviving piece once, breaking equal lengths by assembly order.
           windows.merge(sourceBin, window, (firstWindow, secondWindow) ->
@@ -281,15 +288,24 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
 
   /** Translate recorded physical bins into the current assembly, including split and reversed contigs. */
   public static List<RegionBounds> currentBounds(ChunkedFile map, long resolution, List<long[]> sortedAxes) {
+    return currentBounds(map, resolution, sortedAxes, null);
+  }
+
+  public static List<RegionBounds> currentBounds(ChunkedFile map, long resolution, List<long[]> sortedAxes,
+                                                 long[] storedCounts) {
     var order = map.getResolutionToIndex().get(resolution);
     var originals = map.getOriginalDescriptors().values();
     var nativeOwners = order == null ? null : owners(originals, order, resolution);
-    var syntheticOwners = order == null ? sequenceBins(originals, resolution) : null;
+    var syntheticOwners = order == null ? sequenceBins(originals, resolution, storedCounts) : null;
     var bounds = sortedAxes.stream().map(axis -> new BoundsAccumulator()).toList();
     long position = 0;
     for (var tuple : map.getAssemblyInfo().contigs()) {
       var active = tuple.descriptor();
       long length = active.getLengthBp();
+      if (!SequenceDisplayAxis.isVisible(active)) {
+        position += length;
+        continue;
+      }
       boolean reversed = tuple.direction() == ContigDirection.REVERSED;
       if (order == null) {
         var source = findSourceBins(syntheticOwners, active);
@@ -396,13 +412,14 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
     return owners.get(lo);
   }
   private static List<Window> axis(List<ContigTree.ContigTuple> tuples, Map<Integer, List<Owner>> owners,
-                                    int order, long resolution, long sequenceLength, Region region) {
+                                    int order, long resolution, SequenceDisplayAxis display, Region region) {
     var result = new ArrayList<Window>();
     long position = 0;
     for (var tuple : tuples) {
       var d = tuple.descriptor(); long next = Math.addExact(position, d.getLengthBp());
       if (position >= region.end) break;
-      if (next > region.start) {
+      if (next > region.start && SequenceDisplayAxis.isVisible(d)) {
+        long displayStart = display.displayBefore(position);
         boolean reversed = tuple.direction() == ContigDirection.REVERSED;
         var atus = d.getAtus().get(order);
         var traversal = reversed ? atus.reversed() : atus;
@@ -421,8 +438,10 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
             if (b <= a) throw new IllegalArgumentException("Contact bin has no sequence in its active component");
             long start = position + (reversed ? d.getOffsetInSourceFASTA() + d.getLengthBp() - b : a - d.getOffsetInSourceFASTA());
             long end = start + b - a;
-            if (start < region.end && end > region.start)
-              result.add(new Window(stripe, bin, start, Math.min(sequenceLength, start + resolution), end));
+            if (start < region.end && end > region.start) {
+              long displayed = displayStart + start - position;
+              result.add(new Window(stripe, bin, displayed, Math.min(display.length(), displayed + resolution), displayed + b - a));
+            }
           }
         }
       }

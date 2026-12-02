@@ -289,7 +289,10 @@ public class Initializers {
           contigNames[cid],
           contigLengthBp[cid],
           contigDescriptorDataBundles.stream().skip(1L).mapToLong(bundlesAtResolution -> bundlesAtResolution.get(cid).lengthBins()).boxed().toList(),
-          contigDescriptorDataBundles.stream().skip(1L).map(bundlesAtResolution -> bundlesAtResolution.get(cid).hideType()).toList(),
+          contigDescriptorDataBundles.stream().skip(1L).map(bundlesAtResolution -> {
+            var bundle = bundlesAtResolution.get(cid);
+            return bundle.atus().isEmpty() ? ContigHideType.HIDDEN : bundle.hideType();
+          }).toList(),
           contigDescriptorDataBundles.stream().skip(1L).map(bundlesAtResolution -> bundlesAtResolution.get(cid).atus()).toList(),
           contigNames[cid], 0
         );

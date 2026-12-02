@@ -34,6 +34,7 @@ import org.apache.commons.pool2.impl.GenericObjectPoolConfig;
 import org.jetbrains.annotations.NotNull;
 import ru.itmo.ctlab.hict.hict_library.assembly.AGPProcessor;
 import ru.itmo.ctlab.hict.hict_library.assembly.FASTAProcessor;
+import ru.itmo.ctlab.hict.hict_library.assembly.SequenceDisplayAxis;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5FileDatasetsBundle;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5FileDatasetsBundleFactory;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
@@ -96,6 +97,8 @@ public class ChunkedFile implements AutoCloseable {
   private final int @NotNull [] stripeCount;
   private final double @NotNull [] resolutionScalingCoefficient, resolutionLinearScalingCoefficient;
   private final @NotNull ContigTree contigTree;
+  @Getter(lombok.AccessLevel.NONE)
+  private final Map<Integer, SequenceAxisCache> sequenceAxes = new ConcurrentHashMap<>();
   private final @NotNull ScaffoldTree scaffoldTree;
   private final @NotNull MatrixQueries matrixQueries;
   private final @NotNull ScaffoldingOperations scaffoldingOperations;
@@ -488,6 +491,25 @@ public class ChunkedFile implements AutoCloseable {
 
   public @NotNull AssemblyInfo getAssemblyInfo() {
     return new AssemblyInfo(this.contigTree.getOrderedContigList(), this.scaffoldTree.getScaffoldList());
+  }
+
+  private record SequenceAxisCache(ContigTree.Node root, SequenceDisplayAxis axis) {}
+
+  public SequenceDisplayAxis sequenceDisplayAxis(ResolutionDescriptor sourceResolution) {
+    var lock = contigTree.getRootLock().readLock();
+    lock.lock();
+    try {
+      var root = contigTree.getRoot();
+      int order = sourceResolution.getResolutionOrderInArray();
+      return sequenceAxes.compute(order, (key, cached) -> cached != null && cached.root() == root
+        ? cached : new SequenceAxisCache(root, new SequenceDisplayAxis(root, sourceResolution))).axis();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  public SequenceDisplayAxis sequenceDisplayAxis() {
+    return sequenceDisplayAxis(ResolutionDescriptor.fromResolutionOrder(1));
   }
 
   @Override

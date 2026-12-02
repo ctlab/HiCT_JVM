@@ -171,8 +171,10 @@ public final class DotplotResultsHandlers extends HandlersHolder {
       if (sizes.isEmpty()) continue;
       long finest = sizes.getFirst();
       var level = update + "/" + finest;
+      var storedCounts = primary.getResolutionToIndex().containsKey(finest) ? null
+        : reader.int64().readArray("/resolutions/" + finest + "/contigs/contig_length_bins");
       var bounds = AssemblyAnalysisPlan.currentBounds(primary, finest, List.of(
-        SequenceCoverage.readAxis(reader, level + "/row_bins"), SequenceCoverage.readAxis(reader, level + "/column_bins")));
+        SequenceCoverage.readAxis(reader, level + "/row_bins"), SequenceCoverage.readAxis(reader, level + "/column_bins")), storedCounts);
       var row = bounds.get(0);
       var column = bounds.get(1);
       result.add(new Region(result.size() + 1, new Bounds(row.start(), row.end()), new Bounds(column.start(), column.end()),

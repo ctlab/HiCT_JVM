@@ -54,10 +54,31 @@ def _metadata_digest(handle, resolutions):
     return digest.hexdigest()
 
 
+def _visible_contigs(source, contig_count):
+    resolutions = source['resolutions']
+    if len(resolutions) == 0:
+        return np.ones(contig_count, dtype=bool)
+    finest = resolutions[min(resolutions, key=int)]['contigs']
+    visible = finest['contig_length_bins'][:] > 0
+    if 'contig_hide_type' in finest:
+        visible &= finest['contig_hide_type'][:] != 0
+    if 'atl' in finest:
+        has_atus = np.zeros(contig_count, dtype=bool)
+        has_atus[finest['atl'][:, 0]] = True
+        visible &= has_atus
+    return visible
+
+
+def _synthetic_counts(source, resolution):
+    lengths = [int(value) for value in source['contig_info/contig_length_bp']]
+    visible = _visible_contigs(source, len(lengths))
+    return [(length + resolution - 1) // resolution if shown else 0
+              for length, shown in zip(lengths, visible, strict=True)]
+
+
 def _sequence_grid(source, base, resolution):
     """Lay out fixed source bins in contig ID order without reading matrix data."""
-    lengths = [int(value) for value in source['contig_info/contig_length_bp']]
-    counts = [(length + resolution - 1) // resolution for length in lengths]
+    counts = _synthetic_counts(source, resolution)
     size = sum(counts)
     if not 0 < size <= MAX_STRIPES * SEQUENCE_STRIPE_WIDTH:
         raise ValueError('Custom resolution exceeds the source bin budget')
@@ -71,7 +92,7 @@ def _sequence_grid(source, base, resolution):
                            chunks=(min(stripe_count, 128), width), compression='gzip', fillvalue=1.0)
     contigs = base.create_group('contigs')
     contigs.create_dataset('contig_length_bins', data=np.asarray(counts, dtype='<i8'))
-    contigs.create_dataset('contig_hide_type', data=np.ones(len(counts), dtype='i1'))
+    contigs.create_dataset('contig_hide_type', data=np.asarray(counts, dtype='i8') > 0, dtype='i1')
     basis, mapping = [], []
     start = 0
     for contig, count in enumerate(counts):
@@ -160,6 +181,10 @@ class OverlayWriter:
                     if old_compatibility != compatibility:
                         raise ValueError('Overlay settings/source differ; create a separate overlay')
                     previous_levels = set(map(int, old['resolutions']))
+                    for level in previous_levels.difference(native_levels):
+                        counts = old[f'resolutions/{level}/contigs/contig_length_bins'][:]
+                        if not np.array_equal(counts, _synthetic_counts(source, level)):
+                            raise ValueError('The earlier overlay uses a different bin grid; create a separate overlay')
                     with h5py.File(self.path, 'x') as out:
                         for key in old:
                             old.copy(key, out)

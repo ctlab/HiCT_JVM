@@ -6,8 +6,6 @@ import ru.itmo.ctlab.hict.hict_library.chunkedfile.MatrixQueries.MatrixWithWeigh
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.BinCoordinateMapper;
 import ru.itmo.ctlab.hict.hict_library.domain.ContigDirection;
-import ru.itmo.ctlab.hict.hict_library.domain.QueryLengthUnit;
-import ru.itmo.ctlab.hict.hict_library.trees.ContigTree;
 
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
@@ -103,27 +101,22 @@ public final class SequenceGridProjector {
   ) {
     final var bins = new long[length];
     Arrays.fill(bins, -1);
-    final var bp = ResolutionDescriptor.fromResolutionOrder(0);
-    final var tree = display.getContigTree();
+    final var axis = display.sequenceDisplayAxis();
     final long start = Math.max(0, startBp);
-    final long end = Math.min(tree.getLengthInUnits(QueryLengthUnit.BASE_PAIRS, bp), Math.addExact(startBp, length));
+    final long end = Math.min(axis.length(), Math.addExact(startBp, length));
     if (end <= start) return List.of();
-    final var exposed = tree.expose(bp, start, end, QueryLengthUnit.BASE_PAIRS);
-    final long[] offset = {exposed.less() == null ? 0
-      : exposed.less().getSubtreeLengthInUnits(QueryLengthUnit.BASE_PAIRS, bp)};
-    ContigTree.Node.traverseNode(exposed.segment(), node -> {
+    for (var span : axis.overlapping(start, end)) {
       checkCancelled(cancelled);
-      final var contig = node.getContigDescriptor();
-      final long limit = Math.addExact(offset[0], contig.getLengthBp());
-      final boolean reversed = node.getTrueDirection() == ContigDirection.REVERSED;
+      final var contig = span.contig();
+      final long limit = span.displayEnd();
+      final boolean reversed = span.direction() == ContigDirection.REVERSED;
       final var name = contig.getContigNameInSourceFASTA();
-      for (long position = Math.max(start, offset[0]); position < Math.min(end, limit); position++) {
-        final long local = reversed ? limit - position - 1 : position - offset[0];
+      for (long position = Math.max(start, span.displayStart()); position < Math.min(end, limit); position++) {
+        final long local = reversed ? limit - position - 1 : position - span.displayStart();
         final long sourceBp = Math.addExact(contig.getOffsetInSourceFASTA(), local);
         bins[Math.toIntExact(position - startBp)] = nativeGrid.pixelForSourceBase(name, sourceBp);
       }
-      offset[0] = limit;
-    });
+    }
     final var runs = new ArrayList<Run>();
     for (int i = 0; i < length;) {
       if (bins[i] < 0) {
@@ -152,36 +145,27 @@ public final class SequenceGridProjector {
                            BooleanSupplier cancelled) {
     final var bins = new long[length];
     Arrays.fill(bins, -1L);
-    final var bp = ResolutionDescriptor.fromResolutionOrder(0);
-    final var tree = file.getContigTree();
-    final long total = tree.getLengthInUnits(QueryLengthUnit.BASE_PAIRS, bp);
+    final var axis = file.sequenceDisplayAxis(resolution);
+    final long total = axis.length();
     final long start = Math.max(0, startBp), end = Math.min(total, Math.addExact(startBp, length));
     if (end <= start) return new Axis(bins, -1, -1);
-    final var exposed = tree.expose(bp, start, end, QueryLengthUnit.BASE_PAIRS);
-    final long[] offset = {
-      exposed.less() == null ? 0 : exposed.less().getSubtreeLengthInUnits(QueryLengthUnit.BASE_PAIRS, bp),
-      exposed.less() == null ? 0 : exposed.less().getSubtreeLengthInUnits(QueryLengthUnit.BINS, resolution)
-    };
     final int order = resolution.getResolutionOrderInArray();
     final long nativeBp = file.getResolutions()[order];
-    ContigTree.Node.traverseNode(exposed.segment(), node -> {
+    for (var span : axis.overlapping(start, end)) {
       checkCancelled(cancelled);
-      final var descriptor = node.getContigDescriptor();
-      final long contigEnd = Math.addExact(offset[0], descriptor.getLengthBp());
-      final long count = descriptor.getLengthInUnits(QueryLengthUnit.BINS, resolution);
+      final var descriptor = span.contig();
+      final long count = descriptor.getLengthBinsAtResolution()[order];
       if (count > 0) {
         final long origin = file.firstOwnedBinOffset(descriptor, order);
-        final boolean reversed = node.getTrueDirection() == ContigDirection.REVERSED;
-        for (long position = Math.max(start, offset[0]); position < Math.min(end, contigEnd); position++) {
+        final boolean reversed = span.direction() == ContigDirection.REVERSED;
+        for (long position = Math.max(start, span.displayStart()); position < Math.min(end, span.displayEnd()); position++) {
           if ((position & 63) == 0) checkCancelled(cancelled);
-          final long local = BinCoordinateMapper.bpToBin(position - offset[0], descriptor.getLengthBp(),
+          final long local = BinCoordinateMapper.bpToBin(position - span.displayStart(), descriptor.getLengthBp(),
             count, nativeBp, origin, reversed);
-          bins[Math.toIntExact(position - startBp)] = Math.addExact(offset[1], local);
+          bins[Math.toIntExact(position - startBp)] = Math.addExact(span.firstBin(), local);
         }
       }
-      offset[0] = contigEnd;
-      offset[1] = Math.addExact(offset[1], count);
-    });
+    }
     long first = Long.MAX_VALUE, last = -1;
     for (long bin : bins) if (bin >= 0) { first = Math.min(first, bin); last = Math.max(last, bin); }
     return new Axis(bins, last < 0 ? -1 : first, last);

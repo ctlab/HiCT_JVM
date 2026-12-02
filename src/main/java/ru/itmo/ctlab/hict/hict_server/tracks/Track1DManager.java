@@ -44,6 +44,8 @@ import org.broad.igv.bbfile.WigItem;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
+import ru.itmo.ctlab.hict.hict_library.assembly.SequenceDisplayAxis;
+import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyBinGrid;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDirection;
@@ -668,8 +670,7 @@ public class Track1DManager implements AutoCloseable {
     return queryVisibleTracks(chunkedFile, null, start, end, widthPx, bpResolution, units);
   }
 
-  /** Uniform assembly-BP display, including hidden and binless sequence components.
-   * This is a display axis, not a request for a stored 1 bp contact resolution. */
+  /** One display base per base visible on the finest native contact grid. */
   public @NotNull QueryResult querySequenceTracks(ChunkedFile primary, @Nullable ChunkedFile secondary,
                                                   long startBp, long endBp, int widthPx, long sourceBpResolution) {
     if (!primary.getResolutionToIndex().containsKey(sourceBpResolution) || sourceBpResolution <= 0)
@@ -694,7 +695,7 @@ public class Track1DManager implements AutoCloseable {
             var file = resolveChunkedFileForTrack(primary, secondary, track);
             long resolution = file.getResolutionToIndex().containsKey(sourceBpResolution) ? sourceBpResolution
               : Arrays.stream(file.getResolutions()).filter(r -> r > 0).min().orElseThrow();
-            var bins = querySequenceWeights(file,start,end,widthPx,resolution);
+            var bins = querySequenceWeights(primary,file,start,end,widthPx,resolution);
             var render = new TrackRender(track.trackId(),track.name(),track.type().name(),track.color(),
               track.dataSource().renderStyle().name(),bins,bins.stream().mapToDouble(TrackBin::getValue).max().orElse(0),null);
             render.samplingBpResolution = resolution;
@@ -715,9 +716,12 @@ public class Track1DManager implements AutoCloseable {
     return result;
   }
 
-  private static List<TrackBin> querySequenceWeights(ChunkedFile file,long start,long end,int width,long resolution) {
+  private static List<TrackBin> querySequenceWeights(ChunkedFile primary, ChunkedFile file, long start, long end,
+                                                     int width, long resolution) {
     var descriptor = ResolutionDescriptor.fromBpResolution(resolution,file);
     int order = descriptor.getResolutionOrderInArray();
+    var display = primary == file ? primary.sequenceDisplayAxis(descriptor) : primary.sequenceDisplayAxis();
+    var source = primary == file ? null : new AssemblyBinGrid(file, descriptor, false);
     double bucketSpan = Math.max(1d,(end-start)/(double)width);
     double[] maxima = new double[width];
     long[] counts = new long[width];
@@ -725,24 +729,38 @@ public class Track1DManager implements AutoCloseable {
     // separately so an aggregate weight never paints a binless/masked interval.
     var support = new ArrayList<LongInterval>();
     long runStart = -1, lastSupported = -2;
-    long bpOffset = 0, binOffset = 0;
-    for (var tuple : file.getAssemblyInfo().contigs()) {
+    for (var span : display.overlapping(start, end)) {
       if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
-      var contig = tuple.descriptor();
-      long length = contig.getLengthBp(), bins = contig.getLengthBinsAtResolution()[order];
+      var contig = span.contig();
+      long bpOffset = span.displayStart();
+      long length = contig.getLengthBp();
       long from = Math.max(0,start-bpOffset), to = Math.min(length,end-bpOffset);
-      if (bins > 0 && to > from) {
-        boolean reversed = tuple.direction() == ContigDirection.REVERSED;
-        long origin = file.firstOwnedBinOffset(contig,order);
-        long first = BinCoordinateMapper.bpToBin(from,length,bins,resolution,origin,reversed);
-        long last = BinCoordinateMapper.bpToBin(to-1,length,bins,resolution,origin,reversed);
-        if (last-first+1 > 1_048_576) throw new IllegalArgumentException("Sequence weight window spans too many native bins");
-        var atus = file.matrixQueries().getATUsForRange(descriptor,binOffset+first,binOffset+last+1,false);
+      boolean reversed = span.direction() == ContigDirection.REVERSED;
+      long bins = source == null ? contig.getLengthBinsAtResolution()[order] : 0;
+      if (source == null && bins == 0) continue;
+      long origin = source == null ? file.firstOwnedBinOffset(contig,order) : 0;
+      var nativeBins = new long[Math.toIntExact(to - from)];
+      for (int i = 0; i < nativeBins.length; i++) {
+        long local = from + i;
+        nativeBins[i] = source == null
+          ? span.firstBin() + BinCoordinateMapper.bpToBin(local,length,bins,resolution,origin,reversed)
+          : source.pixelForSourceBase(contig.getContigNameInSourceFASTA(),
+            contig.getOffsetInSourceFASTA() + (reversed ? length - local - 1 : local));
+      }
+      for (int i = 0; i < nativeBins.length;) {
+        if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+        if (nativeBins[i] < 0) { i++; continue; }
+        int firstIndex = i++;
+        long first = nativeBins[firstIndex], last = first;
+        while (i < nativeBins.length && nativeBins[i] >= 0 && Math.abs(nativeBins[i] - nativeBins[i - 1]) <= 1) {
+          first = Math.min(first, nativeBins[i]);
+          last = Math.max(last, nativeBins[i++]);
+        }
+        var atus = file.matrixQueries().getATUsForRange(descriptor,first,last+1,false);
         var weights = file.matrixQueries().weightsFor(atus,order);
-        for (long local = from; local < to; local++) {
-          if ((local & 1023) == 0 && Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
-          long bin = BinCoordinateMapper.bpToBin(local,length,bins,resolution,origin,reversed);
-          double value = weights[Math.toIntExact(bin-first)];
+        for (int j = firstIndex; j < i; j++) {
+          long local = from + j;
+          double value = weights[Math.toIntExact(nativeBins[j]-first)];
           if (!Double.isFinite(value)) continue;
           long position = bpOffset+local;
           if (position != lastSupported+1) {
@@ -758,9 +776,6 @@ public class Track1DManager implements AutoCloseable {
           counts[bucket]++;
         }
       }
-      bpOffset = Math.addExact(bpOffset,length);
-      binOffset = Math.addExact(binOffset,bins);
-      if (bpOffset >= end) break;
     }
     if (runStart >= 0) support.add(new LongInterval(runStart,lastSupported+1));
     var result = new ArrayList<TrackBin>();
@@ -772,7 +787,11 @@ public class Track1DManager implements AutoCloseable {
         long from = Math.max(first,support.get(j).start()), to = Math.min(last,support.get(j).end());
         if (to<=from) continue;
         if (result.size() >= 16384) throw new IllegalArgumentException("Zoom in to display fragmented native weights");
-        result.add(new TrackBin(from,to,maxima[i],to-from,null,from,to));
+        for (var span : display.overlapping(from, to)) {
+          long a = Math.max(from, span.displayStart()), b = Math.min(to, span.displayEnd());
+          long assemblyStart = span.assemblyStart() + a - span.displayStart();
+          result.add(new TrackBin(assemblyStart,assemblyStart+b-a,maxima[i],b-a,null,a,b));
+        }
       }
     }
     return result;
@@ -2056,7 +2075,8 @@ public class Track1DManager implements AutoCloseable {
       final var sourceEnd = sourceStart + descriptor.getLengthBp();
       final var assemblyStart = assemblyCursor;
       final var assemblyEnd = assemblyCursor + descriptor.getLengthBp();
-      final var visibleAtResolution = sequenceGrid || includeHidden || descriptor.getPresenceAtResolution().get(resolutionOrder) == ContigHideType.SHOWN;
+      final var visibleAtResolution = sequenceGrid ? SequenceDisplayAxis.isVisible(descriptor)
+        : includeHidden || descriptor.getPresenceAtResolution().get(resolutionOrder) == ContigHideType.SHOWN;
       final var lengthPxAtResolution = sequenceGrid ? descriptor.getLengthBp() : descriptor.getLengthBinsAtResolution()[resolutionOrder];
       if (visibleAtResolution && lengthPxAtResolution > 0L) {
         final var segment = new AssemblySegment(

@@ -998,7 +998,7 @@ public class TileHandlersHolder extends HandlersHolder {
       return sequenceScaleTile(map, requestedChunkedFile, renderSource, resolutionDescriptor,
         startRowPx, endRowPx, startColPx, endColPx, options, renderPipelineConfig, track1DManager, format, stats,
         chunkedFile, capture, half, !isLegacyAlias(requestedSourceParam), customLayerOutput,
-        !isLegacyAlias(requestedSourceParam) && requestedChunkedFile != chunkedFile && layer.sharesReference(),
+        requestedChunkedFile != chunkedFile,
         isLegacyAlias(requestedSourceParam) ? null : layer.id(),
         statisticsInstance + ":" + getScheduler(ctx).currentGeneration(RequestTaskScheduler.CancellationDomain.TILE));
     }

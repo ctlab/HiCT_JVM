@@ -1110,8 +1110,8 @@ paths:
             explicit source and cannot be combined with gridBpResolution or
             gridSampleFactor. bpResolution still selects a stored contact level;
             no counts or contact positions are interpolated. Tile coordinates
-            (or row/col with PNG_BY_PIXELS) now index assembly bases, including
-            sequence in components hidden at the stored matrix level.
+            (or row/col with PNG_BY_PIXELS) index assembly bases in contigs visible
+            at the primary map's finest native level, with omitted contigs collapsed.
         - in: query
           name: gridBpResolution
           required: false
@@ -2092,8 +2092,8 @@ paths:
       summary: Query visible 1D track segments in given unit/range
       operationId: queryTracks1D
       description: >-
-        With sequenceScale=true and BP units, uses a uniform assembly-base display
-        including hidden and binless components. bpResolution remains a stored
+        With sequenceScale=true and BP units, coordinates count bases only in
+        contigs visible at the primary map's finest native level. bpResolution remains a stored
         source level. Response bpResolution is 1 and displayGrid is SEQUENCE_BP,
         with sourceBpResolution explicit. Native-bin sidecars are not reused.
         Cooler weights retain their source-bin values and report each track's
@@ -2434,6 +2434,7 @@ paths:
                     columnStart: { type: integer, format: int64, minimum: 0 }
                     columnEnd: { type: integer, format: int64, minimum: 1 }
                     includeGaps: { type: boolean, default: false }
+                    sequenceScale: { type: boolean, default: false, description: Count bases only in contigs visible at the primary map's finest native level. Cannot be combined with includeGaps. }
                   description: Each interval contains at most 4096 bases.
       responses:
         '200':
@@ -3365,7 +3366,7 @@ components:
       properties:
         schemaVersion: { type: integer, enum: [1] }
         sequenceScaleTiles: { type: boolean, description: Server can project stored source-bin colors onto an explicit one-base display grid. Omitted by older servers. This does not add a stored contact resolution. }
-        sequenceScaleTracks: { type: boolean, description: Server supports explicit assembly-BP track queries including hidden and binless sequence. Omitted by older servers. }
+        sequenceScaleTracks: { type: boolean, description: Server supports track queries on the compact visible-base display. Omitted by older servers. }
         units: { type: string, enum: [CONTACT_COUNT, ALIGNMENT_SAMPLE_COUNT, ALIGNMENT_PRESENCE, IDENTITY_PERCENT, SEQUENCE_ONLY, UNKNOWN] }
         scoreScale: { type: number, minimum: 0, exclusiveMinimum: true }
         contactDataState: { type: string, enum: [PRESENT, ABSENT, UNKNOWN] }
@@ -3403,7 +3404,7 @@ components:
           type: object
           required: [coordinateSystem, segments, alignmentCount]
           properties:
-            coordinateSystem: { type: string, enum: [ASSEMBLY_BP, PADDED_SEQUENCE] }
+            coordinateSystem: { type: string, enum: [ASSEMBLY_BP, PADDED_SEQUENCE, VISIBLE_BP] }
             alignmentCount: { type: integer, minimum: 0 }
             method: { type: string, description: Additive alignment implementation version }
             aligner: { type: string, description: Executed aligner filename }

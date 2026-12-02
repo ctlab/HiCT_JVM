@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 import time
+import traceback
 from pathlib import Path
 import numpy as np
 from moddotplot_kernel import UPSTREAM_COMMIT, Settings, PreparedFasta, prepare_windows, calculate_blocks
@@ -68,4 +69,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as error:
+        reason = ' '.join(str(error).split()) or type(error).__name__
+        print(f'HiCT adapter error: {reason[:500]}', file=sys.stderr, flush=True)
+        traceback.print_exc()
+        sys.exit(1)

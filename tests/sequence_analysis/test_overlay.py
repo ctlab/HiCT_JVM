@@ -55,29 +55,39 @@ def test_custom_resolution_preserves_stored_atus_and_builds_independent_stripes(
         assert OverlayWriter._read_block(fine['treap_coo'], 3, 256)[0, 1] == 92 * SCALE
 
 
-@pytest.mark.parametrize('fine_bp', [50, 250])
-@pytest.mark.parametrize('hidden_only', [False, True])
-def test_overviews_omit_contigs_without_native_bins(tmp_path, fine_bp, hidden_only):
-    source = tmp_path / 'primary.hdf5'
+def sparse_contig_template(source, hidden_at_finest):
     lengths = [5001, 503, 12001]
     with h5py.File(source, 'w') as file:
         info = file.create_group('contig_info')
         info['contig_name'] = np.array(['A', 'unplaced', 'B'], dtype=h5py.string_dtype())
         info['contig_length_bp'] = lengths
-        for bp in (5000, 25000):
+        for bp in ((5000, 25000) if hidden_at_finest else (1000, 5000, 25000)):
             native = file.create_group(f'resolutions/{bp}')
             left, _, right = [(n + bp - 1) // bp for n in lengths]
+            hidden = bp != 1000
+            width = 4 if hidden else 16
             contigs = native.create_group('contigs')
-            contigs['contig_length_bins'] = [left, 0, right]
-            contigs['contig_hide_type'] = [1, 0, 1]
-            contigs['atl'] = [[0, 0], [2, 1]]
-            native.create_group('atl')['basis_atu'] = [[0, 0, left, 1], [1, 0, right, 1]]
+            contigs['contig_length_bins'] = [left, 0 if hidden else 1, right]
+            contigs['contig_hide_type'] = [1, 0 if hidden else 1, 1]
+            contigs['atl'] = [[0, 0], [2, 1]] if hidden else [[0, 0], [1, 2], [2, 1]]
+            basis = [[0, 0, left, 1], [1, 0, right, 1]]
+            if not hidden:
+                basis.append([0, left, left + 1, 1])
+            native.create_group('atl')['basis_atu'] = basis
             stripes = native.create_group('stripes')
-            stripes['stripe_length_bins'] = [left, right]
-            stripes['stripes_bin_weights'] = np.ones((2, 4))
+            stripes['stripe_length_bins'] = [left + int(not hidden), right]
+            stripes['stripes_bin_weights'] = np.ones((2, width))
             coo = native.create_group('treap_coo')
-            coo.attrs.update(dense_submatrix_size=4, stripes_count=2, bins_count=left + right,
+            coo.attrs.update(dense_submatrix_size=width, stripes_count=2, bins_count=left + right + int(not hidden),
                              hdf5_max_chunk_size=8192)
+    return lengths
+
+
+@pytest.mark.parametrize('fine_bp', [50, 250])
+@pytest.mark.parametrize('hidden_only', [False, True])
+def test_overviews_omit_contigs_without_native_bins(tmp_path, fine_bp, hidden_only):
+    source = tmp_path / 'primary.hdf5'
+    lengths = sparse_contig_template(source, hidden_at_finest=False)
 
     first_hidden = (lengths[0] + fine_bp - 1) // fine_bp
     first_right = first_hidden + (lengths[1] + fine_bp - 1) // fine_bp
@@ -109,6 +119,28 @@ def test_overviews_omit_contigs_without_native_bins(tmp_path, fine_bp, hidden_on
                 np.testing.assert_array_equal(OverlayWriter._read_block(coarse, block, 4), expected)
         custom = file['resolutions/12000/treap_coo']
         assert OverlayWriter._read_block(custom, 0, 256)[1, 1] == (77 if hidden_only else 99) * SCALE
+
+
+@pytest.mark.parametrize('fine_bp', [50, 250])
+def test_synthetic_overlay_reuses_finest_native_visibility(tmp_path, fine_bp):
+    source = tmp_path / 'primary.hdf5'
+    lengths = sparse_contig_template(source, hidden_at_finest=True)
+    output = tmp_path / 'overlay.hdf5'
+    right = (lengths[0] + fine_bp - 1) // fine_bp
+    axis = [[0, 0], [0, right]]
+    with OverlayWriter(source, output, [fine_bp], {}, overviews=[5000, 12000]) as writer:
+        writer.record_coverage(fine_bp, axis, axis, {})
+        writer.patch(fine_bp, axis, axis, [[95, 25], [25, 91]])
+    with h5py.File(output) as file:
+        for bp in (fine_bp, 12000):
+            contigs = file[f'resolutions/{bp}/contigs']
+            np.testing.assert_array_equal(contigs['contig_hide_type'], [1, 0, 1])
+            assert contigs['contig_length_bins'][1] == 0
+            assert 1 not in contigs['atl'][:, 0]
+        coarse = file['resolutions/5000/treap_coo']
+        assert OverlayWriter._read_block(coarse, 1, 4)[0, 0] == 25 * SCALE
+        update = next(iter(file['sequence_analysis/updates'].values()))
+        np.testing.assert_array_equal(update['12000']['row_bins'], [[0, 0], [0, 1]])
 
 
 def test_different_run_levels_union_and_preserve_another_regions_overview(tmp_path):

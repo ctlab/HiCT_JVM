@@ -200,9 +200,13 @@ public class FASTAProcessor implements AutoCloseable {
 
   /** Bounded, gap-free current-assembly sequence for nucleotide-level tracks. */
   public String readRegion(Path path, long start, long end) throws IOException {
+    return readRegion(path, start, end, AssemblySequenceSnapshot.capture(chunkedFile));
+  }
+
+  public String readRegion(Path path, long start, long end, AssemblySequenceSnapshot snapshot) throws IOException {
     if (start < 0 || end <= start || end - start > 4096)
       throw new IllegalArgumentException("Sequence track requests must contain 1 to 4096 bases");
-    var selected = AssemblySequenceSnapshot.capture(chunkedFile).slice(start, end);
+    var selected = snapshot.slice(start, end);
     try (var source = new SourceSession(path); var out = new java.io.ByteArrayOutputStream((int)(end-start))) {
       for (var piece : selected.fragments()) {
         source.validate(piece.source(), piece.start(), piece.end());

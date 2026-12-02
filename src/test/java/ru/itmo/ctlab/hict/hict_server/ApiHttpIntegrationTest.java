@@ -134,6 +134,59 @@ class ApiHttpIntegrationTest {
   }
 
   @Test
+  void bothOverlayToolsGenerateFineLevelsAcrossAnOmittedContig() throws Exception {
+    var adapter = System.getenv("HICT_MODDOTPLOT_BIN");
+    var aligner = System.getenv("HICT_MINIMAP2_BIN");
+    assumeTrue(adapter != null && aligner != null,
+      "Set HICT_MODDOTPLOT_BIN and HICT_MINIMAP2_BIN for the real-adapter integration");
+    var source = ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture.zeroBin(tempDataDir);
+    var holder = new java.util.concurrent.atomic.AtomicReference<ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceAnalysisHandlersHolder>();
+    try {
+      startServerWithInfoAndFileHandlers(router -> {
+        var sequence = new ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceAnalysisHandlersHolder(vertx);
+        holder.set(sequence);
+        sequence.addHandlersToRouter(router);
+        new ru.itmo.ctlab.hict.hict_server.handlers.operations.ScaffoldingOpHandlersHolder(vertx).addHandlersToRouter(router);
+      });
+      var open = post("/open", new JsonObject().put("filename", source.getFileName().toString()).encode());
+      assertEquals(200, open.statusCode(), open.body());
+      var link = post("/link_fasta", "{\"fastaFilename\":\"zero-bin.fa\"}");
+      assertEquals(200, link.statusCode(), link.body());
+      var move = post("/move_selection_range", "{\"startBP\":80007,\"endBP\":102320,\"targetStartBP\":25000,\"exactContig\":true}");
+      assertEquals(200, move.statusCode(), move.body());
+      var region = new JsonObject().put("rowStart", 5000).put("rowEnd", 77313)
+        .put("columnStart", 5000).put("columnEnd", 77313);
+      var request = new JsonObject().put("scope", "selection").put("region", region)
+        .put("resolutions", new JsonArray(List.of(50, 250, 12000))).put("threads", 2).put("mergeCompatible", false);
+      for (var tool : List.of("moddotplot", "dotplot")) {
+        var submitted = post("/sequence/" + tool + "/jobs", request.encode());
+        assertEquals(202, submitted.statusCode(), submitted.body());
+        var jobId = new JsonObject(submitted.body()).getString("jobId");
+        JsonObject job;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+        do {
+          var list = post("/sequence/jobs/list", "{}");
+          assertEquals(200, list.statusCode(), list.body());
+          job = new JsonArray(list.body()).stream().map(JsonObject.class::cast)
+            .filter(row -> jobId.equals(row.getString("jobId"))).findFirst().orElseThrow();
+          if (List.of("finished", "failed", "cancelled").contains(job.getString("status"))) break;
+          Thread.sleep(100);
+        } while (System.nanoTime() < deadline);
+        assertEquals("finished", job.getString("status"), job.encode());
+        try (var output = ch.systemsx.cisd.hdf5.HDF5Factory.openForReading(tempDataDir.resolve(job.getString("outputFile")).toFile())) {
+          for (int resolution : List.of(50, 250, 5000, 12000)) {
+            var counts = output.int64().readArray("/resolutions/" + resolution + "/contigs/contig_length_bins");
+            assertEquals(0, counts[3], tool + " at " + resolution + " bp");
+            assertTrue(counts[1] > 0);
+          }
+        }
+      }
+    } finally {
+      if (holder.get() != null) holder.get().close();
+    }
+  }
+
+  @Test
   void pipelineBinQueriesProjectDisjointSecondaryLevelsIncludingHiddenPrimaryBins() throws Exception {
     ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture.create(tempDataDir, "primary-grid", java.util.List.of(4L, 10L, 100L));
     ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture.create(tempDataDir, "fine-grid", java.util.List.of(1L));

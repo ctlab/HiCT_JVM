@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Run fine overlay generation with the packages' own sequence adapters."""
+
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import h5py
+
+from check_packaged_converter import api, server
+
+
+def wait_for_overlay(port, data, evidence, kind, request):
+    identifier = api(port, f"/sequence/{kind}/jobs", request)["jobId"]
+    deadline = time.monotonic() + 90
+    while True:
+        job = next(job for job in api(port, "/sequence/jobs/list", {}) if job["jobId"] == identifier)
+        if job["status"] in ("finished", "failed", "cancelled") or time.monotonic() >= deadline:
+            break
+        time.sleep(.12)
+    (evidence / f"{kind}.json").write_text(json.dumps(job, indent=2), encoding="utf8")
+    logs = data / "processed/sequence-analysis" / identifier
+    for log in logs.glob("*.log"):
+        shutil.copyfile(log, evidence / f"{kind}-{log.name}")
+    assert job["status"] == "finished", job
+    return data / job["outputFile"]
+
+
+def assert_grid(path, levels):
+    with h5py.File(path, "r") as handle:
+        for level in levels:
+            matrix = handle[f"resolutions/{level}"]
+            counts = matrix["contigs/contig_length_bins"][:]
+            assert len(counts) == 4 and counts[3] == 0 and min(counts[:3]) > 0, (path, level, counts)
+            assert 3 not in matrix["contigs/atl"][:, 0], (path, level)
+        assert handle["sequence_analysis"].attrs["complete"]
+
+
+def run(package, evidence):
+    java = package / "runtime" / "bin" / ("java.exe" if sys.platform == "win32" else "java")
+    fixture_java = shutil.which("java")
+    if fixture_java is None:
+        raise RuntimeError("A JDK is required to generate the synthetic input fixture")
+    jar = package / "lib/hict.jar"
+    fixture = (Path(__file__).resolve().parents[2] / "src/test/java/ru/itmo/ctlab/hict/fixtures"
+               / "ReinforcementHdf5Fixture.java")
+    with tempfile.TemporaryDirectory(prefix="hict-zero-bin-") as work:
+        root = Path(work)
+        data = root / "data"
+        data.mkdir()
+        subprocess.run([fixture_java, "--class-path", str(jar), str(fixture), "zero-bin", str(data)],
+                       cwd=root, timeout=35, check=True)
+        with server(root, evidence, java, jar, package, None, "zero-bin") as port:
+            api(port, "/open", {"filename": "zero-bin.hict.hdf5"})
+            api(port, "/link_fasta", {"fastaFilename": "zero-bin.fa"})
+            api(port, "/move_selection_range", dict(startBP=80007, endBP=102320, targetStartBP=25000,
+                                                     exactContig=True))
+            # Independent source coordinates. The contig at 25,000–47,313 has
+            # zero bins at both native levels and adds zero bases to the display.
+            start, end = 5000, 55000 + 22313
+            region = dict(rowStart=start, rowEnd=end, columnStart=start, columnEnd=end)
+            options = dict(scope="selection", region=region, resolutions=[50, 250, 12000], threads=2,
+                           mergeCompatible=False)
+            for kind in ("moddotplot", "dotplot"):
+                output = wait_for_overlay(port, data, evidence, kind, options)
+                assert_grid(output, (50, 250, 5000, 12000))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    run(args.package.resolve(strict=True), args.output.resolve())
+
+
+if __name__ == "__main__":
+    main()
