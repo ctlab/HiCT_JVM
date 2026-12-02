@@ -12,6 +12,8 @@
 
 - Verify the tile request budget at every zoom step and check rendered matrix colours independently of the Info overlay at narrow window sizes.
 
+- Check that the automatic alignment layer enables viewport clipping in the WebUI unit suite.
+
 - Reduce interactive raster work when matrix cells already span several screen pixels, and keep full device resolution for figure exports.
 
 - Reuse unchanged map layer canvases as tiles arrive and keep the Launcher Go back dialog within the screen at high display scaling.
