@@ -3,7 +3,7 @@
 import argparse
 import json
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from sequence_browser_harness import BrowserCheck, configure_test_api, standalone_update_status_console_error
 
 
@@ -212,8 +212,21 @@ def main():
                            "upperExpression": constant_color(2), "lowerExpression": constant_color(6)}
         before_import = server_config()
         import_graph(constant_config)
-        assert server_config() == before_import, 'Import changed the server before Preview or Apply'
-        page.locator('.pipeline-root .modal-footer').get_by_role('button', name='Preview', exact=True).click()
+        assert server_config() == before_import, 'Import changed the server before Apply'
+        footer = page.locator('.pipeline-root .modal-footer')
+        expect(footer.locator('.deferred-visualization')).to_contain_text("This takes a while to compute. Click Apply to start.")
+        footer.get_by_role('button', name='Close', exact=True).click()
+        expect(footer).to_have_count(0)
+        assert server_config() == before_import, 'Close applied an unconfirmed graph edit'
+        open_editor()
+        import_graph(constant_config)
+        footer.locator('.deferred-visualization').get_by_role('button', name='Revert', exact=True).click()
+        expect(footer.locator('.deferred-visualization')).to_have_count(0)
+        assert server_config() == before_import
+        import_graph(constant_config)
+        expect(footer.get_by_role('button', name='Preview', exact=True)).to_be_disabled()
+        apply_editor()
+        footer.get_by_role('button', name='Preview', exact=True).click()
         page.locator('.pipeline-preview').wait_for(state='visible')
         assert signal_values() == [2, 2, 6, 2]
         wait_for_branch_colors(False)
@@ -222,7 +235,7 @@ def main():
         assert preview_toggle.inner_text().strip() == 'Show editor'
         preview_toggle.click()
         page.locator('.graph-canvas').wait_for(state='visible')
-        record_result({"test": "Preview publishes exact independent constant branches and preserves the editor graph"})
+        record_result({"test": "Apply publishes exact independent constant branches and Preview preserves the editor graph"})
 
         page.locator('#pipeline-swap').check()
         apply_editor()

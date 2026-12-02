@@ -357,7 +357,7 @@ def main():
                     "secondary-normalization-and-refit-keep-the-new-primary-draft-and-isolate-source-pixels"
                 )
 
-                # Superseded queued ranges must not issue another graph/options write.
+                # Each completed interaction publishes once, in order, despite a slow earlier request.
                 index = len(publications)
                 held, callback = hold(
                     "/set_visualization_options",
@@ -374,14 +374,17 @@ def main():
                     for r in publications[index:]
                     if r["url"].endswith("/set_visualization_options")
                 ]
-                assert writes == [200, 240], writes
+                assert writes == [200, 220, 240], writes
                 assert options()["colormap"]["maxSignal"] == 240
-                record("superseded-queued-thresholds-coalesce-without-late-overwrite")
+                record("completed-threshold-edits-publish-in-order-without-late-overwrite")
 
-                # Timers retain their original source even after the sidebar is switched.
+                # Enter or blur commits to the source that owns the input.
                 set_upper(260, False)
                 choose_source("Secondary")
                 set_upper(18, False)
+                page.wait_for_timeout(450)
+                assert post("/render_pipeline/get")["lowerExpression"]["maxSignal"] != 18
+                page.get_by_label("Upper signal threshold", exact=True).press("Enter")
                 wait()
                 graph = post("/render_pipeline/get")
                 assert (
@@ -393,7 +396,7 @@ def main():
                     )
                 ).to_have_value("18")
                 record(
-                    "debounced-drafts-stay-with-their-source-through-sidebar-switches"
+                    "enter-and-blur-commit-to-the-correct-source-and-typing-alone-sends-nothing"
                 )
                 choose_source("Primary")
 
@@ -471,7 +474,7 @@ def main():
                 expect(
                     page.get_by_label("Upper signal threshold", exact=True
                     )
-                ).to_have_value(str(before_options["colormap"]["maxSignal"]))
+                ).to_have_value(str(int(before_options["colormap"]["maxSignal"])))
                 expect(
                     page.get_by_text("Changes not applied · Retry", exact=True)
                 ).to_be_visible()
@@ -517,7 +520,7 @@ def main():
                 expect(
                     page.get_by_label("Upper signal threshold", exact=True
                     )
-                ).to_have_value(str(before_options["colormap"]["maxSignal"]))
+                ).to_have_value(str(int(before_options["colormap"]["maxSignal"])))
                 expect(
                     page.get_by_text("Changes not applied · Retry", exact=True)
                 ).to_be_visible()
@@ -533,7 +536,7 @@ def main():
                     "rejected-atomic-write-keeps-the-draft-and-recovers-on-explicit-retry"
                 )
 
-                # Save flushes the pending debounce before capturing options and the graph.
+                # Opening the menu blurs the field. Save waits for that commit.
                 set_upper(45, False)
                 with page.expect_download() as download:
                     check.menu("File", "Save session…")
@@ -552,13 +555,14 @@ def main():
                 )
                 assert options()["colormap"]["maxSignal"] == 45
                 record(
-                    "session-save-flushes-debounced-drafts-and-captures-the-committed-pipeline"
+                    "session-save-waits-for-blur-commit-and-captures-the-committed-pipeline"
                 )
 
                 # A mode change follows the pending Observed edit and retains its palette on return.
                 secondary_before = post("/render_pipeline/get")["lowerExpression"]
                 set_upper(55, False)
                 mode = page.locator('select[aria-label="Signal display"]')
+                mode.focus()
                 mode.select_option("OBSERVED_OVER_EXPECTED")
                 expect(mode).to_be_enabled()
                 wait()
@@ -585,7 +589,7 @@ def main():
                     "display-mode-changes-follow-pending-edits-and-retain-observed-and-secondary-state"
                 )
 
-                # A source preset is a new complete intent, not an older pending range.
+                # Selecting the preset blurs the field before the preset applies.
                 layout = page.get_by_role(
                     "combobox", name="Sequence overlay view", exact=True
                 )
@@ -596,9 +600,11 @@ def main():
                 choose_source("Secondary")
                 primary_before = post("/render_pipeline/get")["upperExpression"]
                 set_upper(80, False)
-                page.get_by_role(
+                preset_select = page.get_by_role(
                     "combobox", name="Visualization preset", exact=True
-                ).select_option(label="Cold-Hot")
+                )
+                preset_select.focus()
+                preset_select.select_option(label="Cold-Hot")
                 wait()
                 graph = post("/render_pipeline/get")
                 assert graph["upperExpression"] == primary_before, graph
@@ -678,9 +684,8 @@ def main():
                 assert post("/render_pipeline/get") == before_import
                 choose_source("Primary")
                 set_upper(95, False)
-                page.get_by_role(
-                    "combobox", name="Visualization preset", exact=True
-                ).select_option(label="Transaction graph")
+                preset_select.focus()
+                preset_select.select_option(label="Transaction graph")
                 wait()
                 assert post("/render_pipeline/get") == preset_graph
                 assert (
@@ -702,9 +707,9 @@ def main():
                     "combobox", name="Visualization preset", exact=True
                 ).select_option(label="Transaction graph")
                 wait_held(held)
-                set_upper(85, False)
+                set_upper(85)
                 choose_source("Secondary")
-                set_upper(900, False)
+                set_upper(900)
                 release("/set_visualization_options", held, callback)
                 wait()
                 graph = post("/render_pipeline/get")
@@ -732,20 +737,16 @@ def main():
                 dialog = page.get_by_role(
                     "dialog", name="Rendering pipeline", exact=True
                 )
-                expect(
-                    dialog.get_by_role("button", name="Apply", exact=True)
-                ).to_be_disabled()
+                export = dialog.get_by_role("button", name="Export graph", exact=True)
+                expect(export).to_be_disabled()
                 assert dialog.locator(".graph-host").evaluate("node=>node.inert")
                 release("/set_visualization_options", held, callback)
                 wait()
-                expect(
-                    dialog.get_by_role("button", name="Apply", exact=True)
-                ).to_be_enabled()
+                expect(export).to_be_enabled()
+                expect(dialog.get_by_role("button", name="Apply", exact=True)).to_be_hidden()
                 assert not dialog.locator(".graph-host").evaluate("node=>node.inert")
                 with page.expect_download() as download:
-                    dialog.get_by_role(
-                        "button", name="Export graph", exact=True
-                    ).click()
+                    export.click()
                 exported = out / "editor-after-pending-write.json"
                 download.value.save_as(exported)
                 expr = json.loads(exported.read_text())["upperExpression"]

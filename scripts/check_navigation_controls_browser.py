@@ -153,6 +153,8 @@ def main():
             finest, coarsest = min(levels), max(levels)
             for level in sorted(levels)[1:]:
                 dialog.locator(f"#resolution-modal-{level}").uncheck()
+                assert level in enabled()
+                dialog.get_by_role("button", name="Apply", exact=True).click()
                 assert level not in enabled()
                 assert finest in enabled()
             assert enabled() == [finest]
@@ -162,6 +164,7 @@ def main():
             dialog.locator("#resolution-finest-limit").fill(str(finest))
             dialog.locator("#resolution-coarsest-limit").fill(str(coarsest))
             dialog.get_by_role("button", name="Set limits", exact=True).click()
+            dialog.get_by_role("button", name="Apply", exact=True).click()
             assert enabled() == sorted(levels)
             dialog.locator("#resolution-finest-limit").fill(str(coarsest))
             dialog.locator("#resolution-coarsest-limit").fill(str(finest))
@@ -170,6 +173,7 @@ def main():
             dialog.locator("#resolution-finest-limit").fill(str(coarsest))
             dialog.locator("#resolution-coarsest-limit").fill(str(coarsest))
             dialog.get_by_role("button", name="Set limits", exact=True).click()
+            dialog.get_by_role("button", name="Apply", exact=True).click()
             assert enabled() == [coarsest]
             dialog.get_by_role("button", name="Done", exact=True).click()
             check.settle()
@@ -183,6 +187,7 @@ def main():
             dialog.locator("#resolution-finest-limit").fill(str(finest))
             dialog.locator("#resolution-coarsest-limit").fill(str(coarsest))
             dialog.get_by_role("button", name="Set limits", exact=True).click()
+            dialog.get_by_role("button", name="Apply", exact=True).click()
             dialog.get_by_role("button", name="Done", exact=True).click()
             check.settle()
             results.append(

@@ -138,6 +138,7 @@ def main():
             def key(value):
                 midpoint.focus()
                 midpoint.press(value)
+                page.wait_for_timeout(400)
                 wait()
 
             try:
@@ -377,9 +378,10 @@ def main():
                 dialog = page.locator(".modal.show").filter(
                     has_text="Rendering pipeline"
                 )
-                expect(
-                    dialog.get_by_role("button", name="Apply", exact=True)
-                ).to_be_enabled()
+                expect(dialog.locator(".modal-footer").get_by_role(
+                    "button", name="Preview", exact=True
+                )).to_be_enabled()
+                expect(dialog.get_by_role("button", name="Apply", exact=True)).to_be_hidden()
                 dialog.get_by_role("button", name="Close", exact=True).click()
                 wait()
                 assert graph() == before_editor

@@ -8,6 +8,8 @@
 
 - Apply colour and curve changes when an interaction ends. Keep previous tiles visible until the changed layer loads and show Apply for deferred work.
 
+- Save completed keyboard edits with presets and sessions. Keep rendering pipeline changes local until Apply.
+
 - Keep selection and alignment borders within the visible map at fine zoom. Draw separate Dotplot and ModDotPlot outlines when an assembly edit splits a region.
 
 - Add arrow-key navigation to the layer list, improve contrast on the selected layer placement button, and match the FASTA button’s accessible name to its visible label.
