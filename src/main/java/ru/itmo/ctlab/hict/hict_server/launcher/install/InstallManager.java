@@ -41,7 +41,8 @@ public final class InstallManager {
     }
   }
 
-  public record Status(Path root, String current, String previous, List<String> versions, Path dataDirectory) {}
+  public record Status(Path root, String current, String previous, List<String> versions, Path dataDirectory,
+                       Set<String> keptVersions) {}
   public record VersionDetails(String version, Instant installedAt) {}
   public record Details(Status status, List<VersionDetails> versions, Set<Shortcut> shortcuts, long currentBytes) {}
   private record UpdateActivation(String version, String current, String channel, String keyId,
@@ -101,7 +102,7 @@ public final class InstallManager {
 
   public Status status() throws IOException {
     if (!Files.isDirectory(paths.root().resolve("versions"), LinkOption.NOFOLLOW_LINKS)) {
-      return new Status(paths.root(), null, null, List.of(), null);
+      return new Status(paths.root(), null, null, List.of(), null, Set.of());
     }
     return locked(InstallManager::snapshot);
   }
@@ -241,37 +242,61 @@ public final class InstallManager {
   public Status removeVersion(String version) throws IOException {
     requireVersion(version);
     return locked(root -> {
-      requireInstalled(root, version);
-      if (version.equals(pointer(root, "current"))) throw new Failure(8, "Choose another version before removing this one.");
-      Path registry = root.resolve("install-state.json");
-      var state = json(registry);
-      String current = pointer(root, "current");
-      if (current != null) {
-        var currentEntry = state.getJsonObject(current, new JsonObject());
-        var removedEntry = state.getJsonObject(version, new JsonObject());
-        currentEntry.put("shortcuts", ShortcutService.mergeRecords(currentEntry, removedEntry));
-        state.put(current, currentEntry);
-      }
-      state.remove(version);
-      removeTree(versionPath(root, version));
-      Files.deleteIfExists(root.resolve("data").resolve(version));
-      writeAtomic(registry, state.encodePrettily() + "\n");
-      if (version.equals(pointer(root, "previous"))) Files.deleteIfExists(root.resolve("previous"));
+      removeVersionLocked(root, version);
       return snapshot(root);
     });
   }
 
+  private static void removeVersionLocked(Path root, String version) throws IOException {
+    requireInstalled(root, version);
+    String current = pointer(root, "current");
+    if (version.equals(current)) throw new Failure(8, "Choose another version before removing this one.");
+    Path registry = root.resolve("install-state.json");
+    var state = json(registry);
+    if (current != null) {
+      var currentEntry = state.getJsonObject(current, new JsonObject());
+      var removedEntry = state.getJsonObject(version, new JsonObject());
+      currentEntry.put("shortcuts", ShortcutService.mergeRecords(currentEntry, removedEntry));
+      state.put(current, currentEntry);
+    }
+    state.remove(version);
+    removeTree(versionPath(root, version));
+    Files.deleteIfExists(root.resolve("data").resolve(version));
+    writeAtomic(registry, state.encodePrettily() + "\n");
+    if (version.equals(pointer(root, "previous"))) Files.deleteIfExists(root.resolve("previous"));
+  }
+
+  public void setKeepVersion(String version, boolean keep) throws IOException {
+    requireVersion(version);
+    locked(root -> {
+      requireInstalled(root, version);
+      Path registry = root.resolve("install-state.json");
+      var state = json(registry);
+      var entry = state.getJsonObject(version, new JsonObject());
+      if (keep) entry.put("keep", true); else entry.remove("keep");
+      state.put(version, entry);
+      writeAtomic(registry, state.encodePrettily() + "\n");
+      return null;
+    });
+  }
+
   public void keepThreeVersions() throws IOException {
-    Status state = status();
-    var retained = new java.util.LinkedHashSet<String>();
-    if (state.current() != null) retained.add(state.current());
-    if (state.previous() != null && state.versions().contains(state.previous())) retained.add(state.previous());
-    for (String version : state.versions()) {
-      if (retained.size() < 3) retained.add(version);
-    }
-    for (String version : state.versions()) {
-      if (!retained.contains(version)) removeVersion(version);
-    }
+    if (!Files.isDirectory(paths.root().resolve("versions"), LinkOption.NOFOLLOW_LINKS)) return;
+    locked(root -> {
+      Status state = snapshot(root);
+      var retained = new java.util.LinkedHashSet<String>();
+      if (state.current() != null) retained.add(state.current());
+      if (state.previous() != null && state.versions().contains(state.previous())) retained.add(state.previous());
+      for (String version : state.versions()) {
+        if (retained.size() == 3) break;
+        retained.add(version);
+      }
+      retained.addAll(state.keptVersions());
+      for (String version : state.versions()) {
+        if (!retained.contains(version)) removeVersionLocked(root, version);
+      }
+      return null;
+    });
   }
 
   public void uninstall(Path keepPortableCopy, boolean removeSettings, Consumer<StepResult> progress) throws IOException {
@@ -482,7 +507,7 @@ public final class InstallManager {
       move(partial, target);
       targetCreated = true;
       var previousEntry = metadata.getJsonObject(version, new JsonObject());
-      metadata.put(version, new JsonObject().put("mode", "installed").put("installedAt", Instant.now().toString())
+      metadata.put(version, previousEntry.copy().put("mode", "installed").put("installedAt", Instant.now().toString())
         .put("dataDir", data.toString()).put("shortcuts", ShortcutService.mergeRecords(previousEntry, new JsonObject())));
       writeAtomic(registry, metadata.encodePrettily() + "\n");
       writeAtomic(dataPointer, data + "\n");
@@ -646,7 +671,9 @@ public final class InstallManager {
     }
     var metadata = json(root.resolve("install-state.json"));
     String data = current == null ? null : metadata.getJsonObject(current, new JsonObject()).getString("dataDir");
-    return new Status(root, current, previous, versions, data == null ? null : Path.of(data));
+    var kept = versions.stream().filter(version -> Boolean.TRUE.equals(metadata.getJsonObject(version, new JsonObject()).getValue("keep")))
+      .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    return new Status(root, current, previous, versions, data == null ? null : Path.of(data), kept);
   }
 
   private static void requireInstalled(Path root, String version) throws IOException {

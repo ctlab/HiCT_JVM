@@ -80,6 +80,32 @@ class InstallManagerTest {
   }
 
   @Test
+  void aKeptVersionSurvivesFourUpdatesAndCanBeStartedAgain() throws Exception {
+    var paths = paths();
+    var manager = new InstallManager(paths);
+    var options = new InstallManager.Options(scratch.resolve("maps"), false, false, false, true);
+    String stronghold = "3.0.440-ci1-d19b912";
+    manager.install(fixture(stronghold, "tested version"), options, ignored -> {});
+    manager.setKeepVersion(stronghold, true);
+    for (int patch = 441; patch <= 444; patch++) {
+      String version = "3.0." + patch;
+      manager.install(fixture(version, "preview " + patch), options, ignored -> {});
+      manager.keepThreeVersions();
+      assertTrue(manager.status().versions().contains(stronghold));
+      assertEquals(Set.of(stronghold), manager.status().keptVersions());
+    }
+    var restarted = new InstallManager(paths);
+    assertEquals(List.of("3.0.444", "3.0.443", "3.0.442", stronghold), restarted.status().versions());
+    assertEquals(stronghold, restarted.useVersion(stronghold).current());
+    assertEquals("tested version", Files.readString(paths.versionDirectory(stronghold).resolve("lib/hict.jar")));
+    restarted.setKeepVersion(stronghold, false);
+    restarted.useVersion("3.0.443");
+    restarted.useVersion("3.0.444");
+    restarted.keepThreeVersions();
+    assertEquals(List.of("3.0.444", "3.0.443", "3.0.442"), restarted.status().versions());
+  }
+
+  @Test
   void uninstallPreservesMapDataWithAndWithoutPortableCopy() throws Exception {
     var paths = paths();
     var packageRoot = fixture("3.0.1", "build one");

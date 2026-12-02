@@ -15,6 +15,7 @@ import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherIcon;
 import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JDialog;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
@@ -444,11 +445,8 @@ public final class LauncherUpdateUi {
       if (!installation.installed()) {
         content.add(text("Updates download a new portable file into the folder of this one"));
       } else {
-        for (String version : installed.versions()) {
-          var item = new JLabel(version + (version.equals(installed.current()) ? " (current)" : ""));
-          item.setAlignmentX(Component.LEFT_ALIGNMENT);
-          content.add(item);
-        }
+        for (String version : installed.versions()) content.add(installedVersion(installed, version));
+        content.add(text("HiCT keeps up to 3 versions plus any you choose to keep."));
         if (installed.previous() != null && installed.versions().contains(installed.previous())
             && !installed.previous().equals(installed.current())) {
           content.add(button("Go back to " + installed.previous(), () -> goBack(installed.previous())));
@@ -480,6 +478,44 @@ public final class LauncherUpdateUi {
       host.log(status.detail());
     }
     return content;
+  }
+
+  private JPanel installedVersion(InstallManager.Status installed, String version) {
+    boolean active = version.equals(installed.current());
+    var item = new JPanel();
+    item.setLayout(new BoxLayout(item, BoxLayout.Y_AXIS));
+    item.setAlignmentX(Component.LEFT_ALIGNMENT);
+    var label = new JLabel(version + (active ? " (current)" : ""));
+    var keep = new JCheckBox("Keep this version", installed.keptVersions().contains(version));
+    keep.getAccessibleContext().setAccessibleDescription(version);
+    keep.addActionListener(event -> {
+      boolean selected = keep.isSelected();
+      keep.setEnabled(false);
+      new SwingWorker<Void, Void>() {
+        @Override protected Void doInBackground() throws IOException {
+          installation.manager().setKeepVersion(version, selected);
+          return null;
+        }
+
+        @Override protected void done() {
+          try {
+            get();
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            keep.setSelected(!selected);
+          } catch (ExecutionException failure) {
+            keep.setSelected(!selected);
+            showMessage("Could not save the version preference", detail(failure));
+          } finally {
+            keep.setEnabled(true);
+          }
+        }
+      }.execute();
+    });
+    item.add(label);
+    item.add(keep);
+    if (!active) item.add(button("Use this version", () -> goBack(version)));
+    return item;
   }
 
   private void updateStableSwitch() {

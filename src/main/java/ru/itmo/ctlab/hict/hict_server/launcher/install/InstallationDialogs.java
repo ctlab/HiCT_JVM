@@ -392,7 +392,7 @@ public final class InstallationDialogs {
       }
       form.add(option(row));
     }
-    form.add(text("Up to 3 versions are kept. To add any release, download its file and choose “Install” when it starts, or use the Terminal installer with --version.", true));
+    form.add(text("HiCT keeps up to 3 versions plus any you choose to keep. To add any release, download its file and choose “Install” when it starts, or use the Terminal installer with --version.", true));
     form.add(heading("Shortcuts"));
     form.add(shortcut(content, owner, details, InstallManager.Shortcut.MENU, menuLabel(true)));
     if (manager.paths().platform() == InstallPaths.Platform.MAC) {
