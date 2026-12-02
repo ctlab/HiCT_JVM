@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Keep the Layers title clear at narrow widths and show concise thresholds with full precision while editing.
+
 - Check packaged Dotplot and ModDotPlot on zero-bin contigs and replay edits against an independent assembly and track oracle.
 
 - Keep sequence ruler glyphs sharp when scrollbars change its width and verify platform certificate stores in CI.

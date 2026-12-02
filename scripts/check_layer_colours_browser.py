@@ -119,6 +119,36 @@ def run(args):
             sidebar.locator(".layer-signal-settings:has(> .signal-range)").screenshot(
                 path=str(args.output / f"threshold-order-{source['kind'].lower()}.png"))
 
+        row(primary).click()
+        upper = sidebar.get_by_label("Upper signal threshold", exact=True)
+        exact_upper = "159.806896551"
+        original_upper = upper.input_value()
+        upper.fill(exact_upper)
+        apply_live(lambda: upper.press("Enter"), primary)
+        upper.blur()
+        for width, height in ((1480, 980), (1280, 720)):
+            page.set_viewport_size(dict(width=width, height=height))
+            title = layers.locator(".hict-layers-head b")
+            toggle = page.get_by_role("button", name="Hide side panel", exact=True)
+            assert title.bounding_box()["x"] >= toggle.bounding_box()["x"] + toggle.bounding_box()["width"]
+            header = sidebar.locator(".hict-layer-settings-head")
+            assert header.evaluate("""element => {
+                const label = element.querySelector('span:nth-child(2)');
+                const range = document.createRange();
+                range.selectNodeContents(label);
+                return range.getClientRects().length === 1 && element.scrollWidth <= element.clientWidth;
+            }""")
+            expect(upper).to_have_value("159.8")
+            upper.focus()
+            expect(upper).to_have_value(exact_upper)
+            upper.blur()
+            page.screenshot(path=str(args.output / f"layer-settings-{width}x{height}.png"))
+        upper.fill(original_upper)
+        apply_live(lambda: upper.press("Enter"), primary)
+        upper.blur()
+        primary_before = options(primary["id"])
+        page.set_viewport_size(dict(width=1440, height=1100))
+
         for source in (primary, dotplot, modplot):
             check_range_order(source)
 
