@@ -55,6 +55,62 @@ def test_custom_resolution_preserves_stored_atus_and_builds_independent_stripes(
         assert OverlayWriter._read_block(fine['treap_coo'], 3, 256)[0, 1] == 92 * SCALE
 
 
+@pytest.mark.parametrize('fine_bp', [50, 250])
+@pytest.mark.parametrize('hidden_only', [False, True])
+def test_overviews_omit_contigs_without_native_bins(tmp_path, fine_bp, hidden_only):
+    source = tmp_path / 'primary.hdf5'
+    lengths = [5001, 503, 12001]
+    with h5py.File(source, 'w') as file:
+        info = file.create_group('contig_info')
+        info['contig_name'] = np.array(['A', 'unplaced', 'B'], dtype=h5py.string_dtype())
+        info['contig_length_bp'] = lengths
+        for bp in (5000, 25000):
+            native = file.create_group(f'resolutions/{bp}')
+            left, _, right = [(n + bp - 1) // bp for n in lengths]
+            contigs = native.create_group('contigs')
+            contigs['contig_length_bins'] = [left, 0, right]
+            contigs['contig_hide_type'] = [1, 0, 1]
+            contigs['atl'] = [[0, 0], [2, 1]]
+            native.create_group('atl')['basis_atu'] = [[0, 0, left, 1], [1, 0, right, 1]]
+            stripes = native.create_group('stripes')
+            stripes['stripe_length_bins'] = [left, right]
+            stripes['stripes_bin_weights'] = np.ones((2, 4))
+            coo = native.create_group('treap_coo')
+            coo.attrs.update(dense_submatrix_size=4, stripes_count=2, bins_count=left + right,
+                             hdf5_max_chunk_size=8192)
+
+    first_hidden = (lengths[0] + fine_bp - 1) // fine_bp
+    first_right = first_hidden + (lengths[1] + fine_bp - 1) // fine_bp
+    hidden_axis = [[0, first_hidden]]
+    axis = hidden_axis if hidden_only else [[0, 0], *hidden_axis, [0, first_right]]
+    values = [[77]] if hidden_only else [[95, 77, 25], [77, 99, 80], [25, 80, 91]]
+    output = tmp_path / 'overlay.hdf5'
+    with OverlayWriter(source, output, [fine_bp], {}, overviews=[5000, 12000]) as writer:
+        writer.record_coverage(fine_bp, axis, axis, {})
+        writer.patch(fine_bp, axis, axis, values)
+
+    with h5py.File(output) as file:
+        update = next(iter(file['sequence_analysis/updates'].values()))
+        for name in ('row_bins', 'column_bins'):
+            np.testing.assert_array_equal(update[str(fine_bp)][name], axis)
+            if hidden_only:
+                assert update['5000'][name].shape == (0, 2)
+            else:
+                np.testing.assert_array_equal(update['5000'][name], [[0, 0], [1, 0]])
+            np.testing.assert_array_equal(update['12000'][name], [[0, 1]] if hidden_only else [[0, 0], [0, 1], [0, 2]])
+
+        coarse = file['resolutions/5000/treap_coo']
+        if hidden_only:
+            assert not coarse['block_length'][:].any()
+        else:
+            for block, score in ((0, 95), (1, 25), (3, 91)):
+                expected = np.zeros((4, 4), dtype=np.int64)
+                expected[0, 0] = score * SCALE
+                np.testing.assert_array_equal(OverlayWriter._read_block(coarse, block, 4), expected)
+        custom = file['resolutions/12000/treap_coo']
+        assert OverlayWriter._read_block(custom, 0, 256)[1, 1] == (77 if hidden_only else 99) * SCALE
+
+
 def test_different_run_levels_union_and_preserve_another_regions_overview(tmp_path):
     source = template(tmp_path / 'primary.hdf5')
     first, second, third = (tmp_path / name for name in ('first.hdf5', 'second.hdf5', 'third.hdf5'))

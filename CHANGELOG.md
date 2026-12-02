@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Build fine Dotplot and ModDotPlot overviews when a native matrix level omits some contigs.
+
 - Wait for secondary square-root coverage weights to finish preparing in the track workspace browser check.
 
 - Redesign the Launcher with labelled Settings and Help, a separate log window, a compact update banner, and layouts scaled to the screen and preferred text size.

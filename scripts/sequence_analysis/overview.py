@@ -26,8 +26,11 @@ class BinLayout:
         self.ends = {c: np.array([a[1] for a in spans]) for c, spans in self.by_contig.items()}
 
     def physical(self, contig, ordinal):
+        ends = self.ends.get(contig)
+        if ends is None:
+            return -1
         spans = self.by_contig[contig]
-        i = self.ends[contig].searchsorted(ordinal, side='right')
+        i = ends.searchsorted(ordinal, side='right')
         if i == len(spans):
             return -1
         start, _, stripe, lo, hi, forward = spans[i]
