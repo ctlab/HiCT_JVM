@@ -5,7 +5,11 @@ import org.junit.jupiter.api.io.TempDir;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.Theme;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.FormBuilder;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess.SessionStatus;
+import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallationDialogs;
+import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
+import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsPanel;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdateUi;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.UpdateClient;
 import java.awt.Color;
@@ -17,12 +21,16 @@ import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.FontMetrics;
+import java.awt.Font;
+import java.awt.Point;
 import java.awt.image.BufferedImage;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -98,17 +106,96 @@ final class LauncherLayoutTest {
   }
 
   @Test
+  void switchingSettingsPageResetsTheViewportAfterLayout() throws Exception {
+    var target = new java.util.concurrent.atomic.AtomicReference<JScrollPane>();
+    SwingUtilities.invokeAndWait(() -> {
+      var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
+      var settings = launcher.createSettingsPanel(() -> {});
+      settings.setSize(480, 240);
+      settings.changePage(Page.TOOLS);
+      layOut(settings);
+      var first = findScrollPane(settings);
+      first.getVerticalScrollBar().setValue(120);
+      assertTrue(first.getViewport().getViewPosition().y > 0);
+      settings.changePage(Page.NETWORK);
+      layOut(settings);
+      var second = findScrollPane(settings);
+      // Reproduce the old scroll position being restored during focus transfer.
+      second.getViewport().setViewPosition(first.getViewport().getViewPosition());
+      target.set(second);
+    });
+    SwingUtilities.invokeAndWait(() -> assertEquals(new Point(), target.get().getViewport().getViewPosition()));
+  }
+
+  @Test
+  void networkPortConflictWrapsAtNarrowWidth() throws Exception {
+    var panel = new java.util.concurrent.atomic.AtomicReference<SettingsPanel>();
+    String message = "This port is occupied. Choose a different port to start the HiCT server.";
+    var checked = new CountDownLatch(1);
+    SwingUtilities.invokeAndWait(() -> {
+      var options = Map.of("HICT_PORT", "15327");
+      var settings = new SettingsPanel(new SettingsPanel.Context(options, options, Map.of(), Map.of(),
+        null, ignored -> null, ignored -> { checked.countDown(); return message; },
+        Map.of(), ignored -> {}, () -> {}, ignored -> {}));
+      settings.changePage(Page.NETWORK);
+      settings.setSize(320, 360);
+      panel.set(settings);
+    });
+    assertTrue(checked.await(3, TimeUnit.SECONDS), "Expected a port check");
+    var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+    var status = new java.util.concurrent.atomic.AtomicReference<WrappedText>();
+    while (status.get() == null && System.nanoTime() < deadline) {
+      SwingUtilities.invokeAndWait(() -> status.set(findMessage(panel.get(), message)));
+      if (status.get() == null) Thread.sleep(20);
+    }
+    SwingUtilities.invokeAndWait(() -> {
+      var text = status.get();
+      assertTrue(text != null, "The conflict message must appear");
+      layOut(panel.get());
+      layOut(panel.get());
+      var metrics = text.getFontMetrics(text.getFont());
+      assertTrue(metrics.stringWidth(message) > text.getWidth(), "The fixture must need wrapping");
+      assertTrue(text.getHeight() >= metrics.getHeight() * 2, "The full network message must fit");
+    });
+  }
+
+  private static JScrollPane findScrollPane(Container root) {
+    for (var child : root.getComponents()) {
+      if (child instanceof JScrollPane scroll) return scroll;
+      if (child instanceof Container nested) {
+        var scroll = findScrollPane(nested);
+        if (scroll != null) return scroll;
+      }
+    }
+    return null;
+  }
+
+  private static WrappedText findMessage(Container root, String message) {
+    for (var child : root.getComponents()) {
+      if (child instanceof WrappedText text && message.equals(text.getText())) return text;
+      if (child instanceof Container nested) {
+        var text = findMessage(nested, message);
+        if (text != null) return text;
+      }
+    }
+    return null;
+  }
+
+  @Test
   void mainAndConfigurationFitInEveryScaledWindow() throws Exception {
     var report = Files.createDirectories(Path.of("build/reports/launcher-layout")).toAbsolutePath();
     var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
     var classpath = runtimeClasspath();
+    Files.writeString(home.resolve("payload-files.sha256"), "");
     for (String scale : new String[]{"1", "1.25", "1.5", "2"}) {
       var output = report.resolve("scale-" + scale + ".txt");
       var process = new ProcessBuilder(java, "-Duser.home=" + home, "-Djava.awt.headless=true",
-        "-Dflatlaf.uiScale=1", "-cp", classpath, LauncherLayoutTest.class.getName(), report.toString(), scale)
+        "-Dsun.java2d.uiScale=" + scale, "-Dflatlaf.uiScale=1", "-cp", classpath,
+        LauncherLayoutTest.class.getName(), report.toString(), scale)
         .redirectErrorStream(true).redirectOutput(output.toFile());
       process.environment().keySet().removeIf(key -> key.startsWith("HICT_") || key.equals("DATA_DIR"));
       process.environment().put("HICT_APP_HOME", home.toString());
+      process.environment().put("HICT_HOME", home.resolve("installed").toString());
       try (var ephemeral = new java.net.ServerSocket(0)) {
         process.environment().put("HICT_PORT", Integer.toString(ephemeral.getLocalPort()));
       }
@@ -133,6 +220,11 @@ final class LauncherLayoutTest {
       SwingUtilities.invokeAndWait(() -> {
         for (var theme : new Theme[]{Theme.LIGHT, Theme.DARK}) {
           theme.apply();
+          if (System.getProperty("os.name").startsWith("Windows")) {
+            var font = new Font("Segoe UI", Font.PLAIN, 13);
+            assertEquals("Segoe UI", font.getFamily());
+            UIManager.put("defaultFont", new FontUIResource(font));
+          }
           verifyContrast();
           int[] fontSizes = {13, 18, 24};
           for (var size : LauncherSizing.Size.values()) {
@@ -149,6 +241,8 @@ final class LauncherLayoutTest {
                   LauncherSizing.apply(effective);
                   main = mainInState(state);
                   main.setSize(Math.min(cap.width, LauncherSizing.em(36)), main.getPreferredSize().height);
+                  layOut(main);
+                  main.setSize(main.getWidth(), main.getPreferredSize().height);
                   layOut(main);
                   if (main.getPreferredSize().height + LauncherSizing.em(1.9) <= cap.height) break;
                   float smaller = LauncherSizing.smaller(effective);
@@ -189,24 +283,33 @@ final class LauncherLayoutTest {
   private static JPanel mainInState(State state) {
     var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
     var updater = launcher.createUpdateUi();
-    var panel = launcher.createMainPanel(updater);
+    var home = Path.of(System.getenv("HICT_APP_HOME"));
+    var install = new InstallationDialogs(null, new LauncherInstallation(home), () -> home,
+      () -> home, ignored -> {}, () -> true, () -> {});
+    var panel = launcher.createMainPanel(updater, install.footer());
     var file = "folder/deep/workspace/idAnoQuad.Orlando2.1.pri."
       + "a-very-long-sample-name-that-does-not-fit-at-large-display-scales.mapq0.1000.hict.hdf5";
     launcher.renderMainStatus(state.running() || state == State.STARTING, state.running(),
       state == State.ERROR ? 1 : null, new SessionStatus(file, false, 343_000_000));
     try {
+      var latest = LauncherUpdateUi.class.getDeclaredField("latest");
+      latest.setAccessible(true);
+      var refresh = LauncherUpdateUi.class.getDeclaredMethod("refresh");
+      refresh.setAccessible(true);
       if (state == State.UPDATE_AVAILABLE || state == State.RUNNING_WITH_UPDATE) {
-        var field = LauncherUpdateUi.class.getDeclaredField("latest");
-        field.setAccessible(true);
-        field.set(updater, new UpdateClient.Check(UpdateClient.State.AVAILABLE, "3.0.436-ci1-4232ab8", "", null));
-        var refresh = LauncherUpdateUi.class.getDeclaredMethod("refresh");
-        refresh.setAccessible(true);
+        latest.set(updater, new UpdateClient.Check(UpdateClient.State.AVAILABLE, "3.0.436-ci1-4232ab8", "", null));
         refresh.invoke(updater);
       } else if (state == State.READY_TO_RESTART) {
         var ready = LauncherUpdateUi.class.getDeclaredMethod("readyCard", String.class, Runnable.class, boolean.class);
         ready.setAccessible(true);
         updater.banner().add((JPanel) ready.invoke(null, "3.0.436-ci1-4232ab8", (Runnable) () -> {}, true));
         updater.banner().setVisible(true);
+      } else {
+        var checked = LauncherUpdateUi.class.getDeclaredField("checkedAt");
+        checked.setAccessible(true);
+        checked.set(updater, Instant.parse("2026-12-03T15:32:00Z"));
+        latest.set(updater, new UpdateClient.Check(UpdateClient.State.CURRENT, null, "", null));
+        refresh.invoke(updater);
       }
     } catch (ReflectiveOperationException error) {
       throw new AssertionError(error);
@@ -331,6 +434,10 @@ final class LauncherLayoutTest {
         if (metrics.stringWidth(label.getText()) + iconWidth > contentWidth && label.getHeight() > 0) {
           throw new AssertionError("Label clipped at width " + contentWidth + " · " + label.getText());
         }
+      }
+      if (child instanceof WrappedText message && !message.getText().isBlank()
+          && message.getHeight() < message.getPreferredSize().height) {
+        throw new AssertionError("Message clipped vertically: " + message.getText());
       }
       if (child instanceof Container container) {
         verify(container);

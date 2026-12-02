@@ -493,6 +493,10 @@ public final class HictLauncherGui {
     }
 
     JPanel createMainPanel(LauncherUpdateUi updates) {
+      return createMainPanel(updates, this.installationDialogs == null ? null : this.installationDialogs.footer());
+    }
+
+    JPanel createMainPanel(LauncherUpdateUi updates, JComponent installationFooter) {
       var panel = new JPanel(new BorderLayout());
       panel.add(createHeader(), BorderLayout.NORTH);
       var body = new JPanel(new BorderLayout(0, LauncherSizing.em(.7)));
@@ -500,12 +504,44 @@ public final class HictLauncherGui {
       if (updates != null) body.add(updates.banner(), BorderLayout.NORTH);
       body.add(createStatusPanel(), BorderLayout.CENTER);
       panel.add(body, BorderLayout.CENTER);
-      var footer = new JPanel(new BorderLayout(LauncherSizing.em(.5), 0));
+      var footer = new JPanel(new BorderLayout(LauncherSizing.em(.5), LauncherSizing.em(.2)) {
+        private boolean needsSecondRow(java.awt.Container parent) {
+          var update = getLayoutComponent(parent, CENTER);
+          var installation = getLayoutComponent(parent, EAST);
+          return parent.getWidth() > 0 && super.preferredLayoutSize(parent).width > parent.getWidth()
+            && update != null && update.isVisible() && installation != null && installation.isVisible();
+        }
+
+        @Override public java.awt.Dimension preferredLayoutSize(java.awt.Container parent) {
+          if (!needsSecondRow(parent)) return super.preferredLayoutSize(parent);
+          var top = getLayoutComponent(parent, CENTER).getPreferredSize();
+          var bottom = getLayoutComponent(parent, EAST).getPreferredSize();
+          var insets = parent.getInsets();
+          return new java.awt.Dimension(Math.max(top.width, bottom.width) + insets.left + insets.right,
+            top.height + bottom.height + getVgap() + insets.top + insets.bottom);
+        }
+
+        @Override public void layoutContainer(java.awt.Container parent) {
+          if (!needsSecondRow(parent)) {
+            super.layoutContainer(parent);
+            return;
+          }
+          var insets = parent.getInsets();
+          int width = parent.getWidth() - insets.left - insets.right;
+          var top = getLayoutComponent(parent, CENTER);
+          var bottom = getLayoutComponent(parent, EAST);
+          int topHeight = top.getPreferredSize().height;
+          var bottomSize = bottom.getPreferredSize();
+          top.setBounds(insets.left, insets.top, width, topHeight);
+          bottom.setBounds(insets.left + Math.max(0, width - bottomSize.width),
+            insets.top + topHeight + getVgap(), Math.min(bottomSize.width, width), bottomSize.height);
+        }
+      });
       footer.setBorder(BorderFactory.createCompoundBorder(
         BorderFactory.createMatteBorder(1, 0, 0, 0, UIManager.getColor("HiCT.border")),
         LauncherSizing.padding(.5, 1, .5, 1)));
       if (updates != null) footer.add(updates.footer(), BorderLayout.CENTER);
-      if (this.installationDialogs != null) footer.add(this.installationDialogs.footer(), BorderLayout.EAST);
+      if (installationFooter != null) footer.add(installationFooter, BorderLayout.EAST);
       panel.add(footer, BorderLayout.SOUTH);
       createLogArea();
       return panel;

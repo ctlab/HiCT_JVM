@@ -9,6 +9,7 @@ import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherIcon;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.PathField;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.ScrollableWidthPanel;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
 
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
@@ -16,6 +17,7 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
+import java.awt.Point;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -37,6 +39,8 @@ import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.SwingUtilities;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JToggleButton;
@@ -235,7 +239,10 @@ public final class SettingsPanel extends JPanel {
     } finally {
       selectingPage = false;
     }
-    render();
+    var scroll = render();
+    SwingUtilities.invokeLater(() -> {
+      if (scroll.getParent() == pageHost) scroll.getViewport().setViewPosition(new Point());
+    });
   }
 
   private void restorePage() {
@@ -251,7 +258,7 @@ public final class SettingsPanel extends JPanel {
     }
   }
 
-  private void render() {
+  private JScrollPane render() {
     String filter = search.getText().strip().toLowerCase(Locale.ROOT);
     var form = new FormBuilder();
     if (filter.isEmpty()) {
@@ -343,6 +350,7 @@ public final class SettingsPanel extends JPanel {
     refreshSave();
     ((CardLayout) footer.getLayout()).show(footer, filter.isEmpty() && page == Page.INSTALLATION
       && extraPages.containsKey(page) && !changed() ? "close" : "settings");
+    return scroll;
   }
 
   private static boolean matches(SettingDescriptor setting, String value) {
@@ -370,8 +378,8 @@ public final class SettingsPanel extends JPanel {
 
   private void addControl(FormBuilder form, SettingDescriptor descriptor, String label) {
     var box = new JPanel(new BorderLayout(0, 3));
-    var status = new JLabel();
-    status.putClientProperty("html.disable", true);
+    var status = new WrappedText("", box::getWidth);
+    status.setFont(UIManager.getFont("Label.font"));
     if (locked(descriptor)) {
       var display = new JTextField(effective(descriptor), 10);
       display.setEditable(false);
@@ -395,7 +403,7 @@ public final class SettingsPanel extends JPanel {
     form.add(label, box, descriptor.page() == Page.GENERAL ? "" : descriptor.hint());
   }
 
-  private JComponent control(SettingDescriptor descriptor, JLabel status) {
+  private JComponent control(SettingDescriptor descriptor, JTextArea status) {
     String value = effective(descriptor);
     if (descriptor.isPath()) return pathControl(descriptor, value, status);
     List<Choice> options = context.options().get(descriptor.key());
@@ -429,7 +437,7 @@ public final class SettingsPanel extends JPanel {
     return field;
   }
 
-  private JComponent choiceControl(SettingDescriptor descriptor, String value, List<Choice> choices, JLabel status) {
+  private JComponent choiceControl(SettingDescriptor descriptor, String value, List<Choice> choices, JTextArea status) {
     if (descriptor.key().equals("theme") || descriptor.key().equals("logLevel")
         || descriptor.key().equals("launcherSize")) {
       var segments = new ArrayList<>(choices);
@@ -448,7 +456,7 @@ public final class SettingsPanel extends JPanel {
     return picker;
   }
 
-  private JComponent hostControl(SettingDescriptor descriptor, String value, JLabel status) {
+  private JComponent hostControl(SettingDescriptor descriptor, String value, JTextArea status) {
     var row = new JPanel(new BorderLayout(0, 5));
     var picker = new JComboBox<>(new String[]{"Only this computer", "Other computers on my network", "Custom address"});
     picker.setSelectedIndex(value.equals("127.0.0.1") ? 0 : value.equals("0.0.0.0") ? 1 : 2);
@@ -466,7 +474,7 @@ public final class SettingsPanel extends JPanel {
     return row;
   }
 
-  private JComponent pathControl(SettingDescriptor descriptor, String value, JLabel status) {
+  private JComponent pathControl(SettingDescriptor descriptor, String value, JTextArea status) {
     var row = new JPanel(new BorderLayout(6, 0));
     var pathField = new PathField(descriptor.label(), descriptor.page() == Page.TOOLS ? null
       : () -> browse(descriptor, status));
@@ -495,7 +503,7 @@ public final class SettingsPanel extends JPanel {
     return row;
   }
 
-  private void browse(SettingDescriptor descriptor, JLabel status) {
+  private void browse(SettingDescriptor descriptor, JTextArea status) {
     var chooser = new JFileChooser();
     chooser.setFileSelectionMode(descriptor.type() == Kind.DIR ? JFileChooser.DIRECTORIES_ONLY : JFileChooser.FILES_ONLY);
     if (!effective(descriptor).isBlank()) {
@@ -510,7 +518,7 @@ public final class SettingsPanel extends JPanel {
     }
   }
 
-  private void startToolProbe(SettingDescriptor descriptor, Path executable, JLabel status, boolean useOnSuccess) {
+  private void startToolProbe(SettingDescriptor descriptor, Path executable, JTextArea status, boolean useOnSuccess) {
     status.setText("Checking version…");
     status.setVisible(true);
     new SwingWorker<ToolVersionProbe.Result, Void>() {
@@ -535,7 +543,7 @@ public final class SettingsPanel extends JPanel {
     }.execute();
   }
 
-  private void checkPort(SettingDescriptor descriptor, String text, JLabel status) {
+  private void checkPort(SettingDescriptor descriptor, String text, JTextArea status) {
     if (descriptor.error(text) != null || text.isBlank()) return;
     new SwingWorker<String, Void>() {
       @Override protected String doInBackground() { return context.portCheck().apply(Integer.parseInt(text)); }
@@ -554,7 +562,7 @@ public final class SettingsPanel extends JPanel {
     }.execute();
   }
 
-  private void edit(SettingDescriptor descriptor, String value, JLabel status) {
+  private void edit(SettingDescriptor descriptor, String value, JTextArea status) {
     draft.put(descriptor.key(), value);
     if (descriptor.page() == Page.PERFORMANCE && descriptor.advanced()) {
       preset = Preset.CUSTOM;
