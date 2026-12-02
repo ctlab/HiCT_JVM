@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Reattach compatible overlays after cuts within a bin and check map, ruler and track alignment across assembly edits.
+
 - Keep live colour changes in sync across windows and verify that visible Hi-C and ModDotPlot tiles stay drawn.
 
 - Restore the larger default Launcher window on displays where it fits.

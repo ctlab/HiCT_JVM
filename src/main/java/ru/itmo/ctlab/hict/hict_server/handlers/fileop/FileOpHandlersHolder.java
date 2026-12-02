@@ -1889,16 +1889,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
         final var source = primaryWrapper.getChunkedFile();
         ru.itmo.ctlab.hict.hict_library.assembly.SequenceOverlayCompatibility.requireCompatible(source, secondaryChunkedFile);
         // Prepare the candidate completely before closing or replacing an existing source.
-        if (source.getContigTree().getRoot() == null) {
-          final long length = secondaryChunkedFile.getAssemblyInfo().contigs().stream().mapToLong(t -> t.descriptor().getLengthBp()).sum();
-          if (length > 0) secondaryChunkedFile.scaffoldingOperations().moveRegionToDebris(0, length,
-            ResolutionDescriptor.fromResolutionOrder(0), QueryLengthUnit.BASE_PAIRS);
-        } else {
-          final var agp = source.getAgpProcessor().getAssemblyAGPRecords().stream()
-            .map(Object::toString).collect(java.util.stream.Collectors.joining("\n"));
-          try (var reader = new StringReader(agp)) { secondaryChunkedFile.importAGP(reader); }
-          synchronizeTargetVisibilityFromSource(source, secondaryChunkedFile);
-        }
+        synchronizeOverlayAssembly(source, secondaryChunkedFile, ASSEMBLY_SOURCE_PRIMARY);
       }
       compatibility = analyzeSecondaryCompatibility(primaryWrapper.getChunkedFile(), secondaryChunkedFile);
       if (generatedOverlay && !compatibility.sameMatrixSizes()) {

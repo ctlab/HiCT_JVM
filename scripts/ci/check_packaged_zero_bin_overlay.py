@@ -13,7 +13,7 @@ import time
 import h5py
 
 from check_packaged_converter import api, server
-from check_zero_bin_edits import restore, run_edit_matrix
+from check_zero_bin_edits import descriptors, exact_split, restore, run_edit_matrix
 
 
 def wait_for_overlay(port, data, evidence, kind, request, label=None):
@@ -58,10 +58,10 @@ def run(package, evidence):
         subprocess.run([fixture_java, "--class-path", str(jar), str(fixture), "zero-bin", str(data)],
                        cwd=root, timeout=35, check=True)
         with server(root, evidence, java, jar, package, None, "zero-bin") as port:
-            verify_session(port, data, evidence)
+            verify_session(port, data, evidence, browser_url=f"http://127.0.0.1:{port}")
 
 
-def verify_session(port, data, evidence):
+def verify_session(port, data, evidence, browser_url=None):
     api(port, "/open", {"filename": "zero-bin.hict.hdf5"})
     api(port, "/link_fasta", {"fastaFilename": "zero-bin.fa"})
     api(port, "/move_selection_range", dict(startBP=80007, endBP=102320, targetStartBP=25000,
@@ -93,7 +93,18 @@ def verify_session(port, data, evidence):
     baseline = restore(port, "undo")
     for output in overlays:
         api(port, "/sources/attach", {"path": output.relative_to(data).as_posix()})
-    run_edit_matrix(port, data, evidence, baseline)
+    if browser_url:
+        from check_zero_bin_browser_geometry import geometry_probe
+        with geometry_probe(browser_url, f"http://127.0.0.1:{port}", data, evidence) as probe:
+            run_edit_matrix(port, data, evidence, baseline, observe=probe.observe)
+    else:
+        run_edit_matrix(port, data, evidence, baseline)
+    active = api(port, "/attach", {})["openFileResponse"]
+    exact_split(port, descriptors(active)[0]["contigId"], 12998)
+    for output in overlays:
+        attached = api(port, "/secondary/open", {"filename": output.relative_to(data).as_posix()})
+        assert attached["attached"] and attached["compatibility"]["sharedReference"], attached
+    restore(port, "undo")
 
 
 def main():
