@@ -3,7 +3,6 @@ package ru.itmo.ctlab.hict.hict_server.launcher.ui;
 import com.formdev.flatlaf.FlatDarkLaf;
 import com.formdev.flatlaf.FlatLightLaf;
 import com.formdev.flatlaf.FlatLaf;
-import com.formdev.flatlaf.util.UIScale;
 
 import java.awt.Color;
 import java.io.IOException;
@@ -11,7 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import javax.swing.UIManager;
-import javax.swing.plaf.FontUIResource;
 
 public enum Theme {
   SYSTEM, LIGHT, DARK;
@@ -23,11 +21,6 @@ public enum Theme {
     } else {
       FlatLightLaf.setup();
     }
-    // Keep the platform's font family while applying zoom to the Launcher base size.
-    var defaults = UIManager.getLookAndFeelDefaults();
-    var font = defaults.getFont("defaultFont");
-    defaults.put("defaultFont", new FontUIResource(
-      font.deriveFont(LauncherSizing.BASE_FONT_SIZE * UIScale.getZoomFactor())));
     UIManager.put("Panel.background", color(dark ? 0x1e2126 : 0xf6f7f9));
     UIManager.put("Label.foreground", color(dark ? 0xeef0f3 : 0x1f2937));
     UIManager.put("Label.disabledForeground", color(dark ? 0xaab2bf : 0x5b6472));

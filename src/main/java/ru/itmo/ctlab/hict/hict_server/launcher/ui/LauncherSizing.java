@@ -16,9 +16,10 @@ import javax.swing.JButton;
 import javax.swing.Icon;
 import javax.swing.UIManager;
 import javax.swing.border.AbstractBorder;
+import javax.swing.plaf.FontUIResource;
 
 public final class LauncherSizing {
-  static final int BASE_FONT_SIZE = 13;
+  private static final int BASE_FONT_SIZE = 13;
 
   public enum Size {
     COMPACT("compact", "Compact", 1),
@@ -57,7 +58,15 @@ public final class LauncherSizing {
   }
 
   public static void apply(float factor) {
-    if (UIScale.setZoomFactor(factor * systemTextScale * desktopScaleCorrection)) FlatLaf.updateUI();
+    float zoom = factor * systemTextScale * desktopScaleCorrection;
+    boolean zoomChanged = UIScale.setZoomFactor(zoom);
+    // FlatLaf also honours the desktop's UIManager font override when zooming.
+    // Apply the Launcher size to that effective font, keeping its family and style.
+    var font = UIManager.getFont("defaultFont");
+    int size = Math.max(1, Math.round(BASE_FONT_SIZE * zoom));
+    boolean fontChanged = font != null && font.getSize() != size;
+    if (fontChanged) UIManager.put("defaultFont", new FontUIResource(font.deriveFont((float) size)));
+    if (zoomChanged || fontChanged) FlatLaf.updateUI();
   }
 
   public static float currentSize() {

@@ -32,6 +32,7 @@ import javax.swing.JLabel;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import javax.swing.JTextField;
+import javax.swing.plaf.FontUIResource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -49,6 +50,34 @@ final class LauncherLayoutTest {
   }
 
   @TempDir Path home;
+
+  @Test
+  void launcherSizesOverrideTheDesktopBaseFontAndKeepAccessibilityScale() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      var previous = UIManager.get("defaultFont");
+      float previousSize = LauncherSizing.currentSize();
+      try {
+        Theme.LIGHT.apply();
+        for (float desktopSize : new float[]{12, 15}) {
+          LauncherSizing.apply(LauncherSizing.Size.COMPACT.factor());
+          var font = UIManager.getFont("defaultFont");
+          UIManager.put("defaultFont", new FontUIResource(font.deriveFont(desktopSize)));
+          Theme.LIGHT.apply();
+          LauncherSizing.apply(LauncherSizing.Size.COMPACT.factor());
+          assertEquals(13, UIManager.getFont("Label.font").getSize());
+          LauncherSizing.apply(LauncherSizing.Size.LARGE.factor());
+          assertEquals(18, UIManager.getFont("Label.font").getSize());
+        }
+        LauncherSizing.setSystemTextScale(1.5f);
+        LauncherSizing.apply(LauncherSizing.Size.LARGE.factor());
+        assertEquals(27, UIManager.getFont("Label.font").getSize());
+      } finally {
+        LauncherSizing.setSystemTextScale(1);
+        LauncherSizing.apply(previousSize);
+        UIManager.put("defaultFont", previous);
+      }
+    });
+  }
 
   @Test
   void longSettingsLabelWrapsInsideTheForm() throws Exception {
