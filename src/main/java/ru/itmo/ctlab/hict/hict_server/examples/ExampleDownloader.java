@@ -25,6 +25,7 @@
 package ru.itmo.ctlab.hict.hict_server.examples;
 
 import ru.itmo.ctlab.hict.hict_server.jobs.BackgroundJob;
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
@@ -54,7 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Downloads the files of one catalog example, as one cancellable background job.
  *
- * <p>The client names only an example id. The addresses, names, sizes and hashes come from the catalog the
+ * <p>The client selects an example and may choose a certificate mode. Addresses, names, sizes and hashes come from the catalog the
  * server loaded. Every address, including each redirect, must be https and resolve only to public
  * addresses; redirects are followed by hand, a few at most. Files go to
  * {@code <data>/examples/<exampleId>/<filename>} (names are validated and the final path is checked to be
@@ -74,18 +75,21 @@ public final class ExampleDownloader {
   }
 
   /** What a client sees. */
+  public record CertificateFailure(String trustMode, boolean sha256Pinned, boolean allFilesPinned) {}
+
   public record Status(@NotNull State state, @Nullable String exampleId, double progress, @NotNull String message,
                        @Nullable String error, long downloadedBytes, long totalBytes, @Nullable String currentFile,
                        @NotNull List<String> files, @NotNull List<String> skippedOptional, boolean allRequiredPresent,
-                       @Nullable String jobId) {
+                       @Nullable String jobId, @Nullable CertificateFailure certificateFailure) {
     public Status(State state, String exampleId, double progress, String message, String error,
                   long downloadedBytes, long totalBytes, String currentFile, List<String> files,
                   List<String> skippedOptional, boolean allRequiredPresent) {
-      this(state, exampleId, progress, message, error, downloadedBytes, totalBytes, currentFile, files, skippedOptional, allRequiredPresent, null);
+      this(state, exampleId, progress, message, error, downloadedBytes, totalBytes, currentFile,
+        files, skippedOptional, allRequiredPresent, null, null);
     }
     Status withJobId(String id) {
       return new Status(state, exampleId, progress, message, error, downloadedBytes, totalBytes, currentFile,
-        files, skippedOptional, allRequiredPresent, id);
+        files, skippedOptional, allRequiredPresent, id, certificateFailure);
     }
   }
 
@@ -148,7 +152,7 @@ public final class ExampleDownloader {
 
   private final Path dataDirectory;
   private final UrlPolicy policy;
-  private final PinnedDownloadClient client;
+  private PinnedDownloadClient activeClient;
   private final long freeSpaceMargin;
   private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
     final var t = new Thread(r, "hict-example-download");
@@ -158,7 +162,6 @@ public final class ExampleDownloader {
   private final Object lock = new Object();
   private Status status = idle();
   private AtomicBoolean cancel = new AtomicBoolean(false);
-  private java.util.concurrent.Future<?> runningJob;
   private String jobId;
   private long startedAtMs;
   private long finishedAtMs;
@@ -214,7 +217,6 @@ public final class ExampleDownloader {
     this.policy = policy;
     this.freeSpaceMargin = freeSpaceMargin;
     this.cachedFileRemoval = cachedFileRemoval;
-    this.client = new PinnedDownloadClient();
   }
 
   private static Status idle() {
@@ -231,8 +233,7 @@ public final class ExampleDownloader {
     synchronized (lock) {
       if (status.state() == State.RUNNING) {
         cancel.set(true);
-        client.cancelActive();
-        if (runningJob != null) runningJob.cancel(true);
+        if (activeClient != null) activeClient.cancelActive();
       }
       return status.withJobId(jobId);
     }
@@ -240,6 +241,10 @@ public final class ExampleDownloader {
 
   /** Starts downloading the example, or reports the running job when it is the same example. */
   public @NotNull Status start(final @NotNull ExamplesCatalog.Example example) {
+    return start(example, TlsTrust.configured());
+  }
+
+  public @NotNull Status start(final @NotNull ExamplesCatalog.Example example, final TlsTrust.Mode trust) {
     synchronized (lock) {
       if (status.state() == State.RUNNING) {
         if (example.id().equals(status.exampleId())) {
@@ -256,15 +261,19 @@ public final class ExampleDownloader {
       startedAtMs = System.currentTimeMillis();
       finishedAtMs = 0;
       status = new Status(State.RUNNING, example.id(), 0.0d, "Starting", null, 0L, 0L, null, List.of(), List.of(), false);
-      runningJob = executor.submit(() -> run(example, flag));
+      executor.submit(() -> run(example, flag, trust));
       return status.withJobId(jobId);
     }
   }
 
-  private void run(final ExamplesCatalog.Example example, final AtomicBoolean flag) {
+  private void run(final ExamplesCatalog.Example example, final AtomicBoolean flag, final TlsTrust.Mode trust) {
     final var done = new ArrayList<String>();
     final var skipped = new ArrayList<String>();
-    try {
+    try (var client = new PinnedDownloadClient(trust)) {
+      synchronized (lock) {
+        if (flag.get()) throw new CancellationException("Cancelled");
+        activeClient = client;
+      }
       final var files = example.body().getJsonArray("files");
       final var folder = destinationFolder(example.id());
       long total = 0L;
@@ -282,13 +291,17 @@ public final class ExampleDownloader {
         final var name = file.getString("filename");
         final boolean lastFile = i == files.size() - 1;
         try {
-          download(example, file, folder, flag, (soFar, size) -> publish(example.id(), finishedBytes[0] + soFar,
+          download(client, example, file, folder, flag, (soFar, size) -> publish(example.id(), finishedBytes[0] + soFar,
             expectedTotal > 0 ? expectedTotal : lastFile && size > 0 ? finishedBytes[0] + size : 0L, name, done, skipped));
           done.add(name);
           finishedBytes[0] += Files.size(folder.resolve(name));
         } catch (final CancellationException cancelled) {
           throw cancelled;
         } catch (final IOException | RuntimeException failure) {
+          if (TlsTrust.isCertificateFailure(failure)) {
+            boolean allPinned = files.stream().map(JsonObject.class::cast).allMatch(ExampleDownloader::isPinned);
+            throw new ExampleCertificateException(name, new CertificateFailure(trust.value(), isPinned(file), allPinned), failure);
+          }
           if (required) {
             throw failure;
           }
@@ -332,13 +345,34 @@ public final class ExampleDownloader {
         }
         return;
       }
+      var certificate = failure instanceof ExampleCertificateException blocked ? blocked : null;
       final var message = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
       log.info("Example download failed: {}", message);
       synchronized (lock) {
         finishedAtMs = System.currentTimeMillis();
         status = new Status(State.FAILED, example.id(), status.progress(), "Failed", message, status.downloadedBytes(),
-          status.totalBytes(), null, List.copyOf(done), List.copyOf(skipped), false);
+          status.totalBytes(), certificate == null ? null : certificate.file, List.copyOf(done), List.copyOf(skipped), false,
+          null, certificate == null ? null : certificate.details);
       }
+    } finally {
+      synchronized (lock) {
+        activeClient = null;
+      }
+    }
+  }
+
+  private static boolean isPinned(JsonObject file) {
+    return file.getString("sha256") != null;
+  }
+
+  private static final class ExampleCertificateException extends IOException {
+    final String file;
+    final CertificateFailure details;
+
+    ExampleCertificateException(String file, CertificateFailure details, Throwable cause) {
+      super("HiCT couldn't confirm this server's identity. Corporate networks often cause this.", cause);
+      this.file = file;
+      this.details = details;
     }
   }
 
@@ -367,7 +401,7 @@ public final class ExampleDownloader {
     void update(long downloaded, long size);
   }
 
-  private void download(final ExamplesCatalog.Example example, final JsonObject file, final Path folder,
+  private void download(final PinnedDownloadClient client, final ExamplesCatalog.Example example, final JsonObject file, final Path folder,
                         final AtomicBoolean flag, final Progress progress) throws IOException {
     final var name = file.getString("filename");
     final var target = folder.resolve(name).normalize();
@@ -419,7 +453,7 @@ public final class ExampleDownloader {
     }
 
     for (int attempt = 0; attempt < 2; attempt++) {
-      final var response = open(uri, have, etag != null ? etag : lastModified, flag);
+      final var response = open(client, uri, have, etag != null ? etag : lastModified, flag);
       final int code = response.statusCode();
       if (code == 416) {
         response.body().close();
@@ -529,7 +563,7 @@ public final class ExampleDownloader {
     Files.deleteIfExists(meta);
   }
 
-  private PinnedDownloadClient.Response open(final URI first, final long have, final @Nullable String validator,
+  private PinnedDownloadClient.Response open(final PinnedDownloadClient client, final URI first, final long have, final @Nullable String validator,
                                               final AtomicBoolean flag) throws IOException {
     var uri = first;
     for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -625,8 +659,7 @@ public final class ExampleDownloader {
   }
 
   public void close() {
-    cancel.set(true);
+    cancel();
     executor.shutdownNow();
-    client.close();
   }
 }

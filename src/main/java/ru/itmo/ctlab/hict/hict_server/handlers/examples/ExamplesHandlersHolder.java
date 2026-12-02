@@ -35,13 +35,14 @@ import org.jetbrains.annotations.NotNull;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.examples.ExampleDownloader;
 import ru.itmo.ctlab.hict.hict_server.examples.ExamplesCatalog;
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 
 import java.nio.file.Path;
 
 /**
  * {@code /examples/catalog} lists the merged catalog, and {@code /examples/download/start|status|cancel} fetch one
- * example. The client sends an example id only. The server looks the example up in the catalog it loads itself,
+ * example. The client sends an example id and an optional certificate mode. The server looks the example up in its catalog,
  * so addresses, file names and hashes are never taken from a request.
  */
 public class ExamplesHandlersHolder extends HandlersHolder {
@@ -112,12 +113,20 @@ public class ExamplesHandlersHolder extends HandlersHolder {
         ctx.fail(new HttpException(400, "exampleId is required"));
         return;
       }
+      Object requestedMode = body.getValue("tlsTrust");
+      TlsTrust.Mode trust = requestedMode == null ? TlsTrust.configured()
+        : java.util.Arrays.stream(TlsTrust.Mode.values()).filter(mode -> mode.value().equals(requestedMode))
+          .findFirst().orElse(null);
+      if (trust == null) {
+        ctx.fail(new HttpException(400, "tlsTrust must be system, bundled or insecure"));
+        return;
+      }
       vertx.executeBlocking(() -> ExamplesCatalog.load(root).find(id), false).map(example -> {
         if (example == null) {
           throw new HttpException(404, "Unknown example " + id);
         }
         try {
-          return Json.encode(downloader(root).start(example));
+          return Json.encode(downloader(root).start(example, trust));
         } catch (final IllegalStateException busy) {
           throw new HttpException(409, busy.getMessage());
         }

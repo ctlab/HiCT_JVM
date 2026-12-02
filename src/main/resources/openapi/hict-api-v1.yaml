@@ -1756,11 +1756,12 @@ paths:
       tags: [Files]
       summary: Download the files of one example in the background
       description: >
-        Takes an example id only. The server resolves addresses, names, sizes and hashes from its own
+        Takes an example id and an optional certificate mode for this job. The server resolves addresses, names, sizes and hashes from its own
         catalog, accepts https addresses that resolve to public hosts (each redirect is checked again),
         resumes partial files with Range and If-Range, verifies length and sha256 when the catalog has
         them, writes to `<data>/examples/<id>/` through a temporary name, and records a manifest with
-        the attribution. Optional files may fail. Nothing downloaded is executed.
+        the attribution. Other failures on optional files may be skipped. Certificate failures include retry information.
+        Nothing downloaded is executed.
       operationId: startExampleDownload
       requestBody:
         required: true
@@ -1771,6 +1772,10 @@ paths:
               required: [exampleId]
               properties:
                 exampleId: { type: string }
+                tlsTrust:
+                  type: string
+                  enum: [system, bundled, insecure]
+                  description: Omit to use the server setting. Insecure disables TLS certificate and hostname verification while keeping pinned SHA-256 checks.
       responses:
         '200':
           description: Job status
@@ -1793,6 +1798,8 @@ paths:
       summary: Status of the example download
       description: >-
         Includes the local jobId, whose /jobs identifier is download/{jobId}.
+        A certificateFailure object reports trustMode (system, bundled or insecure),
+        sha256Pinned for the affected file, and allFilesPinned for the example.
         A zero totalBytes means that the transfer size is unknown; progress in
         /jobs is null until a reliable total is available. Cancellation via
         /jobs/cancel is scoped to this exact download attempt.

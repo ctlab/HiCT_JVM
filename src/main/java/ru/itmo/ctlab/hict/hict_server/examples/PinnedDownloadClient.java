@@ -1,6 +1,7 @@
 package ru.itmo.ctlab.hict.hict_server.examples;
 
 import io.vertx.core.Vertx;
+import io.vertx.core.VertxOptions;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
@@ -29,14 +30,10 @@ final class PinnedDownloadClient implements AutoCloseable {
   private final boolean ownsVertx;
   private final HttpClient client;
 
-  PinnedDownloadClient() {
-    this(TlsTrust.configured());
-  }
-
   PinnedDownloadClient(TlsTrust.Mode trust) {
     final var context = Vertx.currentContext();
     ownsVertx = context == null;
-    vertx = ownsVertx ? Vertx.vertx() : context.owner();
+    vertx = ownsVertx ? Vertx.vertx(new VertxOptions().setEventLoopPoolSize(2).setWorkerPoolSize(2)) : context.owner();
     client = vertx.createHttpClient(TlsTrust.configure(new HttpClientOptions()
       .setConnectTimeout(15_000).setIdleTimeout(60)
       .setKeepAlive(false).setTryUseCompression(false), trust));

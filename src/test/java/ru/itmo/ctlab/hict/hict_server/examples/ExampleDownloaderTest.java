@@ -2,13 +2,18 @@ package ru.itmo.ctlab.hict.hict_server.examples;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
 
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -16,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.security.KeyStore;
 import java.util.HexFormat;
 import java.util.ArrayList;
 import java.util.List;
@@ -238,6 +244,48 @@ class ExampleDownloaderTest {
     assertEquals("P", manifest.getJsonObject("attribution").getString("provider"));
     assertEquals(sha(payload), manifest.getJsonArray("files").getJsonObject(0).getString("sha256"));
     assertTrue(s.allRequiredPresent());
+  }
+
+  @Test void certificateRetryDoesNotDisablePinnedChecksums() throws Exception {
+    Path keys = data.resolve("https-fixture.p12");
+    String tool = System.getProperty("os.name").startsWith("Windows") ? "keytool.exe" : "keytool";
+    var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", tool).toString(),
+      "-genkeypair", "-alias", "fixture", "-dname", "CN=127.0.0.1", "-ext", "SAN=IP:127.0.0.1",
+      "-keyalg", "EC", "-validity", "2", "-storetype", "PKCS12", "-keystore", keys.toString(),
+      "-storepass", "fixture-only", "-noprompt").redirectErrorStream(true)
+      .redirectOutput(data.resolve("keytool.log").toFile()).start();
+    assertTrue(process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS));
+    assertEquals(0, process.exitValue(), Files.readString(data.resolve("keytool.log")));
+    var passwords = "fixture-only".toCharArray();
+    var keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+    keyManagers.init(KeyStore.getInstance(keys.toFile(), passwords), passwords);
+    var context = SSLContext.getInstance("TLS");
+    context.init(keyManagers.getKeyManagers(), null, null);
+    server.stop(0);
+    var https = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    https.setHttpsConfigurator(new HttpsConfigurator(context));
+    server = https;
+    base = "https://127.0.0.1:" + server.getAddress().getPort();
+    serve("/f", exchange -> send(exchange, 200, payload, payload.length));
+    var downloader = downloader();
+    var pinned = example(file("a.bin", "/f", payload.length, sha(payload), true));
+    for (var mode : List.of(TlsTrust.Mode.BUNDLED, TlsTrust.Mode.SYSTEM)) {
+      downloader.start(pinned, mode);
+      var declined = await(downloader);
+      assertEquals(ExampleDownloader.State.FAILED, declined.state());
+      assertEquals("a.bin", declined.currentFile());
+      assertEquals(new ExampleDownloader.CertificateFailure(mode.value(), true, true), declined.certificateFailure());
+    }
+    var damaged = example(file("a.bin", "/f", payload.length, sha(new byte[]{1}), true));
+    downloader.start(damaged, TlsTrust.Mode.INSECURE);
+    var rejected = await(downloader);
+    assertEquals(ExampleDownloader.State.FAILED, rejected.state());
+    assertNull(rejected.certificateFailure());
+    assertTrue(rejected.error().contains("sha256 does not match"), rejected.error());
+    assertFalse(Files.exists(data.resolve("examples/ex1/a.bin")));
+    downloader.start(pinned, TlsTrust.Mode.INSECURE);
+    assertEquals(ExampleDownloader.State.READY, await(downloader).state());
+    assertArrayEquals(payload, Files.readAllBytes(data.resolve("examples/ex1/a.bin")));
   }
 
   @Test void cacheDiscoveryRequiresCurrentRecipeAndRecordedFileMetadata() throws Exception {
