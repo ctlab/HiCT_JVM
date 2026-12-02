@@ -979,6 +979,8 @@ public class FileOpHandlersHolder extends HandlersHolder {
       var value = registry.describe(layer).put("assembly", layer.wrapper() != null && layer.wrapper() == active)
         .put("order", snapshot.layers().size());
       value.remove("version");
+      value.remove("contentVersion");
+      value.remove("visualizationVersion");
       value.remove("error");
       value.remove("compatibility");
       value.remove("capabilities");

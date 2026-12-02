@@ -3,6 +3,7 @@ package ru.itmo.ctlab.hict.hict_server.launcher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.Theme;
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.FormBuilder;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess.SessionStatus;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdateUi;
@@ -30,6 +31,7 @@ import javax.swing.AbstractButton;
 import javax.swing.JLabel;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
+import javax.swing.JTextField;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -47,6 +49,24 @@ final class LauncherLayoutTest {
   }
 
   @TempDir Path home;
+
+  @Test
+  void longSettingsLabelWrapsInsideTheForm() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      var form = new FormBuilder();
+      var field = new JTextField();
+      String text = "External upstream ModDotPlot executable";
+      var group = form.add(text, field, "");
+      form.panel().setSize(180, 160);
+      layOut(form.panel());
+      layOut(form.panel());
+      var label = (JLabel) group.getComponent(0);
+      var metrics = label.getFontMetrics(label.getFont());
+      assertEquals(field, label.getLabelFor());
+      assertTrue(metrics.stringWidth(text) > label.getWidth(), "The fixture must need a second line");
+      assertTrue(label.getHeight() >= metrics.getHeight() * 2, "The label must have room for wrapped text");
+    });
+  }
 
   @Test
   void mainAndConfigurationFitInEveryScaledWindow() throws Exception {

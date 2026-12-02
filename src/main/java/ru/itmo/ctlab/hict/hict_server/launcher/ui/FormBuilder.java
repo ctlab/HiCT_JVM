@@ -1,6 +1,7 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.ui;
 
 import java.awt.BorderLayout;
+import java.awt.Dimension;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
@@ -10,6 +11,8 @@ import javax.swing.JPanel;
 import javax.swing.JViewport;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
+import javax.swing.plaf.basic.BasicHTML;
+import javax.swing.text.View;
 
 public final class FormBuilder {
   private final JPanel form = new JPanel(new GridBagLayout());
@@ -35,15 +38,25 @@ public final class FormBuilder {
 
   public JPanel add(String label, JComponent control, String hint) {
     var group = new JPanel(new BorderLayout(0, 4));
-    var name = new JLabel(label);
+    var formatted = BasicHTML.isHTMLString(label) ? label : "<html>" + label
+      .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</html>";
+    var name = new JLabel(formatted) {
+      @Override public Dimension getPreferredSize() {
+        var preferred = super.getPreferredSize();
+        var view = (View) getClientProperty(BasicHTML.propertyKey);
+        int width = availableWidth(group);
+        if (view == null || width <= 0) return preferred;
+        var insets = getInsets();
+        view.setSize(Math.max(1, width - insets.left - insets.right), Integer.MAX_VALUE);
+        int height = (int) Math.ceil(view.getPreferredSpan(View.Y_AXIS)) + insets.top + insets.bottom;
+        return new Dimension(Math.min(width, preferred.width), height);
+      }
+    };
     name.setLabelFor(control);
     group.add(name, BorderLayout.NORTH);
     group.add(control, BorderLayout.CENTER);
     if (hint != null && !hint.isBlank()) {
-      var text = new WrappedText(hint, () -> {
-        var viewport = SwingUtilities.getAncestorOfClass(JViewport.class, group);
-        return viewport == null ? group.getWidth() : viewport.getWidth();
-      });
+      var text = new WrappedText(hint, () -> availableWidth(group));
       var muted = UIManager.getColor("Label.disabledForeground");
       if (muted != null) {
         text.setForeground(muted);
@@ -52,6 +65,11 @@ public final class FormBuilder {
     }
     add(group);
     return group;
+  }
+
+  private static int availableWidth(JPanel group) {
+    var viewport = SwingUtilities.getAncestorOfClass(JViewport.class, group);
+    return viewport == null ? group.getWidth() : viewport.getWidth();
   }
 
   public JPanel panel() { return form; }
