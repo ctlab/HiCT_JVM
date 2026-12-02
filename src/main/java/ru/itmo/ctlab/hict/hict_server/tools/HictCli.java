@@ -48,6 +48,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import ru.itmo.ctlab.hict.hict_server.info.AttributionInfo;
 
 @Command(
   name = "hict",
@@ -103,7 +104,7 @@ public class HictCli implements Runnable {
       String licenses = application == null || application.isBlank() ? "licenses/" : Path.of(application).resolve("licenses") + "/";
       return new String[]{
         "HiCT " + BuildVersion.version(),
-        ru.itmo.ctlab.hict.hict_server.info.AttributionInfo.copyrightLine(),
+        AttributionInfo.copyrightLine(),
         "MIT License. Third-party components keep their own licenses: " + licenses + " and " + licenses + "THIRD_PARTY_LICENSES.md",
         "JVM revision " + BuildVersion.backendRevision(),
         "WebUI revision " + BuildVersion.webuiRevision()
@@ -747,25 +748,25 @@ public class HictCli implements Runnable {
       case "hictk" -> {
         System.err.println("hictk is bundled/configured as an optional .hic/.cool tool and is provided by its upstream authors under its own license.");
         System.err.println("Project: https://github.com/paulsengroup/hictk");
-        System.err.println("Citation: Rossini R, Paulsen J. Bioinformatics 2024;40(7):btae408.");
+        System.err.println(AttributionInfo.HICTK.text());
       }
       case "minimap2" -> {
         System.err.println("minimap2 is bundled/configured as an optional alignment tool and is provided by its upstream authors under its own license.");
         System.err.println("Project: https://github.com/lh3/minimap2");
-        System.err.println("Citation: Li H. Bioinformatics 2018;34(18):3094-3100.");
+        System.err.println(AttributionInfo.MINIMAP2.text());
       }
       case "seqkit" -> {
         System.err.println("SeqKit is provided under the MIT license. Project: https://github.com/shenwei356/seqkit");
-        System.err.println("Citation: Shen W et al. iMeta 2024:e191.");
+        System.err.println(AttributionInfo.SEQKIT.text());
       }
       case "moddotplot", "hict-moddotplot" -> {
         System.err.println("ModDotPlot and ntHash are provided under the MIT license. Project: https://github.com/marbl/ModDotPlot");
-        System.err.println("Citation: Sweeten AP et al. Bioinformatics 2024;40(8):btae493.");
+        System.err.println(AttributionInfo.MODDOTPLOT.text());
       }
       default -> {
         System.err.println("mm2-plus is bundled/configured as an optional alignment tool and is provided by its upstream authors under its own license.");
         System.err.println("Project: https://github.com/at-cg/mm2-plus");
-        System.err.println("Citation: Ghanshyam Chandra, Md Vasimuddin, Sanchit Misra and Chirag Jain. bioRxiv 2024. doi:10.1101/2024.11.25.625328.");
+        System.err.println(AttributionInfo.MM2_PLUS.text());
       }
     }
     System.err.println("Bundled license files, when available, are kept under toolchains/<platform>/share inside the portable package.");

@@ -1126,7 +1126,7 @@ public final class HictLauncherGui {
       about.add(title, BorderLayout.NORTH);
       about.add(createReadOnlyTextArea(aboutText()), BorderLayout.CENTER);
       tabs.addTab("About", about);
-      tabs.addTab("Attribution", ScrollableWidthPanel.scroll(createReadOnlyTextArea(attributionText())));
+      tabs.addTab("Attribution", ScrollableWidthPanel.scroll(attributionPanel()));
       tabs.setPreferredSize(LauncherSizing.size(32, 20));
       var dialog = new JDialog(this.frame, "About HiCT", true);
       var content = new JPanel(new BorderLayout());
@@ -1186,18 +1186,24 @@ public final class HictLauncherGui {
         + "WebUI revision: " + ru.itmo.ctlab.hict.hict_server.util.BuildVersion.webuiRevision();
     }
 
-    private String attributionText() {
-      final var builder = new StringBuilder();
-      builder.append("Used software").append(System.lineSeparator());
-      builder.append("Full third-party notices are kept in package metadata, portable licenses/, runtime/legal, and toolchains/<platform>/share when bundled.")
-        .append(System.lineSeparator());
-      builder.append(System.lineSeparator());
-      for (final var line : AttributionInfo.usedSoftwareLines()) {
-        builder.append("- ").append(line).append(System.lineSeparator());
+    private JPanel attributionPanel() {
+      var form = new FormBuilder();
+      form.add(createReadOnlyTextArea("Used software\n\n" + String.join("\n", AttributionInfo.usedSoftwareLines())
+        + "\n\nFull third-party notices are kept in package metadata, portable licenses/, runtime/legal, and toolchains/<platform>/share when bundled."));
+      for (var publication : AttributionInfo.publications()) {
+        var heading = new JLabel(publication.heading());
+        heading.putClientProperty("FlatLaf.style", "font: bold");
+        form.add(heading);
+        form.add(createReadOnlyTextArea(publication.citation()));
+        var doi = new JButton("<html><u>" + publication.doi() + "</u></html>");
+        doi.getAccessibleContext().setAccessibleName(publication.doi());
+        doi.setForeground(UIManager.getColor("HiCT.link"));
+        doi.setHorizontalAlignment(SwingConstants.LEADING);
+        doi.setContentAreaFilled(false);
+        doi.addActionListener(ignored -> openSystemBrowserFromLauncher(publication.doi()));
+        form.add(doi);
       }
-      builder.append(System.lineSeparator());
-      builder.append("Optional hictk citation: Rossini R, Paulsen J. Bioinformatics 2024;40(7):btae408.");
-      return builder.toString();
+      return form.panel();
     }
 
     private float preferredLauncherSize() {

@@ -486,9 +486,9 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
     );
     private final @NotNull CopyOnWriteArrayList<String> toolchainCitations = new CopyOnWriteArrayList<>(
       List.of(
-        "minimap2: Li H. Bioinformatics. 2018;34(18):3094-3100.",
-        "mm2-plus: Chandra G, Vasimuddin M, Misra S, Jain C. bioRxiv 2024. doi:10.1101/2024.11.25.625328.",
-        "hictk: Rossini R, Paulsen J. hictk: blazing fast toolkit to work with .hic and .cool files. Bioinformatics. 2024;40(7):btae408. doi:10.1093/bioinformatics/btae408."
+        ru.itmo.ctlab.hict.hict_server.info.AttributionInfo.MINIMAP2.text(),
+        ru.itmo.ctlab.hict.hict_server.info.AttributionInfo.MM2_PLUS.text(),
+        ru.itmo.ctlab.hict.hict_server.info.AttributionInfo.HICTK.text()
       )
     );
     private volatile @NotNull String toolchainSource = "hictk";

@@ -88,6 +88,37 @@ def main():
         for tool in ("hictk", "BLAST", "minimap2"):
             assert tool.lower() in attribution.lower(), tool
         assert "MIT" in attribution
+        dois = {
+            "https://doi.org/10.1093/bioinformatics/btae408",
+            "https://doi.org/10.1093/bioinformatics/bty191",
+            "https://doi.org/10.1093/bioinformatics/btag083",
+            "https://doi.org/10.1093/bioinformatics/btae493",
+            "https://doi.org/10.1002/imt2.191",
+            "https://doi.org/10.1186/1471-2105-10-421",
+        }
+        links = dialog.locator('.attribution-panel a[href^="https://doi.org/"]')
+        assert {link.get_attribute("href") for link in links.all()} == dois
+        for link in links.all():
+            assert link.get_attribute("target") == "_blank"
+            assert "noopener" in link.get_attribute("rel").split()
+        for runtime in ("electron", "tauri"):
+            page.evaluate("""runtime => {
+                window.clickedDOIs = [];
+                delete window.hictDesktop;
+                delete window.__TAURI__;
+                if (runtime === "electron") {
+                    window.hictDesktop = {openCitation: async url => window.clickedDOIs.push(url)};
+                } else {
+                    window.__TAURI__ = {core: {invoke: async (command, {url}) => {
+                        if (command !== "plugin:opener|open_url") throw Error(command);
+                        window.clickedDOIs.push(url);
+                    }}};
+                }
+            }""", runtime)
+            for link in links.all():
+                link.press("Enter")
+            assert set(page.evaluate("window.clickedDOIs")) == dois, runtime
+        page.evaluate("delete window.__TAURI__")
         page.screenshot(path=str(output / "about-attribution.png"))
         dialog.get_by_role("button", name="Changelog", exact=True).click()
         changelog = context.request.get(args.api.rstrip("/") + "/changelog")
@@ -113,6 +144,7 @@ def main():
                     "versions": versions,
                     "apiVersions": api_versions,
                     "citation": copied,
+                    "dois": sorted(dois),
                     "guide": guide_href,
                     "mailTargets": mail_targets,
                     "tabs": ["About", "Attribution", "Changelog"],

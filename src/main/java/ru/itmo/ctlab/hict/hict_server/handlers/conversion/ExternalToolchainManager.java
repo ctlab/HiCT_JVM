@@ -404,7 +404,8 @@ public final class ExternalToolchainManager {
                                                          final @NotNull String source) {
     final var commands = manifest.getJsonObject("commands", new JsonObject());
     final var notices = stringList(manifest.getJsonArray("notices"));
-    final var citations = stringList(manifest.getJsonArray("citations"));
+    final var citations = stringList(manifest.getJsonArray("citations")).stream()
+      .map(ru.itmo.ctlab.hict.hict_server.info.AttributionInfo::canonicalCitation).distinct().toList();
     final var limitations = stringList(manifest.getJsonArray("limitations"));
     final var hictk = resolveManifestCommand(root, commands, "hictk", readSetting(HICTK_BIN_KEY));
     final var minimap2 = firstExisting(
@@ -603,10 +604,9 @@ public final class ExternalToolchainManager {
 
   private static @NotNull List<String> defaultCitations() {
     return List.of(
-      "minimap2: Li H. Minimap2: pairwise alignment for nucleotide sequences. Bioinformatics. 2018;34(18):3094-3100.",
-      "mm2-plus: Ghanshyam Chandra, Md Vasimuddin, Sanchit Misra and Chirag Jain. Accelerating whole-genome alignment in the age of complete genome assemblies. bioRxiv 2024. doi:10.1101/2024.11.25.625328.",
-      "hictk: Rossini R, Paulsen J. hictk: blazing fast toolkit to work with .hic and .cool files. Bioinformatics. 2024;40(7):btae408. doi:10.1093/bioinformatics/btae408."
-    );
+      ru.itmo.ctlab.hict.hict_server.info.AttributionInfo.MINIMAP2.text(),
+      ru.itmo.ctlab.hict.hict_server.info.AttributionInfo.MM2_PLUS.text(),
+      ru.itmo.ctlab.hict.hict_server.info.AttributionInfo.HICTK.text());
   }
 
   private static @NotNull List<String> buildLimitations(final @Nullable Path hictk,
