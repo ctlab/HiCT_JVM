@@ -13,9 +13,10 @@ import time
 import h5py
 
 from check_packaged_converter import api, server
+from check_zero_bin_edits import restore, run_edit_matrix
 
 
-def wait_for_overlay(port, data, evidence, kind, request):
+def wait_for_overlay(port, data, evidence, kind, request, label=None):
     identifier = api(port, f"/sequence/{kind}/jobs", request)["jobId"]
     deadline = time.monotonic() + 90
     while True:
@@ -23,10 +24,11 @@ def wait_for_overlay(port, data, evidence, kind, request):
         if job["status"] in ("finished", "failed", "cancelled") or time.monotonic() >= deadline:
             break
         time.sleep(.12)
-    (evidence / f"{kind}.json").write_text(json.dumps(job, indent=2), encoding="utf8")
-    logs = data / "processed/sequence-analysis" / identifier
+    label = label or kind
+    (evidence / f"{label}.json").write_text(json.dumps(job, indent=2), encoding="utf8")
+    logs = data / Path(job["outputFile"]).parent if job.get("outputFile") else data / "processed/sequence-analysis" / identifier
     for log in logs.glob("*.log"):
-        shutil.copyfile(log, evidence / f"{kind}-{log.name}")
+        shutil.copyfile(log, evidence / f"{label}-{log.name}")
     assert job["status"] == "finished", job
     return data / job["outputFile"]
 
@@ -56,19 +58,32 @@ def run(package, evidence):
         subprocess.run([fixture_java, "--class-path", str(jar), str(fixture), "zero-bin", str(data)],
                        cwd=root, timeout=35, check=True)
         with server(root, evidence, java, jar, package, None, "zero-bin") as port:
-            api(port, "/open", {"filename": "zero-bin.hict.hdf5"})
-            api(port, "/link_fasta", {"fastaFilename": "zero-bin.fa"})
-            api(port, "/move_selection_range", dict(startBP=80007, endBP=102320, targetStartBP=25000,
-                                                     exactContig=True))
-            # Independent source coordinates. The contig at 25,000–47,313 has
-            # zero bins at both native levels and adds zero bases to the display.
-            start, end = 5000, 55000 + 22313
-            region = dict(rowStart=start, rowEnd=end, columnStart=start, columnEnd=end)
-            options = dict(scope="selection", region=region, resolutions=[50, 250, 12000], threads=2,
-                           mergeCompatible=False)
-            for kind in ("moddotplot", "dotplot"):
-                output = wait_for_overlay(port, data, evidence, kind, options)
-                assert_grid(output, (50, 250, 5000, 12000))
+            verify_session(port, data, evidence)
+
+
+def verify_session(port, data, evidence):
+    api(port, "/open", {"filename": "zero-bin.hict.hdf5"})
+    api(port, "/link_fasta", {"fastaFilename": "zero-bin.fa"})
+    api(port, "/move_selection_range", dict(startBP=80007, endBP=102320, targetStartBP=25000,
+                                             exactContig=True))
+    # Independent source coordinates. The contig at 25,000–47,313 has
+    # zero bins at both native levels and adds zero bases to the display.
+    start, end = 5000, 55000 + 22313
+    region = dict(rowStart=start, rowEnd=end, columnStart=start, columnEnd=end)
+    options = dict(scope="selection", region=region, resolutions=[50, 250, 12000], threads=2,
+                   mergeCompatible=False)
+    overlays = []
+    for kind in ("moddotplot", "dotplot"):
+        output = wait_for_overlay(port, data, evidence, kind, options)
+        assert_grid(output, (50, 250, 5000, 12000))
+        overlays.append(output)
+    direct = wait_for_overlay(port, data, evidence, "moddotplot",
+                              options | {"resolutions": [5000]}, label="moddotplot-direct")
+    assert_grid(direct, (5000,))
+    baseline = restore(port, "undo")
+    for output in overlays:
+        api(port, "/sources/attach", {"path": output.relative_to(data).as_posix()})
+    run_edit_matrix(port, data, evidence, baseline)
 
 
 def main():

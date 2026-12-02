@@ -674,6 +674,7 @@ jobs:
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           if [[ "${HICT_LINUX_ABI_MODE:-glibc217}" == "musl-static" ]]; then version+="-musl"; fi
           python3 scripts/ci/check_packaged_fine_reversal.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-linux-x86_64" --output geometry-gate --geometry-only
+          python3 scripts/ci/check_packaged_zero_bin_overlay.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-linux-x86_64" --output geometry-gate/zero-bin
 
       - name: Preserve packaged geometry evidence
         if: always()
@@ -1413,6 +1414,8 @@ jobs:
           $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
           python scripts/ci/check_packaged_fine_reversal.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output fine-reversal --client-profile normal --client-profile software-compositing --client-profile stress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/ci/check_packaged_zero_bin_overlay.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output fine-reversal/zero-bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check live visualization in the Windows software profile
         timeout-minutes: 6
@@ -1851,6 +1854,7 @@ jobs:
           python3 -m playwright install chromium --only-shell
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           python3 scripts/ci/check_packaged_fine_reversal.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-arm64" --output geometry-gate --geometry-only
+          python3 scripts/ci/check_packaged_zero_bin_overlay.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-arm64" --output geometry-gate/zero-bin
 
       - name: Preserve packaged geometry evidence
         if: always()
@@ -2178,6 +2182,7 @@ jobs:
           python3 -m playwright install chromium --only-shell
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           python3 scripts/ci/check_packaged_fine_reversal.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-x86_64" --output geometry-gate --geometry-only
+          python3 scripts/ci/check_packaged_zero_bin_overlay.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-darwin-x86_64" --output geometry-gate/zero-bin
 
       - name: Preserve packaged geometry evidence
         if: always()
