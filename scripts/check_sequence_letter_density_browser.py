@@ -51,7 +51,9 @@ def focus(page, spacing):
 def measure(page, spacing):
     page.wait_for_function("""spacing => {
         const row = [...window.sequenceGlyphs.values()][0];
-        return row?.length > 10 && Math.abs(row[1].x - row[0].x - spacing) < .01;
+        const axis = document.querySelector('canvas.sequence-axis.horizontal');
+        return row?.length > 10 && Math.abs(row[1].x - row[0].x - spacing) < .01
+            && Math.abs(axis.width - axis.clientWidth * window.devicePixelRatio) <= 1;
     }""", arg=spacing)
     return page.locator(AXIS).evaluate("""axis => {
         const row = [...window.sequenceGlyphs.values()][0];
@@ -63,7 +65,7 @@ def measure(page, spacing):
         context.font = previousFont;
         const previousThreshold = Math.max(...[..."ACGTNW"].map(base => context.measureText(base).width)) + 3;
         return {
-            count: glyphs.length, width, backingWidth: axis.width,
+            count: glyphs.length, width, clientWidth: axis.clientWidth, backingWidth: axis.width,
             overlap: glyphs.slice(1).some((glyph, i) => glyph.left < glyphs[i].right - 1e-6),
             font: axis.dataset.letterFont, fontPx: +axis.dataset.letterFontPx,
             threshold: +axis.dataset.letterThreshold, previousThreshold
@@ -134,7 +136,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("jar", "webui", "data-dir", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--gpu", action="store_true", help="Use headed Chromium and enforce the frame budget")
+    parser.add_argument("--gpu", action="store_true", help="Require hardware rasterization and enforce the frame budget")
     args = parser.parse_args()
     data, output = args.data_dir.resolve(), args.output.resolve()
     if not data.is_relative_to("/tmp"):
@@ -151,7 +153,22 @@ def main():
         with HictTestServer(args.jar, data, output / "server.log") as app, sync_playwright() as playwright:
             app.http("/open", {"filename": "sequence.hict.hdf5"})
             app.http("/link_fasta", {"fastaFilename": "sequence.fa"})
-            browser = playwright.chromium.launch(headless=not args.gpu)
+            if args.gpu:
+                browser = playwright.chromium.launch(channel="chromium", args=[
+                    "--enable-gpu-rasterization", "--ignore-gpu-blocklist", "--enable-gpu",
+                    "--use-gl=angle", "--use-angle=vulkan"
+                ])
+                gpu_page = browser.new_page()
+                gpu_page.goto("chrome://gpu")
+                gpu_page.wait_for_function("""() => [...document.querySelector('info-view')
+                    ?.shadowRoot?.querySelectorAll('li') ?? []].some(item =>
+                        item.innerText.includes('Rasterization: Hardware accelerated'))""", timeout=15000)
+                gpu_info = browser.new_browser_cdp_session().send("SystemInfo.getInfo")["gpu"]
+                assert gpu_info["devices"][0]["vendorId"] in {0x10DE, 0x1002, 0x8086}, gpu_info
+                (output / "gpu-device.json").write_text(json.dumps(gpu_info, indent=2))
+                gpu_page.close()
+            else:
+                browser = playwright.chromium.launch(headless=True)
             url = f"http://127.0.0.1:{http.server_port}/"
             results = [check_dpr(browser, url, app.url, output, dpr, args.gpu) for dpr in (1, 1.5, 2)]
             (output / "results.json").write_text(json.dumps(results, indent=2) + "\n")

@@ -61,6 +61,22 @@ jobs:
         run: >-
           bash ./gradlew verifyJhdf5Pins test
           testNativeProcessingBaseline shadowJar -PrequireBundledWebUI=true --no-daemon
+      - name: Check Linux and macOS system trust
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          jars=(build/libs/*-fat.jar)
+          [[ ${#jars[@]} -eq 1 ]]
+          python3 scripts/ci/check_system_tls_trust.py --jar "${jars[0]}"
+      - name: Check Windows system trust
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $jars = @(Get-ChildItem -Path build/libs -Filter '*-fat.jar')
+          if ($jars.Length -ne 1) { throw 'Expected one fat JAR' }
+          python scripts/ci/check_system_tls_trust.py --jar $jars[0].FullName
       - name: Check Java and POSIX release signature parity
         if: runner.os != 'Windows'
         shell: bash

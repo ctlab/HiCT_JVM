@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Keep sequence ruler glyphs sharp when scrollbars change its width and verify platform certificate stores in CI.
+
 - Explain example download certificate failures and offer a confirmed retry while keeping pinned SHA-256 checks.
 
 - Allow an explicit opt-out for Launcher update signatures while keeping verified HTTPS, checksums and installer verification.

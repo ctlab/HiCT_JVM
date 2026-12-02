@@ -66,6 +66,7 @@ def main():
         "check_responsive_workspace_browser.py": True,
         "check_selection_modes_browser.py": True,
         "check_hidden_contig_selection_browser.py": True,
+        "check_sequence_letter_density_browser.py": True,
         "check_expected_figure_browser.py": False,
     }
     if args.check:
