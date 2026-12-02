@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Allow an explicit opt-out for Launcher update signatures while keeping verified HTTPS, checksums and installer verification.
+
 - Keep rejected update files with an .insecure suffix and report their signing key and SHA-256 values.
 
 - Offer a per-check retry when GitHub certificate verification fails and still require signed update manifests and downloads.

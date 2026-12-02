@@ -385,6 +385,7 @@ public final class HictLauncherGui {
         }
 
         @Override public boolean checkOnStart() { return getBooleanSetting("updateCheckOnStart", true); }
+        @Override public boolean verifyUpdateSignatures() { return getBooleanSetting("verifyUpdateSignatures", true); }
         @Override public TlsTrust.Mode certificateMode() { return TlsTrust.parse(getFieldValue(TlsTrust.ENVIRONMENT_KEY)); }
         @Override public boolean mapOpen() { return isProcessAlive() && sessionStatus.filename() != null; }
         @Override public Path dataDirectory() { return safeNormalizePath(getFieldValue("DATA_DIR")); }
@@ -977,7 +978,7 @@ public final class HictLauncherGui {
         case "browserMode" -> selectedBrowserMode().wireName;
         case "logLevel" -> this.logLevel;
         case "nativeProcessingMode" -> this.settings.getProperty("nativeProcessingMode", "auto");
-        case "updateCheckOnStart" -> Boolean.toString(getBooleanSetting(descriptor.key(), true));
+        case "updateCheckOnStart", "verifyUpdateSignatures" -> Boolean.toString(getBooleanSetting(descriptor.key(), true));
         case "updateChannel" -> this.settings.getProperty(descriptor.key(), defaultUpdateChannel());
         default -> getFieldValue(descriptor.key());
       };
@@ -996,8 +997,16 @@ public final class HictLauncherGui {
           && TlsTrust.parse(trust) == TlsTrust.Mode.INSECURE
           && JOptionPane.showOptionDialog(this.settingsWindow,
             "HiCT cannot verify which server it connects to in this mode.\n"
-              + "Someone on the network could read or change downloads. Update signature checks stay enabled.",
+              + "Someone on the network could read or change downloads. This setting is separate from update signatures.",
             "Turn off certificate verification?", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+            null, new String[]{"Cancel", "Turn off verification"}, "Cancel") != 1) return;
+      String signatures = "verifyUpdateSignatures";
+      if ("true".equals(initial.get(signatures)) && "false".equals(draft.get(signatures))
+          && JOptionPane.showOptionDialog(this.settingsWindow,
+            "HiCT will skip the Launcher checks for the release manifest and portable download signatures.\n"
+              + "Updates will still require verified HTTPS and SHA-256 checks.\n"
+              + "The installer will still verify the package signature and its signing keys.",
+            "Turn off update signature verification?", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
             null, new String[]{"Cancel", "Turn off verification"}, "Cancel") != 1) return;
       for (var descriptor : SettingsCatalog.descriptors()) {
         String key = descriptor.key();
@@ -1019,7 +1028,8 @@ public final class HictLauncherGui {
             this.settings.setProperty("nativeProcessingMode", value);
             this.nativeProcessingMode = resolveInitialNativeProcessingMode();
           }
-          case "updateCheckOnStart", "updateChannel", "launcherSize" -> this.settings.setProperty(key, value);
+          case "updateCheckOnStart", "updateChannel", "verifyUpdateSignatures", "launcherSize" ->
+            this.settings.setProperty(key, value);
           default -> {
             if (descriptor.type() == SettingDescriptor.Kind.MEMORY && !value.isBlank()) {
               long memory = PerformancePresets.memoryBytes(value);

@@ -61,10 +61,11 @@ public final class UpdateClient {
     private final byte[] content;
     private final byte[] signature;
     private final boolean acceptedUnverifiedConnection;
+    private final boolean verifiedManifest;
 
     private Offer(ManifestVerifier.Manifest manifest, ManifestVerifier.Asset asset, Channel channel,
                   String installedVersion, boolean olderStable, byte[] content, byte[] signature,
-                  boolean acceptedUnverifiedConnection) {
+                  boolean acceptedUnverifiedConnection, boolean verifiedManifest) {
       this.manifest = manifest;
       this.asset = asset;
       this.channel = channel;
@@ -73,6 +74,7 @@ public final class UpdateClient {
       this.content = content;
       this.signature = signature;
       this.acceptedUnverifiedConnection = acceptedUnverifiedConnection;
+      this.verifiedManifest = verifiedManifest;
     }
 
     public String version() { return manifest.version(); }
@@ -84,6 +86,7 @@ public final class UpdateClient {
     public String keyId() { return manifest.keyId(); }
     String installedVersion() { return installedVersion; }
     boolean acceptedUnverifiedConnection() { return acceptedUnverifiedConnection; }
+    boolean verifiedManifest() { return verifiedManifest; }
 
     void verifySavedCopy(Path path) throws IOException, GeneralSecurityException {
       if (!path.getFileName().toString().equals(asset.name())
@@ -124,11 +127,12 @@ public final class UpdateClient {
         throw new IOException("A file with this HiCT release name already exists in " + folder);
       }
       Path sourceSignature = file.resolveSibling(file.getFileName() + ".sig");
-      Files.move(sourceSignature, signature);
+      boolean hasSignature = Files.exists(sourceSignature, LinkOption.NOFOLLOW_LINKS);
+      if (hasSignature) Files.move(sourceSignature, signature);
       try {
         return Files.move(file, destination);
       } catch (IOException failure) {
-        Files.deleteIfExists(signature);
+        if (hasSignature) Files.deleteIfExists(signature);
         throw failure;
       }
     }
@@ -159,7 +163,7 @@ public final class UpdateClient {
     }
   }
 
-  private record Release(String tag, String version, UpdateVersion number, boolean signed) {}
+  private record Release(String tag, String version, UpdateVersion number, boolean hasManifest) {}
 
   @FunctionalInterface
   interface FreeSpace {
@@ -173,6 +177,7 @@ public final class UpdateClient {
   private final String platform;
   private final FreeSpace space;
   private final boolean acceptedUnverifiedConnection;
+  private final boolean verifySignatures;
 
   public UpdateClient(InstallPaths paths, String runningVersion) throws IOException, GeneralSecurityException {
     this(paths, runningVersion, TlsTrust.configured());
@@ -180,21 +185,28 @@ public final class UpdateClient {
 
   public UpdateClient(InstallPaths paths, String runningVersion, TlsTrust.Mode trust)
       throws IOException, GeneralSecurityException {
-    this(updateEndpoint(), paths, runningVersion, trust == TlsTrust.Mode.INSECURE ? TlsTrust.Mode.SYSTEM : trust);
+    this(paths, runningVersion, trust, true);
+  }
+
+  public UpdateClient(InstallPaths paths, String runningVersion, TlsTrust.Mode trust, boolean verifySignatures)
+      throws IOException, GeneralSecurityException {
+    this(updateEndpoint(), paths, runningVersion, trust == TlsTrust.Mode.INSECURE ? TlsTrust.Mode.SYSTEM : trust,
+      verifySignatures);
   }
 
   /** Used only after the Launcher obtains consent for this signed update check. */
   static UpdateClient withUnverifiedConnection(InstallPaths paths, String runningVersion)
       throws IOException, GeneralSecurityException {
-    return new UpdateClient(updateEndpoint(), paths, runningVersion, TlsTrust.Mode.INSECURE);
+    return new UpdateClient(updateEndpoint(), paths, runningVersion, TlsTrust.Mode.INSECURE, true);
   }
 
-  private UpdateClient(URI origin, InstallPaths paths, String runningVersion, TlsTrust.Mode trust)
+  private UpdateClient(URI origin, InstallPaths paths, String runningVersion, TlsTrust.Mode trust, boolean verifySignatures)
       throws IOException, GeneralSecurityException {
     this(transport(origin, runningVersion, trust), new UpdateKeyrings(paths.root(), loadEmbeddedKeys()),
       Clock.systemUTC(), origin == null ? UnaryOperator.identity() : url -> origin.resolve(url.getRawPath()
         + (url.getRawQuery() == null ? "" : "?" + url.getRawQuery())),
-      platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace(), trust == TlsTrust.Mode.INSECURE);
+      platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace(), trust == TlsTrust.Mode.INSECURE,
+      verifySignatures);
   }
 
   private static KeyringVerifier.Keyring loadEmbeddedKeys() throws GeneralSecurityException {
@@ -258,6 +270,15 @@ public final class UpdateClient {
   UpdateClient(GitHubUpdateTransport transport, UpdateKeyrings keyrings, Clock clock,
                UnaryOperator<URI> endpoint, String platform, FreeSpace space,
                boolean acceptedUnverifiedConnection) {
+    this(transport, keyrings, clock, endpoint, platform, space, acceptedUnverifiedConnection, true);
+  }
+
+  UpdateClient(GitHubUpdateTransport transport, UpdateKeyrings keyrings, Clock clock,
+               UnaryOperator<URI> endpoint, String platform, FreeSpace space,
+               boolean acceptedUnverifiedConnection, boolean verifySignatures) {
+    if (acceptedUnverifiedConnection && !verifySignatures) {
+      throw new IllegalArgumentException("Updates require verified HTTPS or verified signatures");
+    }
     this.transport = transport;
     this.keyrings = keyrings;
     this.clock = clock;
@@ -265,6 +286,7 @@ public final class UpdateClient {
     this.platform = platform;
     this.space = space;
     this.acceptedUnverifiedConnection = acceptedUnverifiedConnection;
+    this.verifySignatures = verifySignatures;
   }
 
   public Check check(Channel channel, String installed, long installedBuild) throws InterruptedException {
@@ -286,14 +308,14 @@ public final class UpdateClient {
         LOG.fine("Could not check unsigned Stable releases: " + unavailable.getMessage());
         releases = List.of();
       }
-      var newestUnsigned = releases.stream().filter(release -> !release.signed() && release.number().compareTo(running) > 0)
+      var newestUnsigned = releases.stream().filter(release -> !release.hasManifest() && release.number().compareTo(running) > 0)
         .findFirst();
-      Release candidate = releases.stream().filter(Release::signed).findFirst().orElse(null);
+      Release candidate = releases.stream().filter(Release::hasManifest).findFirst().orElse(null);
       String tag = channel == Channel.STABLE ? STABLE_ALIAS : candidate == null ? null : candidate.tag();
       if (tag == null) return newestUnsigned.map(this::unsigned).orElseGet(() -> result(State.CURRENT, null, ""));
       String name = manifestName(channel);
       byte[] document;
-      byte[] signature;
+      byte[] signature = null;
       try {
         document = metadata(tag, name, ManifestVerifier.MAX_BYTES);
       } catch (GitHubUpdateTransport.ResponseError unavailable) {
@@ -302,7 +324,7 @@ public final class UpdateClient {
         throw unavailable;
       }
       try {
-        signature = metadata(tag, name + ".sig", 72);
+        if (verifySignatures) signature = metadata(tag, name + ".sig", 72);
       } catch (GitHubUpdateTransport.ResponseError unavailable) {
         if (unavailable.status == 404) return result(State.BLOCKED, null, "No signature was published for the update manifest.");
         throw unavailable;
@@ -314,8 +336,8 @@ public final class UpdateClient {
           && candidate.number().major() == running.major() && candidate.number().compareTo(running) < 0) {
           olderStableTag = candidate.tag();
         }
-        var manifest = ManifestVerifier.verify(document, signature, keys, signatureChannel(channel), tag, installed,
-          installedBuild, clock, olderStableTag);
+        var manifest = ManifestVerifier.read(document, signature, keys, signatureChannel(channel), tag, installed,
+          installedBuild, clock, olderStableTag, verifySignatures);
         var asset = manifest.assets().stream()
           .filter(item -> item.platform().equals(platform) && item.name().equals(expectedPackage(manifest.version())))
           .findFirst();
@@ -329,7 +351,7 @@ public final class UpdateClient {
           && UpdateVersion.parse(manifest.version()).compareTo(running) < 0;
         return new Check(olderStable ? State.OLDER_STABLE : State.AVAILABLE, manifest.version(), "",
           new Offer(manifest, asset.get(), channel, installed, olderStable, document, signature,
-            acceptedUnverifiedConnection));
+            acceptedUnverifiedConnection, verifySignatures));
       } catch (ManifestVerifier.Rejected rejected) {
         if (rejected.reason == ManifestVerifier.Rejection.NOT_NEWER && newestUnsigned.isPresent()) {
           return unsigned(newestUnsigned.get());
@@ -342,7 +364,7 @@ public final class UpdateClient {
           default -> result(State.BLOCKED, rejected.version, rejected.getMessage());
         };
       } catch (com.fasterxml.jackson.core.JacksonException invalid) {
-        return result(State.BLOCKED, null, "The signed update information is invalid.");
+        return result(State.BLOCKED, null, "The update information is invalid.");
       }
     } catch (GeneralSecurityException invalid) {
       return result(State.BLOCKED, null, invalid.getMessage());
@@ -353,7 +375,12 @@ public final class UpdateClient {
 
   public Download download(Offer offer, Path directory, LongConsumer progress)
     throws IOException, InterruptedException, GeneralSecurityException {
-    return download(offer, directory, progress, null);
+    return download(offer, directory, progress, null, true);
+  }
+
+  Download downloadPortable(Offer offer, Path directory, LongConsumer progress)
+    throws IOException, InterruptedException, GeneralSecurityException {
+    return download(offer, directory, progress, null, verifySignatures);
   }
 
   Download downloadConfirmedOlderStable(Offer offer, String confirmedVersion, Path directory, LongConsumer progress)
@@ -361,14 +388,18 @@ public final class UpdateClient {
     if (!offer.olderStable || !offer.version().equals(confirmedVersion)) {
       throw new GeneralSecurityException("The confirmed Stable version has changed. Check for updates again.");
     }
-    return download(offer, directory, progress, offer.manifest.tag());
+    return download(offer, directory, progress, offer.manifest.tag(), true);
   }
 
-  private Download download(Offer offer, Path directory, LongConsumer progress, String olderStableTag)
+  private Download download(Offer offer, Path directory, LongConsumer progress, String olderStableTag,
+                            boolean requirePackageSignature)
     throws IOException, InterruptedException, GeneralSecurityException {
     var keys = keyrings.load(UpdateVersion.parse(offer.installedVersion).major());
-    ManifestVerifier.verify(offer.content, offer.signature, keys, signatureChannel(offer.channel), offer.manifest.tag(),
-      offer.installedVersion, 0, clock, olderStableTag);
+    if (offer.verifiedManifest != verifySignatures || offer.acceptedUnverifiedConnection != acceptedUnverifiedConnection) {
+      throw new GeneralSecurityException("Update settings changed. Check for updates again.");
+    }
+    ManifestVerifier.read(offer.content, offer.signature, keys, signatureChannel(offer.channel), offer.manifest.tag(),
+      offer.installedVersion, 0, clock, olderStableTag, verifySignatures);
     Files.createDirectories(directory);
     if (space.usable(directory) < offer.bytes()) {
       throw new IOException("Needs " + offer.bytes() + " bytes free in " + directory);
@@ -385,21 +416,11 @@ public final class UpdateClient {
         }
         return null;
       });
-      byte[] signature;
-      try {
-        signature = metadata(offer.manifest.tag(), offer.asset.name() + ".sig", 72);
-        if (SignatureVerifier.verify(keys, channelName(offer.channel), UpdateVersion.parse(offer.version()).major(),
-          partial, signature, offer.manifest.keyId()) != SignatureVerifier.Result.VERIFIED) {
-          throw new GeneralSecurityException("Update blocked: the download is not signed by HiCT");
-        }
-      } catch (GitHubUpdateTransport.ResponseError missing) {
-        if (missing.status != 404) throw missing;
-        throw quarantine(partial, offer, offer.asset.sha256(), "The downloaded file failed its signature check.");
-      } catch (GeneralSecurityException invalid) {
-        throw quarantine(partial, offer, offer.asset.sha256(), "The downloaded file failed its signature check.");
-      }
+      byte[] signature = requirePackageSignature ? verifiedPackageSignature(offer, partial, keys) : null;
       Path complete = Files.move(partial, scratch.resolve(offer.asset.name()), StandardCopyOption.ATOMIC_MOVE);
-      Files.write(complete.resolveSibling(offer.asset.name() + ".sig"), signature, StandardOpenOption.CREATE_NEW);
+      if (signature != null) {
+        Files.write(complete.resolveSibling(offer.asset.name() + ".sig"), signature, StandardOpenOption.CREATE_NEW);
+      }
       return new Download(scratch, complete, keys, offer);
     } catch (RejectedDownload kept) {
       throw kept;
@@ -411,6 +432,22 @@ public final class UpdateClient {
       }
       throw failure;
     }
+  }
+
+  private byte[] verifiedPackageSignature(Offer offer, Path partial, KeyringVerifier.Keyring keys)
+    throws IOException, InterruptedException {
+    try {
+      byte[] signature = metadata(offer.manifest.tag(), offer.asset.name() + ".sig", 72);
+      if (SignatureVerifier.verify(keys, channelName(offer.channel), UpdateVersion.parse(offer.version()).major(),
+        partial, signature, offer.manifest.keyId()) == SignatureVerifier.Result.VERIFIED) {
+        return signature;
+      }
+    } catch (GitHubUpdateTransport.ResponseError missing) {
+      if (missing.status != 404) throw missing;
+    } catch (GeneralSecurityException invalid) {
+      LOG.fine("The update signature could not be read: " + invalid.getMessage());
+    }
+    throw quarantine(partial, offer, offer.asset.sha256(), "The downloaded file failed its signature check.");
   }
 
   private static RejectedDownload quarantine(Path partial, Offer offer, String actualHash, String reason)
@@ -444,7 +481,8 @@ public final class UpdateClient {
       var names = new java.util.HashSet<String>();
       item.path("assets").forEach(asset -> names.add(asset.path("name").asText("")));
       try {
-        candidates.add(new Release(tag, version, UpdateVersion.parse(version), names.containsAll(Set.of(name, name + ".sig"))));
+        candidates.add(new Release(tag, version, UpdateVersion.parse(version),
+          names.contains(name) && (!verifySignatures || names.contains(name + ".sig"))));
       } catch (IllegalArgumentException invalid) {
         LOG.fine("Ignored a non-versioned GitHub release");
       }

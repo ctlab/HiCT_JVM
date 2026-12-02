@@ -72,6 +72,7 @@ public final class SettingsCatalog {
     setting("logLevel", GENERAL, "General", "Log detail", "Detailed and Debug make the log much longer. Use them when reporting a problem.", ENUM, "INFO", false),
     setting("openAfterStart", GENERAL, "General", "Open HiCT when the server has started", "", BOOL, "true", false),
     setting("updateCheckOnStart", UPDATES, "Updates", "Check for updates on start", "Automatic checks run at most once a day.", BOOL, "true", false),
+    setting("verifyUpdateSignatures", UPDATES, "Updates", "Verify update signatures (recommended)", "", BOOL, "true", false),
     setting("updateChannel", UPDATES, "Updates", "Channel", "Development gets every test build from the jvm-sfx-native branch. It is signed with a separate development key.", ENUM, "stable", false),
     setting("nativeProcessingMode", PERFORMANCE, "Performance", "Native processing", "Choose Java only to diagnose a crash.", ENUM, "auto", false)
   );

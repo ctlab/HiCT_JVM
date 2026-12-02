@@ -203,6 +203,40 @@ class UpdateClientSecurityTest {
   }
 
   @Test
+  void signatureOptOutRequiresStrictTlsAndKeepsInstallerSignatureChecks() throws Exception {
+    stableManifest(stable(), development);
+    publishPackage(STABLE_TAG, NEXT, PACKAGE, development);
+    var roots = new UpdateKeyrings(state, trusted);
+    java.util.function.UnaryOperator<URI> endpoint = uri -> mirror.resolve(uri.getPath());
+    String platform = "linux-x86_64";
+    try (var strict = TlsTrust.httpClient(TlsTrust.Mode.BUNDLED).build()) {
+      var strictTransport = new GitHubUpdateTransport(strict, uri -> mirror.getHost().equals(uri.getHost())
+        && uri.getPort() == mirror.getPort(), RUNNING);
+      assertThrows(IllegalArgumentException.class,
+        () -> new UpdateClient(strictTransport, roots, CLOCK, endpoint, platform, p -> Long.MAX_VALUE, true, false));
+      var strictUpdater = new UpdateClient(strictTransport, roots, CLOCK, endpoint, platform,
+        p -> Long.MAX_VALUE, false, false);
+      assertTrue(strictUpdater.check(UpdateClient.Channel.STABLE, RUNNING, 41).certificateFailure());
+    }
+    var trustedUpdater = new UpdateClient(transport(), roots, CLOCK, endpoint, platform,
+      p -> Long.MAX_VALUE, false, false);
+    var offer = trustedUpdater.check(UpdateClient.Channel.STABLE, RUNNING, 41).offer();
+    assertNotNull(offer);
+    assertFalse(offer.verifiedManifest());
+    assertFalse(offer.acceptedUnverifiedConnection());
+    Path downloads = state.resolve("downloads");
+    try (var portable = trustedUpdater.downloadPortable(offer, downloads, ignored -> {})) {
+      assertArrayEquals(PACKAGE, Files.readAllBytes(portable.file()));
+      assertFalse(Files.exists(portable.file().resolveSibling(asset(NEXT) + ".sig")));
+    }
+    var installed = assertThrows(UpdateClient.RejectedDownload.class,
+      () -> trustedUpdater.download(offer, downloads, ignored -> {}));
+    assertEquals(asset(NEXT) + ".insecure", installed.path.getFileName().toString());
+    installed.delete();
+    assertEmpty(downloads);
+  }
+
+  @Test
   void reportsGitHubFailuresWithoutCallingThemOffline() throws Exception {
     for (var scenario : Map.of("/rate-limit", UpdateClient.State.RATE_LIMITED,
       "/bad-gateway", UpdateClient.State.GITHUB_UNAVAILABLE, "/forbidden", UpdateClient.State.CHECK_FAILED).entrySet()) {

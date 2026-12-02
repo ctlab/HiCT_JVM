@@ -80,7 +80,7 @@ def main():
         dialog.get_by_label("Analysis scope").select_option("selection")
         dialog.get_by_role("button", name="Generate", exact=True).click()
         error_toast("ModDotPlot could not finish")
-        expect(dialog.get_by_role("alert")).to_have_text("ModDotPlot could not finish. The bundled tool reported an error.")
+        expect(dialog.get_by_role("alert")).to_have_text("ModDotPlot could not finish: The test adapter exited with code 1")
         assert dialog.evaluate("""modal => {
             const toaster = document.querySelector('[data-sonner-toaster]');
             return Number(getComputedStyle(toaster).zIndex) <

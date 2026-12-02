@@ -58,6 +58,7 @@ public final class LauncherUpdateUi {
     UpdateClient.Channel channel();
     boolean checkOnStart();
     default TlsTrust.Mode certificateMode() { return TlsTrust.configured(); }
+    default boolean verifyUpdateSignatures() { return true; }
     boolean mapOpen();
     Path dataDirectory();
     void stopForRestart(boolean saveSession) throws IOException, InterruptedException;
@@ -87,11 +88,13 @@ public final class LauncherUpdateUi {
   private final JPanel checkStatus = new JPanel();
   private final JPanel footer = new JPanel(new BorderLayout(5, 0));
   private final JLabel footerText = new JLabel();
+  private final JLabel signatureWarning = new JLabel("Update signature verification is off");
   private final JButton forceCheck;
   private UpdateClient.Check latest;
   private Instant checkedAt;
   private UpdateClient.Channel activeChannel;
   private TlsTrust.Mode activeTrust;
+  private boolean activeSignaturePolicy;
   private boolean checking;
   private String hiddenVersion;
   private JsonObject receipt;
@@ -116,6 +119,9 @@ public final class LauncherUpdateUi {
     status.add(footerText);
     status.add(forceCheck);
     footer.add(status, BorderLayout.WEST);
+    signatureWarning.setForeground(UIManager.getColor("HiCT.error"));
+    signatureWarning.putClientProperty("FlatLaf.style", "font: 85%");
+    footer.add(signatureWarning, BorderLayout.SOUTH);
     loadCached();
     refresh();
   }
@@ -130,9 +136,11 @@ public final class LauncherUpdateUi {
   }
 
   public void settingsChanged() {
-    if (activeChannel != host.channel() || activeTrust != host.certificateMode()) {
+    if (activeChannel != host.channel() || activeTrust != host.certificateMode()
+        || activeSignaturePolicy != host.verifyUpdateSignatures()) {
       activeChannel = host.channel();
       activeTrust = host.certificateMode();
+      activeSignaturePolicy = host.verifyUpdateSignatures();
       latest = null;
       checkedAt = null;
     }
@@ -142,6 +150,7 @@ public final class LauncherUpdateUi {
   private void loadCached() {
     activeChannel = host.channel();
     activeTrust = host.certificateMode();
+    activeSignaturePolicy = host.verifyUpdateSignatures();
     try {
       JsonObject stored = storage.read();
       if (current.equals(stored.getString("current"))
@@ -171,16 +180,17 @@ public final class LauncherUpdateUi {
   }
 
   private UpdateClient client() throws IOException, GeneralSecurityException {
-    return new UpdateClient(installation.manager().paths(), current, host.certificateMode());
+    return new UpdateClient(installation.manager().paths(), current, host.certificateMode(), host.verifyUpdateSignatures());
   }
 
   private UpdateClient client(boolean acceptedUnverifiedConnection) throws IOException, GeneralSecurityException {
-    return acceptedUnverifiedConnection
+    return acceptedUnverifiedConnection && host.verifyUpdateSignatures()
       ? UpdateClient.withUnverifiedConnection(installation.manager().paths(), current)
       : client();
   }
 
   private boolean confirmUnverifiedConnection() {
+    if (!host.verifyUpdateSignatures()) return false;
     return JOptionPane.showOptionDialog(owner,
       text("HiCT can't verify the secure connection to GitHub. This often happens on corporate networks. "
         + "Updates are signed, so a changed download would be rejected, but others on the network can see "
@@ -197,6 +207,7 @@ public final class LauncherUpdateUi {
     if (checking || disabled) return;
     UpdateClient.Channel channel = host.channel();
     TlsTrust.Mode mode = host.certificateMode();
+    boolean verifySignatures = host.verifyUpdateSignatures();
     if (!forced && checkedAt != null && activeChannel == channel
       && Instant.now().isBefore(checkedAt.plus(Duration.ofDays(1)))) return;
     checking = true;
@@ -209,7 +220,7 @@ public final class LauncherUpdateUi {
 
       @Override protected void done() {
         checking = false;
-        if (host.channel() != channel || host.certificateMode() != mode) {
+        if (host.channel() != channel || host.certificateMode() != mode || host.verifyUpdateSignatures() != verifySignatures) {
           refresh();
           return;
         }
@@ -266,6 +277,7 @@ public final class LauncherUpdateUi {
     if (readyPortable != null) status = "Ready to restart";
     footerText.setText(status);
     footerText.setVisible(!status.isBlank());
+    signatureWarning.setVisible(!host.verifyUpdateSignatures());
     banner.removeAll();
     if (readyPortable != null) {
       banner.add(readyCard(readyPortable.offer().version(), this::restartPortable, !restartingPortable));
@@ -374,7 +386,9 @@ public final class LauncherUpdateUi {
     heading.add(settingHeading("HiCT " + checked.version() + " · "
       + (host.channel() == UpdateClient.Channel.STABLE ? "Stable" : "Development")), BorderLayout.NORTH);
     heading.add(text("You have " + current + "." + (offer == null ? ""
-      : " Download " + megabytes(offer.bytes()) + ", signed by HiCT (key " + offer.keyId() + ").")), BorderLayout.CENTER);
+      : " Download " + megabytes(offer.bytes()) + (offer.verifiedManifest()
+        ? ", signed by HiCT (key " + offer.keyId() + ")." : ". Update information signature was not checked."))),
+      BorderLayout.CENTER);
     content.add(heading, BorderLayout.NORTH);
     var notes = text(offer == null ? "" : String.join("\n", offer.notes().stream().map(note -> "• " + note).toList()));
     var scroll = ScrollableWidthPanel.scroll(notes);
@@ -656,9 +670,10 @@ public final class LauncherUpdateUi {
         }
         var offer = checked.offer();
         progress.begin(offer);
-        try (var download = confirmedOlderVersion == null
-          ? updater.download(offer, operations.downloadDirectory(), progress::downloaded)
-          : updater.downloadConfirmedOlderStable(offer, confirmedOlderVersion, operations.downloadDirectory(), progress::downloaded)) {
+        Path destination = operations.downloadDirectory();
+        try (var download = !restart ? updater.downloadPortable(offer, destination, progress::downloaded)
+          : confirmedOlderVersion == null ? updater.download(offer, destination, progress::downloaded)
+          : updater.downloadConfirmedOlderStable(offer, confirmedOlderVersion, destination, progress::downloaded)) {
           if (isCancelled()) throw new InterruptedException();
           SwingUtilities.invokeAndWait(progress::installing);
           if (isCancelled()) throw new InterruptedException();
@@ -816,7 +831,9 @@ public final class LauncherUpdateUi {
       total = offer.bytes();
       SwingUtilities.invokeLater(() -> {
         dialog.setTitle("Updating to HiCT " + offer.version());
-        signing.setText("Update information signed by the HiCT release key (" + offer.keyId() + ")");
+        signing.setText(offer.verifiedManifest()
+          ? "Update information signed by the HiCT release key (" + offer.keyId() + ")"
+          : "Update information signature was not checked");
       });
     }
 

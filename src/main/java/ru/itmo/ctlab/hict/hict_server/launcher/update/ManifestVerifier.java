@@ -64,6 +64,13 @@ final class ManifestVerifier {
   static Manifest verify(byte[] content, byte[] signature, KeyringVerifier.Keyring keys,
                          SignatureVerifier.Channel channel, String expectedTag, String installed,
                          long installedBuild, Clock clock, String olderStableTag) throws IOException, GeneralSecurityException {
+    return read(content, signature, keys, channel, expectedTag, installed, installedBuild, clock, olderStableTag, true);
+  }
+
+  static Manifest read(byte[] content, byte[] signature, KeyringVerifier.Keyring keys,
+                       SignatureVerifier.Channel channel, String expectedTag, String installed,
+                       long installedBuild, Clock clock, String olderStableTag, boolean verifySignature)
+      throws IOException, GeneralSecurityException {
     if (content.length == 0 || content.length > MAX_BYTES) throw invalid(null);
     JsonNode root = JSON.readTree(content);
     if (root == null || !root.isObject()) throw invalid(null);
@@ -79,11 +86,14 @@ final class ManifestVerifier {
     // Until signature verification succeeds, version and key ID only select
     // a verification scope. The new-major notice can link to the fixed release page.
     if (keyId == null || !KEY.matcher(keyId).matches()) throw invalid(version);
-    var result = SignatureVerifier.verify(keys, channel, candidate.major(), content, signature, keyId);
-    if (result == SignatureVerifier.Result.WITHDRAWN) {
+    if (!verifySignature && candidate.major() > running.major()) {
+      throw new Rejected(Rejection.NEW_MAJOR, version, "A manual update is required for this major version.");
+    }
+    if (keys.withdrawn().contains(keyId)) {
       throw new Rejected(Rejection.WITHDRAWN, version, "Update blocked: signed with a withdrawn key");
     }
-    if (result != SignatureVerifier.Result.VERIFIED) {
+    if (verifySignature &&
+        SignatureVerifier.verify(keys, channel, candidate.major(), content, signature, keyId) != SignatureVerifier.Result.VERIFIED) {
       var reason = channel == SignatureVerifier.Channel.STABLE && candidate.major() > running.major()
         ? Rejection.NEW_MAJOR : Rejection.UNSIGNED;
       throw new Rejected(reason, version, "Update blocked: the download is not signed by HiCT");
@@ -116,13 +126,15 @@ final class ManifestVerifier {
     if (number(root, "expiresEpoch") != expires.getEpochSecond() || !expires.isAfter(published)
       || published.isAfter(clock.instant().plus(CLOCK_SKEW))) throw invalid(version);
     if (!expires.plus(CLOCK_SKEW).isAfter(clock.instant())) {
-      throw new Rejected(Rejection.EXPIRED, version, "The signed update information expired.");
+      throw new Rejected(Rejection.EXPIRED, version, verifySignature ? "The signed update information expired."
+        : "The update information expired.");
     }
     boolean olderStable = tag.equals(olderStableTag) && tag.equals("v" + version)
       && channel == SignatureVerifier.Channel.STABLE && isDevelopmentBuild(installed)
       && candidate.major() == running.major() && candidate.patch() == 0 && candidate.compareTo(running) < 0;
     if (!olderStable && (candidate.compareTo(running) <= 0 || build <= installedBuild)) {
-      throw new Rejected(Rejection.NOT_NEWER, version, "The signed update is no newer than this installation.");
+      throw new Rejected(Rejection.NOT_NEWER, version, verifySignature ? "The signed update is no newer than this installation."
+        : "The update is no newer than this installation.");
     }
 
     List<Asset> assets = assets(root.path("assets"), version);
