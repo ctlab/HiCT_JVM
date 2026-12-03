@@ -9,7 +9,6 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from PIL import Image
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect, sync_playwright
 
 from check_layers_after_reverse_browser import ONE, TWO, fixtures
@@ -64,7 +63,7 @@ def run(args):
         page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
         page.add_init_script("""(() => {
             const urls = new WeakMap();
-            const traffic = window.__hictLiveTiles = { pending: new Map(), lastActivity: 0, readyAt: 0 };
+            const detailTraffic = window.__hictDetailTiles = { pending: new Map(), eventCount: 0 };
             const open = XMLHttpRequest.prototype.open;
             const send = XMLHttpRequest.prototype.send;
             XMLHttpRequest.prototype.open = function(method, url, ...options) {
@@ -79,12 +78,14 @@ def run(args):
                     url.searchParams.get('source') === timing.id) {
                     timing.firstTile = performance.now();
                 }
+                detailTraffic.eventCount++;
+                const grid = url.searchParams.get('gridBpResolution') ?? url.searchParams.get('bpResolution');
+                if (grid !== '100') return send.apply(this, args);
                 const finish = () => {
-                    traffic.pending.delete(this);
-                    traffic.lastActivity = performance.now();
+                    detailTraffic.pending.delete(this);
+                    detailTraffic.eventCount++;
                 };
-                traffic.pending.set(this, url.href);
-                traffic.lastActivity = performance.now();
+                detailTraffic.pending.set(this, url.href);
                 this.addEventListener('loadend', finish, { once: true });
                 try {
                     return send.apply(this, args);
@@ -141,31 +142,43 @@ def run(args):
 
         page.on("request", record_live)
 
-        def settle_tile_traffic():
-            # Observe completions and aborts on the actual tile XHR. A replaced
-            # map can leave a stale queue entry or an unmatched Playwright event.
+        def settle_detail_tiles():
             page.locator(".open-progress-modal").wait_for(state="hidden")
             page.wait_for_function("""() => {
-                const map = window.__hictBenchmark.manager()?.getMap();
-                if (!map || map.getView().getAnimating()) return false;
+                const manager = window.__hictBenchmark.manager();
+                if (!manager) return false;
+                const map = manager.getMap(), view = map.getView();
+                if (view.getAnimating() ||
+                    Math.abs(view.getResolution() * manager.viewAndLayersManager.coordinateBaseBp - 100) > 1e-5)
+                    return false;
                 map.renderSync();
-                window.__hictLiveTiles.readyAt = performance.now();
                 return true;
-            }""")
-            try:
-                page.wait_for_function("""() => {
-                    const { pending, lastActivity, readyAt } = window.__hictLiveTiles;
-                    return pending.size === 0 && performance.now() - Math.max(readyAt, lastActivity) >= 250;
+            }""", polling=50)
+            # Wait for detail requests to finish and for dispatch at all zooms
+            # to quiet down. An older overview request can still be in flight.
+            deadline = monotonic() + 30
+            event_count = None
+            quiet_since = monotonic()
+            while True:
+                traffic = page.evaluate("""() => {
+                    const { pending, eventCount } = window.__hictDetailTiles;
+                    return { eventCount, pending: [...pending.values()] };
                 }""")
-            except PlaywrightTimeoutError as error:
-                pending = page.evaluate("Array.from(window.__hictLiveTiles.pending.values())")
-                raise AssertionError(f"Tile traffic did not settle. Pending page requests: {pending}") from error
+                now = monotonic()
+                if traffic["pending"] or traffic["eventCount"] != event_count:
+                    event_count = traffic["eventCount"]
+                    quiet_since = now
+                elif now - quiet_since >= 0.25:
+                    break
+                assert now < deadline, ("Detail tile traffic did not settle", traffic)
+                page.wait_for_timeout(50)
 
         def join():
             page.goto(args.url)
             page.wait_for_function("window.__hictBenchmark")
             check.menu("File", "Join running session")
-            settle_tile_traffic()
+            page.get_by_text("Attached to session structural.hict.hdf5", exact=True).wait_for()
+            page.locator(".open-progress-modal").wait_for(state="hidden")
 
         join()
         layers = page.get_by_role("region", name="Layers", exact=True)
@@ -188,9 +201,15 @@ def run(args):
         expect(sidebar.get_by_text("Changes apply immediately", exact=True)).to_be_visible()
         scale = sidebar.get_by_role("slider", name="Upper threshold")
         scale.scroll_into_view_if_needed()
-        settle_tile_traffic()
+        settle_detail_tiles()
+        page.wait_for_function("""id => {
+            const map = window.__hictBenchmark.manager().getMap();
+            const layer = map.getLayers().getArray().find(candidate => candidate.get('layerId') === id);
+            return layer?.getRenderer().renderedTiles.some(tile => tile.getState() === 2 && tile.getImage()?.width > 0);
+        }""", arg=modplot["id"], polling=50)
 
         def drag(locator, x_offset, y_offset=0, cancel=False):
+            settle_detail_tiles()
             bounds = locator.bounding_box()
             x, y = bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
             before = sidebar.get_by_role("spinbutton", name="Upper signal threshold", exact=True).input_value()
@@ -218,7 +237,7 @@ def run(args):
                                               { capture: true, once: true });
                 }""", modplot["id"])
                 apply_live(page.mouse.up)
-                settle_tile_traffic()
+                settle_detail_tiles()
                 updates = [source for path, source, _ in requests if path == "/set_visualization_options"]
                 tiles = [(source, at) for path, source, at in requests if path == "/get_tile"]
                 assert updates == [modplot["id"]], requests
@@ -239,7 +258,7 @@ def run(args):
             upper.fill("95")
             upper.press("Enter")
         apply_live(set_upper)
-        settle_tile_traffic()
+        settle_detail_tiles()
         workspace_rejections = []
         def record_workspace_conflict(response):
             if urlsplit(response.url).path == "/workspace/state" and response.status == 409:
@@ -278,7 +297,7 @@ def run(args):
         assert not requests, requests
         page.wait_for_timeout(200)
         assert [source for path, source, _ in requests if path == "/set_visualization_options"] == [modplot["id"]]
-        settle_tile_traffic()
+        settle_detail_tiles()
 
         lower = sidebar.get_by_role("spinbutton", name="Lower signal threshold", exact=True)
         requests.clear()
@@ -295,12 +314,12 @@ def run(args):
         x = plot.bounding_box()["width"] / 2
         apply_live(lambda: plot.dblclick(position={"x": x, "y": 30}))
         point = plot.get_by_role("button", name="Histogram curve point 1", exact=True)
-        settle_tile_traffic()
+        settle_detail_tiles()
         curve_tile_ms = drag(point, 12, -8)
 
         dotplot_toggle = layers.get_by_role("option").filter(has_text=dotplot["displayName"]).locator(".eye")
         dotplot_toggle.click()
-        settle_tile_traffic()
+        settle_detail_tiles()
         point_on_page = page.evaluate("""([x,y]) => {
             const m = window.__hictBenchmark.manager(), map = m.getMap();
             const d = m.viewAndLayersManager.getVisibleSourceResolutionDescriptors().primary;
@@ -359,7 +378,7 @@ def run(args):
         replacement = painted_pixel()
         assert replacement == pixel(modplot["id"])[:3] and replacement != previous_pixel, (replacement, previous_pixel)
         dotplot_toggle.click()
-        settle_tile_traffic()
+        settle_detail_tiles()
         layers.get_by_role("option").filter(has_text=primary["displayName"]).click()
         tiles["hic"] = change_with_delayed_tiles(primary,
             lambda: sidebar.get_by_role("combobox", name="Colours", exact=True).select_option("Grey"))

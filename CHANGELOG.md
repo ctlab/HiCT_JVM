@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.440-ci1-d19b912 -->
 
+- Poll tile request counters directly so headless rendering cannot stall the live-colour regression wait.
+
 - Track tile request completion and cancellation inside Chromium for the live-colour regression.
 
 - Collect additional matched tile timings when a browser trial has too few observations in the p95 tail.
