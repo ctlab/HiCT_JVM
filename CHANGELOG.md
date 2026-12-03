@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Stabilize colour regression checks on the detailed viewport and wait for the minimap tile queue before timing live gestures.
+
 - Check that each timed colour drag in the release soak changes a valid draft before measuring its update on release.
 
 - Attribute reversal tile requests to the viewport that queued them while retaining dispatch timing for diagnosis.

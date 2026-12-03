@@ -36,15 +36,17 @@ WATCH_TILE_COVERAGE = """layerId => {
         }
     };
     map.on('postrender', sample);
+    const replaced = () => {
+        const current = loaded();
+        return [...original].filter(([tile, key]) => current.has(tile) && current.get(tile) !== key).length;
+    };
     window.__hictTileCoverage = {
         sample,
-        hasReplacements: () => {
-            const current = loaded();
-            return [...original].every(([tile, key]) => current.has(tile) && current.get(tile) !== key);
-        },
+        hasReplacement: () => replaced() > 0,
+        hasReplacements: () => replaced() === original.size,
         finish: () => {
             map.un('postrender', sample);
-            return { checkedTiles: original.size, frames, removed: [...removed] };
+            return { checkedTiles: original.size, replacedTiles: replaced(), frames, removed: [...removed] };
         },
     };
     return original.size;
@@ -150,17 +152,17 @@ def run(args):
         scale = sidebar.get_by_role("slider", name="Upper threshold")
         scale.scroll_into_view_if_needed()
         check.settle()
-        # The minimap has its own tile queue. Its initial whole-genome render
-        # must finish before the request budget for the gesture begins.
+        # The minimap has its own tile queue. Drain its initial requests before
+        # measuring the gesture. A rendercomplete event can remain pending when
+        # the minimap has no target or its renderer is not painting a frame.
         page.evaluate("""() => {
-            const mini = window.__hictBenchmark.manager().minimap;
-            mini?.on('rendercomplete', () => {});
-            mini?.renderSync();
+            window.__hictBenchmark.manager().minimap?.renderSync();
         }""")
         page.wait_for_function("""() => {
             const mini = window.__hictBenchmark.manager().minimap;
-            if (mini && !mini.tileQueue_.getTilesLoading() && !mini.tileQueue_.getCount()) mini.renderSync();
-            return !mini || (mini.renderComplete_ && !mini.tileQueue_.getTilesLoading() && !mini.tileQueue_.getCount());
+            const target = mini?.getTargetElement();
+            if (!target?.isConnected || target.clientWidth === 0 || target.clientHeight === 0) return true;
+            return mini.tileQueue_.getTilesLoading() === 0 && mini.tileQueue_.getCount() === 0;
         }""")
 
         def drag(locator, x_offset, y_offset=0, cancel=False):

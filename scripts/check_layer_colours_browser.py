@@ -6,7 +6,7 @@ import io
 import json
 import math
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
@@ -92,16 +92,31 @@ def run(args):
         colours = sidebar.get_by_role("combobox", name="Colours", exact=True)
         fit = sidebar.get_by_role("button", name="Fit levels", exact=True)
 
+        def centre_on_test_pixels():
+            page.evaluate("""() => {
+                const manager = window.__hictBenchmark.manager();
+                const view = manager.viewAndLayersManager;
+                view.restoreViewPosition({centerBp: [399000, 399000], resolution: 100 / view.coordinateBaseBp});
+                manager.getMap().renderSync();
+            }""")
+            check.settle()
+
         def apply_live(action, source=modplot):
             assert page.evaluate(WATCH_TILE_COVERAGE, source["id"]), source
             try:
-                with page.expect_response(lambda response: "/set_visualization_options?" in response.url
-                                          and source["id"] in response.url) as response:
+                with page.expect_response(lambda response: urlsplit(response.url).path == "/set_visualization_options"
+                                          and parse_qs(urlsplit(response.url).query).get("source") == [source["id"]]) as response:
                     action()
                 assert response.value.ok, response.value.text()
-                page.wait_for_function("window.__hictTileCoverage.hasReplacements()")
+                # The dedicated delayed-request check holds the viewport fixed and
+                # requires replacement of every painted tile. This check also
+                # changes viewport size, so test the updated layer's paint and
+                # compare its exact output pixels below.
+                page.wait_for_function("window.__hictTileCoverage.hasReplacement()")
             finally:
-                page.evaluate("window.__hictTileCoverage.finish()")
+                coverage = page.evaluate("window.__hictTileCoverage.finish()")
+                with (args.output / "palette-tiles.jsonl").open("a") as log:
+                    log.write(json.dumps({"kind": source["kind"], **coverage}) + "\n")
 
         def check_range_order(source):
             row(source).click()
@@ -124,6 +139,7 @@ def run(args):
             sidebar.locator(".layer-signal-settings:has(> .signal-range)").screenshot(
                 path=str(args.output / f"threshold-order-{source['kind'].lower()}.png"))
 
+        centre_on_test_pixels()
         row(primary).click()
         upper = sidebar.get_by_label("Upper signal threshold", exact=True)
         exact_upper = "159.806896551"
@@ -148,6 +164,7 @@ def run(args):
             expect(upper).to_have_value(exact_upper)
             upper.blur()
             page.screenshot(path=str(args.output / f"layer-settings-{width}x{height}.png"))
+        centre_on_test_pixels()
         upper.fill(original_upper)
         apply_live(lambda: upper.press("Enter"), primary)
         upper.blur()
@@ -164,12 +181,7 @@ def run(args):
         expect(sidebar.get_by_label("Transparent below Lower")).to_be_checked()
         expect(sidebar.get_by_text("Identity range (%)", exact=True)).to_be_visible()
         expect(sidebar.get_by_label("Normalization", exact=True)).to_have_count(0)
-        page.evaluate("""() => {
-            const m=window.__hictBenchmark.manager(), l=m.viewAndLayersManager;
-            l.restoreViewPosition({centerBp:[399000,399000],resolution:100/l.coordinateBaseBp});
-            m.getMap().renderSync();
-        }""")
-        check.settle()
+        centre_on_test_pixels()
         expect(fit).to_be_enabled()
         expect(sidebar.get_by_role("group", name="Visible signal range")).to_be_visible()
         sidebar.get_by_role("group", name="Slider scale").get_by_role("button", name="Log", exact=True).click()
