@@ -36,6 +36,16 @@ def attach_soak_layers(page, filenames):
     return sources
 
 
+def check_soak_tracks(page, filenames):
+    page.wait_for_function("""names => {
+        const manager = window.__hictBenchmark.manager().linearTrackManager;
+        return ['horizontal', 'vertical'].every(axis => {
+            const tracks = manager.lastRenderedSnapshot[axis]?.tracks ?? [];
+            return names.every(name => tracks.some(track => track.name === name));
+        });
+    }""", arg=filenames)
+
+
 def check_layer_view(page, args, errors, output):
     """Measure a fixed number of visible data layers in one map viewport."""
     duration = min(args.duration_seconds, 60)
@@ -160,6 +170,8 @@ def main():
                         help="Run the frame and tile-budget check or a full soak with this many visible layers")
     parser.add_argument("--layer-file", action="append", default=[],
                         help="Attach a compatible source from the server data directory. Repeat for each extra layer.")
+    parser.add_argument("--track-file", action="append", default=[],
+                        help="Open a track from the server data directory. Repeat for each track.")
     parser.add_argument("--exercise-live-visualization", action="store_true",
                         help="Carry out a live ModDotPlot threshold drag every 60 seconds.")
     parser.add_argument("--require-fine-dotplot", action="store_true",
@@ -186,6 +198,8 @@ def main():
         parser.error("Supply one --layer-file for each extra layer")
     if args.layer_file and args.files != ["mixed-primary.hict.hdf5"]:
         parser.error("The mixed-layer soak needs the mixed-pyramid edit fixture")
+    if args.track_file and not args.layer_file:
+        parser.error("--track-file requires the mixed-layer edit fixture")
     if full_soak and args.layers and not args.layer_file:
         parser.error("The full layer soak needs the mixed-pyramid edit fixture and explicit compatible layers")
     if args.exercise_live_visualization and (args.layers != 4 or not args.layer_file):
@@ -289,6 +303,14 @@ def main():
                     kinds = sorted(source["kind"] for source in sources)
                     assert kinds == ["DOTPLOT", "HIC", "HIC", "MODDOTPLOT"], kinds
                     result["layerKinds"] = kinds
+                    if args.track_file:
+                        page.evaluate("""async filenames => {
+                            const manager = window.__hictBenchmark.manager().linearTrackManager;
+                            for (const filename of filenames) await manager.openTrack(filename, filename);
+                            await manager.render();
+                        }""", args.track_file)
+                        check_soak_tracks(page, args.track_file)
+                        result["trackFiles"] = args.track_file
                     if args.exercise_live_visualization and time.monotonic() >= next_interaction:
                         modplot = next(source for source in sources if source["kind"] == "MODDOTPLOT")
                         select = page.get_by_role("region", name="Layers", exact=True).get_by_role("option").filter(
@@ -481,6 +503,8 @@ def main():
                         acknowledgements.append(
                             (time.monotonic() - action_started) * 1000
                         )
+                        if args.track_file:
+                            check_soak_tracks(page, args.track_file)
                     page.wait_for_function(
                         "!window.__hictBenchmark.manager().networkManager.requestManager.history.busy"
                     )

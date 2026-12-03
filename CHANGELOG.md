@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Exercise both 1D tracks through edits in the release soak and add a signed Apple Silicon Launcher update check.
+
 - Verify live colours against the affected layer's replacement tiles and measure first-tile dispatch from the browser's pointer release.
 
 - Verify hardware-rasterized navigation across edited joins with all three map layers and four tracks.
