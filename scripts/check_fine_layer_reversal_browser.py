@@ -61,6 +61,48 @@ PROBE_JAVASCRIPT = """() => {
     };
 }"""
 
+PAN_REQUEST_PROBE = """() => {
+    const map = window.__hictBenchmark.manager().getMap();
+    const queue = map.tileQueue_;
+    const enqueue = queue.enqueue;
+    const open = XMLHttpRequest.prototype.open;
+    const send = XMLHttpRequest.prototype.send;
+    const urls = new WeakMap();
+    const origins = new Map();
+    const requests = [];
+    const monitor = window.__hictPanRequests = {
+        step: null, requests,
+        finish() {
+            queue.enqueue = enqueue;
+            XMLHttpRequest.prototype.open = open;
+            XMLHttpRequest.prototype.send = send;
+            delete window.__hictPanRequests;
+            return requests;
+        },
+    };
+    queue.enqueue = function(entry) {
+        const added = enqueue.call(this, entry);
+        if (added && monitor.step && entry[0].src_)
+            origins.set(new URL(entry[0].src_, location.href).href, monitor.step);
+        return added;
+    };
+    XMLHttpRequest.prototype.open = function(method, url, ...options) {
+        urls.set(this, new URL(url, location.href));
+        return open.call(this, method, url, ...options);
+    };
+    XMLHttpRequest.prototype.send = function(...args) {
+        const url = urls.get(this);
+        if (url?.pathname === '/get_tile') {
+            const queued = origins.get(url.href);
+            if (queued || monitor.step)
+                requests.push({queued, dispatched: monitor.step, url: url.href});
+            // A later retry is accounted for by its new queue entry or its actual dispatch step.
+            origins.delete(url.href);
+        }
+        return send.apply(this, args);
+    };
+}"""
+
 
 def percentile(values, quantile=.95):
     values = sorted(values)
@@ -252,9 +294,10 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                     || (!overview.animationDelayKey_ && idle(overview)));
             }""", arg=include_overview)
 
-        def navigate(scale, x, y, synchronous=True):
-            return page.evaluate("""([scale, x, y, synchronous]) => {
+        def navigate(scale, x, y, synchronous=True, request_step=None):
+            return page.evaluate("""([scale, x, y, synchronous, step]) => {
                 const gestureStartedAtMs = performance.now();
+                if (step) window.__hictPanRequests.step = step;
                 const manager = window.__hictBenchmark.manager();
                 const layers = manager.viewAndLayersManager;
                 const map = manager.getMap();
@@ -284,7 +327,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                                    nativeBp:layer.get('bpResolution'), projection:layer.get('projectionKey')}));
                 return {displayGrid:view.displayGrid, bpResolution:view.bpResolution,
                         centerBp:view.centerBp, renderedLayers, gestureStartedAtMs};
-            }""", [scale, x, y, synchronous])
+            }""", [scale, x, y, synchronous, request_step])
 
         # This action exercises edit reconciliation and scheduling in the same
         # browser instance that owns the layer stack.
@@ -323,13 +366,14 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                 })
                 page.evaluate("performance.mark('HiCT navigation measurement begins')")
             page.evaluate(PROBE_JAVASCRIPT)
+            page.evaluate(PAN_REQUEST_PROBE)
             if sample_cpu:
                 profile.send("Profiler.start")
             started = time.monotonic()
             try:
                 for index, (scale, offset) in enumerate(CLIENT_PAN):
                     zoom = f"{index}-{scale:.5g}"
-                    view = navigate(scale, border + offset, border + offset, synchronous=False)
+                    view = navigate(scale, border + offset, border + offset, synchronous=False, request_step=zoom)
                     zooms.append(dict(phase=phase, zoom=zoom, targetBpPerPixel=scale, **view))
                     if scale < 1:
                         assert view["displayGrid"] == "SEQUENCE_BP", view
@@ -364,7 +408,17 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                     profile.remove_listener("Tracing.dataCollected", collect)
                     profile.remove_listener("Tracing.tracingComplete", finish)
             zoom = None
+            page.evaluate("window.__hictPanRequests.step = null")
             settle()
+            requests = page.evaluate("window.__hictPanRequests.finish()")
+            (evidence / f"{phase}-pan-requests.json").write_text(json.dumps(requests, indent=2))
+            observed = sum(client_requests[phase, f"{index}-{scale:.5g}"]
+                           for index, (scale, _) in enumerate(CLIENT_PAN))
+            assert len(requests) >= observed, (phase, len(requests), observed)
+            counts = Counter(request.get("queued") or request["dispatched"] for request in requests)
+            for index, (scale, _) in enumerate(CLIENT_PAN):
+                step = f"{index}-{scale:.5g}"
+                client_requests[phase, step] = counts[step]
             page.locator("#hic-contact-map").screenshot(path=str(evidence / f"{phase}.png"))
 
         def sample_sparse_zoom():
