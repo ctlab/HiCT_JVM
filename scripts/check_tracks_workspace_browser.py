@@ -153,6 +153,7 @@ with h5py.File(sys.argv[1],'r+') as f:
                             manager()
                             genes = check.track_row('genes')
                             genes.get_by_role('button', name='Settings for genes', exact=True).click()
+                            expect(genes.get_by_text('Log scale shows its base', exact=False)).to_be_visible()
                             genes.press('F2')
                             dialog.locator('.modal-content').screenshot(path=str(out/'frame-a-manager.png'))
                             genes.locator('input[type=text]').press('Escape')

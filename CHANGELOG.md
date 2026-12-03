@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Include the reference BAM depth and log-scale guidance in the track settings row.
+
 - Measure software-rendered reversal against unchanged budgets and capture CPU profiles in a separate trial.
 
 - Exercise the 1D tracks manager header dismissal and focus restoration in the browser menu checks.
