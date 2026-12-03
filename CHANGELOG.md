@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep Map Info and automatic FASTA alignment visible without overlapping at high display scales.
+
 - Wrap Launcher map and update text without truncation and verify the main window at four Windows display scales.
 
 - Report requested and used conversion threads, explain CPU limits and retain peak task reservations in the Jobs panel and conversion log.
