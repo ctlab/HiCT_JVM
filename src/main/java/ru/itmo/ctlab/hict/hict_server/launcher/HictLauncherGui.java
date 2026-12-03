@@ -88,7 +88,6 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.imageio.ImageIO;
 import java.awt.BorderLayout;
-import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
@@ -274,6 +273,8 @@ public final class HictLauncherGui {
     private volatile SessionStatus sessionStatus = SessionStatus.EMPTY;
     private volatile java.time.Instant lastAutosave;
     private JPanel statusCards;
+    private JPanel normalStatus;
+    private JPanel crashRecovery;
     private JLabel crashTitle;
     private WrappedText crashDetails;
 
@@ -511,9 +512,10 @@ public final class HictLauncherGui {
       var body = new JPanel(new BorderLayout(0, LauncherSizing.em(.7)));
       body.setBorder(LauncherSizing.padding(0, 1, 1, 1));
       if (updates != null) body.add(updates.banner(), BorderLayout.NORTH);
-      this.statusCards = new JPanel(new CardLayout());
-      this.statusCards.add(createStatusPanel(), "status");
-      this.statusCards.add(createCrashRecoveryPanel(), "recovery");
+      this.statusCards = new JPanel(new BorderLayout());
+      this.normalStatus = createStatusPanel();
+      this.crashRecovery = createCrashRecoveryPanel();
+      this.statusCards.add(this.normalStatus, BorderLayout.CENTER);
       body.add(this.statusCards, BorderLayout.CENTER);
       panel.add(body, BorderLayout.CENTER);
       var footer = new JPanel(new BorderLayout(LauncherSizing.em(.5), LauncherSizing.em(.2)) {
@@ -728,7 +730,7 @@ public final class HictLauncherGui {
       start.setForeground(Color.WHITE);
       start.addActionListener(ignored -> {
         startHiCT();
-        if (isProcessAlive()) ((CardLayout) this.statusCards.getLayout()).show(this.statusCards, "status");
+        if (isProcessAlive()) showStatusCard(this.normalStatus);
       });
       var log = LauncherSizing.button("Show log", null, 3);
       log.addActionListener(ignored -> toggleLog());
@@ -750,8 +752,15 @@ public final class HictLauncherGui {
       this.crashTitle.setText("HiCT stopped unexpectedly at " + localTime(stoppedAt));
       this.crashDetails.setText("Your work up to " + localTime(autosavedAt) +
         " was autosaved. Start HiCT and choose Restore.");
-      ((CardLayout) this.statusCards.getLayout()).show(this.statusCards, "recovery");
+      showStatusCard(this.crashRecovery);
       fitMainWindow(false);
+    }
+
+    private void showStatusCard(JPanel card) {
+      this.statusCards.removeAll();
+      this.statusCards.add(card, BorderLayout.CENTER);
+      this.statusCards.revalidate();
+      this.statusCards.repaint();
     }
 
     private static void makePanelsTransparent(JPanel panel) {

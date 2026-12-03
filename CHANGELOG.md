@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Size the Launcher from the visible status panel when no crash recovery is needed.
+
 - Accept Windows line endings in the installed Launcher's version marker and report the startup dialog text in CI.
 
 - Autosave the working session on the server and restore the exact assembly, layers, tracks and view after a crash.
