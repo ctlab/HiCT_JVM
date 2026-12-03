@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
+from check_layer_pipeline_browser import WATCH_TILE_COVERAGE
 from check_layers_after_reverse_browser import ONE, TWO, fixtures
 from sequence_browser_harness import BrowserCheck, configure_test_api
 
@@ -92,11 +93,15 @@ def run(args):
         fit = sidebar.get_by_role("button", name="Fit levels", exact=True)
 
         def apply_live(action, source=modplot):
-            with page.expect_response(lambda response: "/set_visualization_options?" in response.url
-                                      and source["id"] in response.url) as response:
-                action()
-            assert response.value.ok, response.value.text()
-            check.settle()
+            assert page.evaluate(WATCH_TILE_COVERAGE, source["id"]), source
+            try:
+                with page.expect_response(lambda response: "/set_visualization_options?" in response.url
+                                          and source["id"] in response.url) as response:
+                    action()
+                assert response.value.ok, response.value.text()
+                page.wait_for_function("window.__hictTileCoverage.hasReplacements()")
+            finally:
+                page.evaluate("window.__hictTileCoverage.finish()")
 
         def check_range_order(source):
             row(source).click()

@@ -59,6 +59,24 @@ def run(args):
         browser = playwright.chromium.launch(args=["--disable-gpu", "--disable-gpu-compositing"] if software else [])
         page = browser.new_page(viewport={"width": 1440, "height": 1100})
         page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
+        page.add_init_script("""(() => {
+            const urls = new WeakMap();
+            const open = XMLHttpRequest.prototype.open;
+            const send = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.open = function(method, url, ...options) {
+                urls.set(this, url);
+                return open.call(this, method, url, ...options);
+            };
+            XMLHttpRequest.prototype.send = function(...args) {
+                const timing = window.hictThresholdTiming;
+                if (timing?.released !== undefined && timing.firstTile === undefined) {
+                    const url = new URL(urls.get(this), location.href);
+                    if (url.pathname === '/get_tile' && url.searchParams.get('source') === timing.id)
+                        timing.firstTile = performance.now();
+                }
+                return send.apply(this, args);
+            };
+        })()""")
         configure_test_api(page, args.api)
         check = BrowserCheck(page, args.output)
         page.set_default_timeout(30000)
@@ -158,7 +176,6 @@ def run(args):
             assert requests == [], (requests[:4], tile_urls[:8])
             if locator == scale:
                 assert sidebar.get_by_role("spinbutton", name="Upper signal threshold", exact=True).input_value() != before
-            start = monotonic()
             if cancel:
                 page.keyboard.press("Escape")
                 page.mouse.up()
@@ -166,13 +183,25 @@ def run(args):
                 assert not requests, requests
                 expect(sidebar.get_by_role("spinbutton", name="Upper signal threshold", exact=True)).to_have_value(before)
             else:
+                # Use one browser clock for pointerup and XHR dispatch. Timing
+                # from Playwright also measures runner and transport scheduling.
+                page.evaluate("""id => {
+                    const timing = window.hictThresholdTiming = {id};
+                    document.addEventListener('pointerup', () => { timing.released = performance.now(); },
+                                              { capture: true, once: true });
+                }""", modplot["id"])
                 apply_live(page.mouse.up)
                 check.settle()
                 updates = [source for path, source, _ in requests if path == "/set_visualization_options"]
                 tiles = [(source, at) for path, source, at in requests if path == "/get_tile"]
                 assert updates == [modplot["id"]], requests
                 assert tiles and {source for source, _ in tiles} == {modplot["id"]}, requests
-                elapsed_ms = (tiles[0][1] - start) * 1000
+                elapsed_ms = page.evaluate("""() => {
+                    const { firstTile, released } = window.hictThresholdTiming;
+                    delete window.hictThresholdTiming;
+                    return firstTile === undefined ? null : firstTile - released;
+                }""")
+                assert elapsed_ms is not None, requests
                 assert elapsed_ms <= 100, (elapsed_ms, requests)
                 print(f"Drag released one update. First tile requested in {elapsed_ms:.1f} ms.", flush=True)
                 return elapsed_ms
