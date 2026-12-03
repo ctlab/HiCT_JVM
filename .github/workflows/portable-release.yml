@@ -2858,12 +2858,12 @@ jobs:
   windows-published-updater:
     name: Published Windows updater round trip (${{ matrix.baseline }})
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling' || github.event.head_commit.message == 'Publish Launcher v2 and live visualization' || github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling' || github.event.head_commit.message == 'Publish Launcher v2 and live visualization' || github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release') }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part K Development release' && '["stronghold", "R7"]' || '["stronghold"]') }}
+        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part K Windows and autosave release' && '["stronghold", "R7", "R8"]' || github.event.head_commit.message == 'Qualify Part K Development release' && '["stronghold", "R7"]' || '["stronghold"]') }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -2891,7 +2891,12 @@ jobs:
             }
           }
           $notes = git show HEAD:CHANGELOG.md | Out-String
-          $label = if ($env:HICT_PROOF_BASELINE -eq 'R7') { 'R8 updater R7 baseline' } else { 'Windows updater proof baseline' }
+          $label = switch ($env:HICT_PROOF_BASELINE) {
+            'R8' { 'R9 updater R8 baseline' }
+            'R7' { 'R8 updater R7 baseline' }
+            'stronghold' { 'Windows updater proof baseline' }
+            default { throw "Unknown updater baseline: $env:HICT_PROOF_BASELINE" }
+          }
           $pattern = '(?m)^<!-- ' + $label + ': (jvm-sfx-native-3\.0\.[0-9]+-ci1-[0-9a-f]{7}) -->\s*$'
           $marker = [regex]::Match($notes, $pattern)
           if (-not $marker.Success) { throw 'Missing signed predecessor release in the changelog.' }
@@ -2900,7 +2905,7 @@ jobs:
   linux-published-updater:
     name: Published Linux updater round trip (${{ matrix.baseline }})
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && github.event.head_commit.message == 'Qualify Part K Development release' }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -2908,7 +2913,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        baseline: [stronghold, R7]
+        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part K Windows and autosave release' && '["stronghold", "R7", "R8"]' || '["stronghold", "R7"]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -2925,11 +2930,12 @@ jobs:
           HICT_NEXT_TAG: ${{ needs.prepare-release.outputs.release_tag }}
           HICT_PROOF_BASELINE: ${{ matrix.baseline }}
         run: |
-          if [[ "$HICT_PROOF_BASELINE" == R7 ]]; then
-            marker='R8 updater R7 baseline'
-          else
-            marker='Windows updater proof baseline'
-          fi
+          case "$HICT_PROOF_BASELINE" in
+            R8) marker='R9 updater R8 baseline' ;;
+            R7) marker='R8 updater R7 baseline' ;;
+            stronghold) marker='Windows updater proof baseline' ;;
+            *) printf 'Unknown updater baseline: %s\n' "$HICT_PROOF_BASELINE" >&2; exit 1 ;;
+          esac
           previous_tag=$(sed -n "s/^<!-- $marker: \([^ ]*\) -->$/\1/p" CHANGELOG.md)
           bash scripts/ci/check_published_linux_update.sh "$previous_tag" "$HICT_NEXT_TAG"
       - name: Upload Linux updater logs
@@ -2945,7 +2951,7 @@ jobs:
   macos-published-updater:
     name: Published Apple Silicon updater check
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release') }}
     runs-on: macos-latest
     timeout-minutes: 20
     permissions:

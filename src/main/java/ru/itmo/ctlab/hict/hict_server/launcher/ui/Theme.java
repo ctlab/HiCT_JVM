@@ -31,6 +31,7 @@ public enum Theme {
     UIManager.put("HiCT.primary", color(0x2563eb));
     UIManager.put("HiCT.error", color(dark ? 0xfca5a5 : 0xa52620));
     UIManager.put("HiCT.success", color(dark ? 0x86efac : 0x146c43));
+    UIManager.put("HiCT.warning", color(dark ? 0xfcd34d : 0x92400e));
     FlatLaf.updateUI();
   }
 

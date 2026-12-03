@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Qualify installed and portable updates and rollback from the previous Development release alongside the Windows fixes and autosave recovery.
+
+- Keep long Windows install paths and the OneDrive warning readable in the installer.
+
 - Offer per-user and administrator-approved Windows installs, choose a local data folder when OneDrive syncs Documents, and expose both folders in the Launcher.
 
 - Show every Launcher update step with live progress, a retry on failure and a server startup confirmation.
@@ -71,6 +75,7 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.440-ci1-d19b912 -->
 <!-- R8 updater R7 baseline: jvm-sfx-native-3.0.483-ci1-0f8d0f3 -->
+<!-- R9 updater R8 baseline: jvm-sfx-native-3.0.496-ci1-37de13c -->
 
 - Poll tile request counters directly so headless rendering cannot stall the live-colour regression wait.
 

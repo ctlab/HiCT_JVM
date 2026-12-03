@@ -275,7 +275,7 @@ public final class InstallationDialogs {
     var personal = new FormBuilder(LauncherSizing.em(.1));
     personal.add(justMe);
     personal.add(text("Recommended, no administrator needed", true));
-    personal.add(text("Program: " + manager.paths().root(), true));
+    personal.add(programLocation(manager.paths().root()));
     var personalCard = option(personal.panel());
     form.add(personalCard);
     var all = new FormBuilder(LauncherSizing.em(.1));
@@ -285,7 +285,10 @@ public final class InstallationDialogs {
     everyone.setEnabled(canElevate);
     all.add(text(canElevate ? "Asks for administrator rights"
       : "Open the downloaded HiCT executable to install for everyone.", true));
-    if (shared != null) all.add(text("Program: " + shared + ". Each person keeps their own data folder and settings.", true));
+    if (shared != null) {
+      all.add(programLocation(shared));
+      all.add(text("Each person keeps their own data folder and settings.", true));
+    }
     var sharedCard = option(all.panel());
     form.add(sharedCard);
     Runnable mark = () -> {
@@ -304,6 +307,7 @@ public final class InstallationDialogs {
     var path = new PathField(dataLabel, null);
     var storage = text("", true);
     var explanation = text("", true);
+    explanation.setForeground(UIManager.getColor("HiCT.warning"));
     Runnable refresh = () -> {
       path.setPath(selected[0].toString());
       boolean synced = WindowsInstallFolders.synced(installation.payload(), selected[0]);
@@ -342,7 +346,13 @@ public final class InstallationDialogs {
         everyone.isSelected());
     });
     closeOnEscape(dialog, dialog::dispose);
-    show(dialog, 530, form.panel(), actions(button("Cancel", dialog::dispose), primary), primary);
+    show(dialog, 530, form.panel(), buttons(button("Cancel", dialog::dispose), primary), primary);
+  }
+
+  private static JTextArea programLocation(Path location) {
+    var line = text("Program: " + location, true);
+    line.setWrapStyleWord(false);
+    return line;
   }
 
   private static String availableStorage(Path selected) {
@@ -350,8 +360,9 @@ public final class InstallationDialogs {
     if (existing != null) {
       try {
         long free = Files.getFileStore(existing).getUsableSpace();
+        var root = existing.getRoot().toString();
         return String.format(Locale.ROOT, "Not synced by OneDrive · %,d GB free on %s",
-          free / 1_000_000_000L, existing.getRoot().toString().replaceFirst("[/\\\\]$", ""));
+          free / 1_000_000_000L, root.length() > 1 ? root.replaceFirst("[/\\\\]$", "") : root);
       } catch (IOException unavailable) {
         // The folder remains selectable when storage reporting is unavailable.
       }
