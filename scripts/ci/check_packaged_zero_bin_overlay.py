@@ -17,6 +17,8 @@ from check_zero_bin_edits import descriptors, exact_split, restore, run_edit_mat
 
 
 def wait_for_overlay(port, data, evidence, kind, request, label=None):
+    label = label or kind
+    print(f"Submitting overlay job {label}.", flush=True)
     identifier = api(port, f"/sequence/{kind}/jobs", request)["jobId"]
     deadline = time.monotonic() + 90
     while True:
@@ -24,7 +26,6 @@ def wait_for_overlay(port, data, evidence, kind, request, label=None):
         if job["status"] in ("finished", "failed", "cancelled") or time.monotonic() >= deadline:
             break
         time.sleep(.12)
-    label = label or kind
     (evidence / f"{label}.json").write_text(json.dumps(job, indent=2), encoding="utf8")
     logs = data / Path(job["outputFile"]).parent if job.get("outputFile") else data / "processed/sequence-analysis" / identifier
     for log in logs.glob("*.log"):
@@ -49,6 +50,12 @@ def run(package, evidence):
     if fixture_java is None:
         raise RuntimeError("A JDK is required to generate the synthetic input fixture")
     jar = package / "lib/hict.jar"
+    # The portable launchers point Java to these shipped tools. A raw Java
+    # invocation otherwise unpacks another full copy from the JAR on submission.
+    manifests = sorted((package / "toolchains").glob("*/manifest.json"))
+    if len(manifests) != 1:
+        raise RuntimeError(f"Expected one packaged toolchain manifest under {package / 'toolchains'}")
+    toolchain = manifests[0].parent
     fixture = (Path(__file__).resolve().parents[2] / "src/test/java/ru/itmo/ctlab/hict/fixtures"
                / "ReinforcementHdf5Fixture.java")
     with tempfile.TemporaryDirectory(prefix="hict-zero-bin-") as work:
@@ -57,7 +64,7 @@ def run(package, evidence):
         data.mkdir()
         subprocess.run([fixture_java, "--class-path", str(jar), str(fixture), "zero-bin", str(data)],
                        cwd=root, timeout=35, check=True)
-        with server(root, evidence, java, jar, package, None, "zero-bin") as port:
+        with server(root, evidence, java, jar, package, None, "zero-bin", toolchain_dir=toolchain) as port:
             verify_session(port, data, evidence, browser_url=f"http://127.0.0.1:{port}")
 
 

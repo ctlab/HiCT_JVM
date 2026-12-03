@@ -70,7 +70,7 @@ def api(port, route, payload=None, raw=False):
 
 
 @contextmanager
-def server(root, evidence, java, jar, app, tool, label, scratch_native=False):
+def server(root, evidence, java, jar, app, tool, label, scratch_native=False, *, toolchain_dir=None):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -87,6 +87,8 @@ def server(root, evidence, java, jar, app, tool, label, scratch_native=False):
                AUTO_OPEN_BROWSER="false")
     if app:
         env["HICT_APP_HOME"] = str(app)
+    if toolchain_dir is not None:
+        env["HICT_TOOLCHAIN_DIR"] = str(toolchain_dir)
     if tool:
         env["HICT_HICTK_BIN"] = str(tool)
     command = [str(java), "-Xmx1g", f"-Duser.home={root / 'home'}", f"-Djava.io.tmpdir={root / 'runtime'}"]
