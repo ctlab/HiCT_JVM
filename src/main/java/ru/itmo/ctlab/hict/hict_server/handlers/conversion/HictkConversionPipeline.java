@@ -596,7 +596,7 @@ public final class HictkConversionPipeline {
         emitStage(logger, stagePlan, "extract_base", 1.0d, "Prepared Cooler file " + preparedCoolerPath.getFileName());
         emitStage(logger, stagePlan, "zoomify", 1.0d, "Resolution pyramid generation disabled");
         if (options.balanceInputCoolers()) {
-          balanceCoolerResolutions(
+          balanceMissingCoolerWeights(
             preparedCoolerPath,
             metadata.resolutions(),
             toolchain,
@@ -679,10 +679,12 @@ public final class HictkConversionPipeline {
         generatedResolutions = readMetadata(generatedMcoolPath, toolchain, processSink, cancellationRequested).resolutions();
       }
       ensureRequestedPyramidWasGenerated(metadata.resolutions(), generatedResolutions, options.inputPath());
+      generatedResolutions = preserveInputCoolerResolutions(input.path(), generatedMcoolPath,
+        metadata.resolutions(), generatedResolutions, singleResolution, automaticPyramid, cancellationRequested);
       emitStage(logger, stagePlan, "zoomify", 1.0d, "Generated " + generatedResolutions.size() + " resolution(s)");
 
       if (options.balanceInputCoolers()) {
-        balanceCoolerResolutions(
+        balanceMissingCoolerWeights(
           generatedMcoolPath,
           generatedResolutions,
           toolchain,
@@ -703,6 +705,94 @@ public final class HictkConversionPipeline {
       processSink.accept(null);
       deleteRecursively(tmpDirectory);
     }
+  }
+
+  static List<Long> preserveInputCoolerResolutions(Path input, Path prepared, List<Long> originalResolutions,
+      List<Long> generatedResolutions, boolean single, boolean keepAllOriginal, BooleanSupplier cancelled) throws InterruptedException {
+    HDF5LibraryInitializer.initializeHDF5Library();
+    final var resolutions = new java.util.TreeSet<>(generatedResolutions);
+    try (final var source = HDF5Factory.openForReading(input.toFile());
+         final var output = HDF5Factory.open(prepared.toFile())) {
+      for (final long resolution : originalResolutions) {
+        checkCancelled(cancelled);
+        final var target = "/resolutions/" + resolution;
+        if (!resolutions.contains(resolution)) {
+          if (keepAllOriginal && !single) {
+            source.object().copy(target, output, target);
+            resolutions.add(resolution);
+          }
+          continue;
+        }
+        final var original = single ? "" : target;
+        final var originalWeights = original + "/bins/weight";
+        if (!source.object().isDataSet(originalWeights)) continue;
+        final long count = source.object().getDataSetInformation(originalWeights).getDimensions()[0];
+        final long preparedCount = output.object().getDataSetInformation(target + "/bins/start").getDimensions()[0];
+        if (count != preparedCount
+            || !java.util.Arrays.equals(source.string().readArray(original + "/chroms/name"), output.string().readArray(target + "/chroms/name"))
+            || !java.util.Arrays.equals(source.int64().readArray(original + "/indexes/chrom_offset"), output.int64().readArray(target + "/indexes/chrom_offset"))) {
+          throw new IllegalStateException("Cannot preserve source Cooler weights: the bin layout changed at resolution " + resolution);
+        }
+        final var preparedWeights = target + "/bins/weight";
+        if (output.object().exists(preparedWeights)) output.object().delete(preparedWeights);
+        final int chunk = (int) Math.max(1, Math.min(65536, count));
+        output.float64().createArray(preparedWeights, count, chunk, ch.systemsx.cisd.hdf5.HDF5FloatStorageFeatures.createDeflation(1));
+        for (long offset = 0; offset < count; offset += chunk) {
+          checkCancelled(cancelled);
+          final int size = (int) Math.min(chunk, count - offset);
+          for (final var column : List.of("/bins/start", "/bins/end")) {
+            if (!java.util.Arrays.equals(source.int64().readArrayBlockWithOffset(original + column, size, offset),
+                output.int64().readArrayBlockWithOffset(target + column, size, offset))) {
+              throw new IllegalStateException("Cannot preserve source Cooler weights: the bin order changed at resolution " + resolution);
+            }
+          }
+          final var weights = source.float64().readArrayBlockWithOffset(originalWeights, size, offset);
+          output.float64().writeArrayBlockWithOffset(preparedWeights, weights, size, offset);
+        }
+      }
+    }
+    return List.copyOf(resolutions);
+  }
+
+  private void balanceMissingCoolerWeights(Path coolerPath, List<Long> availableResolutions,
+      ExternalToolchainManager.ResolvedToolchain toolchain, Path tmpDirectory, List<StageDefinition> stagePlan,
+      Consumer<String> logger, Consumer<Process> processSink, BooleanSupplier cancelled, ConversionOptions options) throws Exception {
+    HDF5LibraryInitializer.initializeHDF5Library();
+    final boolean single = isSingleResolutionCooler(coolerPath);
+    final List<Long> missing;
+    try (final var reader = HDF5Factory.openForReading(coolerPath.toFile())) {
+      missing = availableResolutions.stream().filter(r -> !reader.object().isDataSet(coolerWeightPath(single, r))).toList();
+    }
+    if (missing.isEmpty()) {
+      emitStage(logger, stagePlan, "balance", 1.0d, "Kept existing Cooler weights at all resolutions");
+      return;
+    }
+    balanceCoolerResolutions(coolerPath, missing, toolchain, tmpDirectory, stagePlan, logger, processSink, cancelled, options);
+    try (final var writer = HDF5Factory.open(coolerPath.toFile())) {
+      for (final long resolution : missing) {
+        checkCancelled(cancelled);
+        final var path = coolerWeightPath(single, resolution);
+        if (writer.object().isDataSet(path) && !hasUsableCoolerWeights(writer, path)) {
+          writer.object().delete(path);
+          logger.accept("WARNING: ICE produced no usable weights at resolution " + resolution + "; using raw contacts at this resolution.");
+        }
+      }
+    }
+  }
+
+  private static String coolerWeightPath(boolean single, long resolution) {
+    return (single ? "" : "/resolutions/" + resolution) + "/bins/weight";
+  }
+
+  static boolean hasUsableCoolerWeights(IHDF5Reader reader, String path) {
+    final long count = reader.object().getDataSetInformation(path).getDimensions()[0];
+    for (long offset = 0; offset < count; offset += 65536) {
+      final int size = (int) Math.min(65536, count - offset);
+      for (final double weight : reader.float64().readArrayBlockWithOffset(path, size, offset)) {
+        if (Double.isFinite(weight) && weight > 0) return true;
+      }
+    }
+    return false;
   }
 
   private void balanceCoolerResolutions(final @NotNull Path coolerPath,

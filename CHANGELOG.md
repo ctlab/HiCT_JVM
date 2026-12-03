@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve the source Cooler weights and show raw contacts when generated weights fail or the weighted viewport is blank.
+
 - Update edited-join notices and Regenerate scopes after assembly edits and history changes in attached windows.
 
 - Regenerate Dotplot and ModDotPlot only in the original selected pieces after assembly edits.

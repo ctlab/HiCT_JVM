@@ -615,6 +615,15 @@ public class TileHandlersHolder extends HandlersHolder {
           .end(new JsonObject().put("error", "Map or rendering state changed; restart statistics scan").encode()));
     });
 
+    router.post("/matrix/weight-coverage").handler(ctx -> {
+      final var scheduler = getScheduler(ctx);
+      if (scheduler == null) return;
+      final var bounds = RequestJson.requireObject(ctx).mapTo(WeightCoverageRequest.class);
+      scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.TILE,
+        RequestTaskScheduler.CancellationDomain.TILE, () -> weightCoverage(bounds),
+        result -> ctx.json(result), () -> ctx.response().setStatusCode(204).end());
+    });
+
     router.post("/matrix/query").handler(ctx -> {
       final var scheduler = getScheduler(ctx);
       if (scheduler == null) {
@@ -641,6 +650,48 @@ public class TileHandlersHolder extends HandlersHolder {
         () -> respondCancelledMatrixQuery(ctx, format)
       );
     });
+  }
+
+  private record WeightCoverageRequest(String source, long bpResolution, long rowStartBp, long rowEndBp,
+                                       long columnStartBp, long columnEndBp, boolean maskMissing) { }
+
+  private record WeightCoverage(long bins, long maskedBins) { }
+
+  private WeightCoverage weightCoverage(WeightCoverageRequest bounds) {
+    final LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
+    final var registry = SourceRegistry.get(map);
+    try (var lease = registry.acquire(bounds.source())) {
+      final var source = lease.source();
+      if (source.kind() != SourceRegistry.Kind.HIC) throw new IllegalArgumentException("Select a Hi-C layer");
+      final var file = source.file();
+      final var resolution = ResolutionDescriptor.fromBpResolution(bounds.bpResolution(), file);
+      final var row = axisWeightCoverage(file, resolution, bounds.rowStartBp(), bounds.rowEndBp(), bounds.maskMissing());
+      final var column = bounds.columnStartBp() == bounds.rowStartBp() && bounds.columnEndBp() == bounds.rowEndBp()
+        ? row : axisWeightCoverage(file, resolution, bounds.columnStartBp(), bounds.columnEndBp(), bounds.maskMissing());
+      lease.requireCurrent();
+      return new WeightCoverage(row.bins() + column.bins(), row.maskedBins() + column.maskedBins());
+    }
+  }
+
+  private static WeightCoverage axisWeightCoverage(ChunkedFile file, ResolutionDescriptor resolution,
+      long startBp, long endBp, boolean maskMissing) {
+    if (startBp < 0 || endBp <= startBp) throw new IllegalArgumentException("Invalid weight coverage bounds");
+    final long totalBp = file.getContigTree().getLengthInUnits(QueryLengthUnit.BASE_PAIRS, resolution);
+    if (startBp >= totalBp) return new WeightCoverage(0, 0);
+    final long start = convertToPixels(file, resolution, QueryLengthUnit.BASE_PAIRS, startBp);
+    final long end = file.bpRangeEndToPixels(Math.min(totalBp, endBp), resolution);
+    final var atus = file.matrixQueries().getATUsForRange(resolution, start, end, true);
+    long bins = 0, masked = 0;
+    for (final var atu : atus) {
+      if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+      final var weights = atu.getStripeDescriptor().bin_weights();
+      for (int i = atu.getStartIndexInStripeIncl(); i < atu.getEndIndexInStripeExcl(); i++) {
+        final double weight = weights[i];
+        if (weight == 0 || (maskMissing && !Double.isFinite(weight))) masked++;
+        bins++;
+      }
+    }
+    return new WeightCoverage(bins, masked);
   }
 
   private record ExpectedFit(DistanceExpectedNormalizer.DiagonalProfile profile, JsonObject metadata) { }

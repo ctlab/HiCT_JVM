@@ -1239,6 +1239,40 @@ paths:
         '409':
           description: Snapshot invalidated; restart the scan
 
+  /matrix/weight-coverage:
+    post:
+      tags: [Tiles]
+      summary: Count visible bins masked by file weights on the two viewport axes
+      operationId: viewportWeightCoverage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, bpResolution, rowStartBp, rowEndBp, columnStartBp, columnEndBp, maskMissing]
+              properties:
+                source: { type: string, description: 'Hi-C layer ID, PRIMARY or SECONDARY' }
+                bpResolution: { type: integer, format: int64, minimum: 1 }
+                rowStartBp: { type: integer, format: int64, minimum: 0 }
+                rowEndBp: { type: integer, format: int64, minimum: 1 }
+                columnStartBp: { type: integer, format: int64, minimum: 0 }
+                columnEndBp: { type: integer, format: int64, minimum: 1 }
+                maskMissing: { type: boolean, description: 'Count nonfinite weights as masked in addition to zero weights' }
+      responses:
+        '200':
+          description: Bin counts over both visible axes at the requested resolution
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bins, maskedBins]
+                properties:
+                  bins: { type: integer, format: int64, minimum: 0 }
+                  maskedBins: { type: integer, format: int64, minimum: 0 }
+        '204':
+          description: Coverage became obsolete before the request completed
+
   /matrix/query:
     post:
       tags: [Tiles]

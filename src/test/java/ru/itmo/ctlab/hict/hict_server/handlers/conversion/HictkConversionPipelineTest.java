@@ -2,7 +2,11 @@ package ru.itmo.ctlab.hict.hict_server.handlers.conversion;
 
 import ch.systemsx.cisd.hdf5.HDF5Factory;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
 import ru.itmo.ctlab.hict.hict_library.converters.ConversionOptions;
+import ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions;
+import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.SimpleLinearGradient;
 import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,6 +19,7 @@ import java.util.Comparator;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -154,7 +159,7 @@ class HictkConversionPipelineTest {
   }
 
   @Test
-  void importsMultiResolutionCoolerThroughItsSelectedGroup() throws Exception {
+  void preservesExistingWeightsAndReopensWeightedTilesAfterBuildingThePyramid() throws Exception {
     final var manager = new ExternalToolchainManager();
     org.junit.jupiter.api.Assumptions.assumeTrue(manager.inspect().hictkAvailable(), "hictk payload unavailable on this platform");
     final var toolchain = manager.requireHictkToolchain();
@@ -175,18 +180,43 @@ class HictkConversionPipelineTest {
         assertEquals(0, process.exitValue(), Files.readString(log));
       } finally { ProcessTree.stop(process); }
     }
+    final var sourceWeights = java.util.Map.of(
+      1000L, new double[]{0.5, 1.5, Double.NaN, Double.NaN, 1, 1, 1, 1, 1, 1, 1, 1},
+      2000L, new double[]{0.75, Double.NaN, 1, 1, 1, 1});
+    HDF5LibraryInitializer.initializeHDF5Library();
+    try (var writer = HDF5Factory.open(multiple.toFile())) {
+      sourceWeights.forEach((resolution, weights) ->
+        writer.float64().writeArray("/resolutions/" + resolution + "/bins/weight", weights));
+    }
     final var output = tempDir.resolve("output.hict.hdf5");
+    final var logs = new ArrayList<String>();
     new HictkConversionPipeline(manager).convertCoolerToHictWithPyramid(
       new ConversionOptions(
-        multiple, output, List.of(1000L, 4000L), 4, 6,
+        multiple, output, List.of(1000L, 2000L, 4000L), 4, 6,
         ConversionOptions.CompressionAlgorithm.DEFLATE,
-        "", false, 2, true, true, false, false,
+        "", false, 2, true, true, true, false,
         ConversionOptions.ExportMode.AUTO),
-      toolchain, ignored -> {}, ignored -> {}, () -> false);
+      toolchain, logs::add, ignored -> {}, () -> false);
     try (var file = new ChunkedFile(
       new ChunkedFile.ChunkedFileOptions(output, 1, 2))) {
-      assertTrue(file.getResolutionsList().containsAll(List.of(1000L, 4000L)));
+      assertTrue(file.getResolutionsList().containsAll(List.of(1000L, 2000L, 4000L)));
       assertEquals(12000L, file.getAssemblyInfo().contigs().getFirst().descriptor().getLengthBp());
+      final var options = new SimpleVisualizationOptions(-1, -1, true, false, false,
+        new SimpleLinearGradient(32, java.awt.Color.WHITE, java.awt.Color.RED, 0, 10));
+      sourceWeights.forEach((bp, weights) -> {
+        final var resolution = ResolutionDescriptor.fromBpResolution(bp, file);
+        final var reopened = file.matrixQueries().getSubmatrix(resolution, 0, 0, weights.length, weights.length, true);
+        assertArrayEquals(weights, reopened.rowWeights());
+        assertArrayEquals(weights, reopened.colWeights());
+        assertTrue(file.tileVisualizationProcessor().processDisplaySignal(reopened, options, null).values()[0][0] > 0);
+      });
+      assertEquals(3, file.getCoolerWeightsNaNCount().get());
+      assertEquals(List.of(1000L, 2000L), file.getSourceMetadata().importedWeightResolutions().stream().sorted().toList());
+      final var coarse = ResolutionDescriptor.fromBpResolution(4000L, file);
+      final var reopenedCoarse = file.matrixQueries().getSubmatrix(coarse, 0, 0, 3, 3, true);
+      assertArrayEquals(new double[]{1, 1, 1}, reopenedCoarse.rowWeights());
+      assertTrue(file.tileVisualizationProcessor().processDisplaySignal(reopenedCoarse, options, null).values()[0][0] > 0);
+      assertTrue(logs.stream().anyMatch(line -> line.contains("ICE produced no usable weights at resolution 4000")), logs.toString());
     }
   }
 
