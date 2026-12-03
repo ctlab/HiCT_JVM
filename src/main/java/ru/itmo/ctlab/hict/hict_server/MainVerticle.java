@@ -131,6 +131,7 @@ public class MainVerticle extends AbstractVerticle {
         .setConfig(new JsonObject().put("keys",
             new JsonArray()
               .add("DATA_DIR")
+              .add("HICT_DATA_DIR")
               .add("PROCESSED_DIR")
               .add("HICT_AUTOSAVE_MINUTES")
               .add("HICT_AUTOSAVE_KEEP")
@@ -307,7 +308,7 @@ public class MainVerticle extends AbstractVerticle {
   }
 
   private void configureServerState(final @NotNull JsonObject config, final int port) {
-    final var dataDirectoryString = getStringSetting(config, "DATA_DIR", ".");
+    final var dataDirectoryString = getStringSetting(config, "HICT_DATA_DIR", getStringSetting(config, "DATA_DIR", "."));
     final var dataDirectory = Path.of(dataDirectoryString).normalize().toAbsolutePath().normalize();
     final var processedDirectoryString = getStringSetting(
       config, "PROCESSED_DIR",

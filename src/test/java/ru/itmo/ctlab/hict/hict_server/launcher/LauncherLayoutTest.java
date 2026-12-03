@@ -373,7 +373,12 @@ final class LauncherLayoutTest {
                   }
                   if (main.getPreferredSize().height + LauncherSizing.em(1.9) <= cap.height) break;
                   float smaller = LauncherSizing.smaller(effective);
-                  if (smaller == effective) throw new AssertionError("Compact launcher exceeds the working area");
+                  if (smaller == effective) {
+                    var actions = components(main, AbstractButton.class).stream().filter(AbstractButton::isVisible)
+                      .map(action -> action.getAccessibleContext().getAccessibleName() + " " + action.getBounds()).toList();
+                    throw new AssertionError("Compact launcher exceeds the working area in " + state + ": "
+                      + main.getSize() + " needs " + main.getPreferredSize() + " with " + cap + " available. " + actions);
+                  }
                   effective = smaller;
                 } while (true);
                 if (size == LauncherSizing.Size.EXTRA_LARGE && systemScale == 1.5
@@ -383,11 +388,11 @@ final class LauncherLayoutTest {
                 }
                 verify(main);
                 verifyMain(main, state);
-                if (size == LauncherSizing.Size.LARGE && systemScale == 1.5 && workArea[0] == 1920
-                    && (state == State.RUNNING || state == State.INSTALLED_UP_TO_DATE || state == State.PORT_CONFLICT
+                if (size == LauncherSizing.Size.LARGE && (systemScale == 1 || systemScale == 1.5) && workArea[0] == 1920
+                    && (state == State.STOPPED || state == State.RUNNING || state == State.INSTALLED_UP_TO_DATE || state == State.PORT_CONFLICT
                         || state == State.AUTOSAVE_RECOVERY)) {
                   capture(main, Path.of(args[0], "main-" + theme.name().toLowerCase(java.util.Locale.ROOT)
-                    + "-150-" + state.name().toLowerCase(java.util.Locale.ROOT) + ".png"));
+                    + "-" + (int) (systemScale * 100) + "-" + state.name().toLowerCase(java.util.Locale.ROOT) + ".png"));
                 }
                 System.out.printf("%s %s %s %sx%s %.2f %dx%d%n", theme, size, state, workArea[0], workArea[1],
                   systemScale, main.getWidth(), main.getHeight());
@@ -635,6 +640,14 @@ final class LauncherLayoutTest {
     verifyPrimaryAction(main, main, state.primary());
     verifyPrimaryAction(main, main, "Settings");
     verifyPrimaryAction(main, main, "Help");
+    for (String name : new String[]{"Open data folder", "Show portable files"}) {
+      var button = components(main, AbstractButton.class).stream().filter(action ->
+        name.equals(action.getAccessibleContext().getAccessibleName())).findFirst().orElseThrow();
+      var bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(), main);
+      assertTrue(button.isFocusable() && button.isVisible() && bounds.width > 0 && bounds.height > 0
+        && new Rectangle(main.getSize()).contains(bounds), name + " is not fully visible at " + bounds);
+      assertEquals(button.getToolTipText(), button.getAccessibleContext().getAccessibleDescription());
+    }
     if (state.running()) {
       verifyPrimaryAction(main, main, "Stop");
       assertTrue(components(main, WrappedText.class).stream().anyMatch(text -> text.isVisible()
@@ -789,7 +802,8 @@ final class LauncherLayoutTest {
       }
       if (child instanceof WrappedText message && !message.getText().isBlank()
           && message.getHeight() < message.getPreferredSize().height) {
-        throw new AssertionError("Message clipped vertically: " + message.getText());
+        throw new AssertionError("Message clipped vertically at " + message.getWidth() + " × " + message.getHeight()
+          + " (needs " + message.getPreferredSize().height + " px): " + message.getText());
       }
       if (child instanceof Container container) {
         verify(container);

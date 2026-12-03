@@ -1397,13 +1397,13 @@ jobs:
 
       - name: Check Windows Launcher GUI subsystem and desktop startup
         if: ${{ env.HICT_WINDOWS_EXE_MODE == 'custom' && (github.event_name == 'release' || github.event_name == 'push' || inputs.create_windows_exe == 'true') }}
-        timeout-minutes: 6
+        timeout-minutes: 9
         shell: pwsh
         run: |
           $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
           $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
           $basename = "HiCT-$version-windows-x86_64"
-          python scripts/ci/check_windows_launcher_console.py --package (Join-Path $root $basename) --exe "build/distributions/$basename.exe" --version $version
+          python scripts/ci/check_windows_launcher_console.py --package (Join-Path $root $basename) --exe "build/distributions/$basename.exe" --version $version --check-system-install
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Preserve failed Windows converter gate logs

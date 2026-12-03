@@ -21,6 +21,34 @@ public final class WindowsShell {
     if (load(appHome)) check(tagShortcut(link.toString()), "identify the shortcut on the taskbar");
   }
 
+  public static Path knownFolder(Path appHome, boolean programFiles) {
+    try {
+      String value = load(appHome) ? knownFolder(programFiles) : null;
+      return value == null ? null : Path.of(value).toAbsolutePath().normalize();
+    } catch (IOException | UnsatisfiedLinkError unavailable) {
+      return null;
+    }
+  }
+
+  public static boolean cloudFolder(Path appHome, Path folder) {
+    try {
+      return load(appHome) && hasCloudFileAttributes(folder.toString());
+    } catch (IOException | UnsatisfiedLinkError unavailable) {
+      return false;
+    }
+  }
+
+  public static boolean elevated(Path appHome) throws IOException {
+    return load(appHome) && elevatedToken();
+  }
+
+  public static void elevate(Path appHome, Path starter, String... arguments) throws IOException {
+    if (!load(appHome)) throw new IOException("Windows installation support is unavailable.");
+    int result = runElevated(starter.toString(), arguments);
+    if (result == -1223) throw new IOException("Administrator permission was declined.");
+    if (result != 0) throw new IOException("The Windows installation helper returned " + result + ".");
+  }
+
   private static synchronized boolean load(Path appHome) throws IOException {
     if (!System.getProperty("os.name", "").startsWith("Windows")) return false;
     if (loaded) return true;
@@ -41,4 +69,8 @@ public final class WindowsShell {
 
   private static native int setAppUserModelId();
   private static native int tagShortcut(String path);
+  private static native String knownFolder(boolean programFiles);
+  private static native boolean hasCloudFileAttributes(String path);
+  private static native boolean elevatedToken();
+  private static native int runElevated(String executable, String[] arguments);
 }

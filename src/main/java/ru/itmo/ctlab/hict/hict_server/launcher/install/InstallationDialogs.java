@@ -116,6 +116,14 @@ public final class InstallationDialogs {
   }
 
   private void buildFooter() {
+    if (installation.installed() && manager.paths().platform() == InstallPaths.Platform.WINDOWS) {
+      var badge = new JLabel(installation.systemWide() ? "Installed · everyone on this PC" : "Installed · just me");
+      badge.setForeground(UIManager.getColor("Label.disabledForeground"));
+      badge.putClientProperty("FlatLaf.style", "font: 85%");
+      badge.setBorder(LauncherSizing.padding(0, .25, 0, .25));
+      footer.add(badge, BorderLayout.CENTER);
+      return;
+    }
     var note = new JLabel("Portable ·");
     note.setForeground(UIManager.getColor("Label.disabledForeground"));
     note.putClientProperty("FlatLaf.style", "font: 85%");
@@ -152,6 +160,11 @@ public final class InstallationDialogs {
 
   private void chooseInstallation(Window owner, boolean first) {
     if (!checkStopped(owner)) return;
+    boolean windows = manager.paths().platform() == InstallPaths.Platform.WINDOWS;
+    if (windows && !first) {
+      chooseWindowsInstallation(owner, null);
+      return;
+    }
     var dialog = dialog(owner, "Welcome to HiCT");
     var form = new FormBuilder(LauncherSizing.em(.5));
     form.add(heading("How do you want to use HiCT on this computer?"));
@@ -221,7 +234,8 @@ public final class InstallationDialogs {
         chooseData.accept(selected[0]);
         savePreferences("portable", preferences.portableNote(), launcher);
       } else {
-        install(owner, new InstallManager.Options(selected[0], mac && dock.isSelected(),
+        if (windows) chooseWindowsInstallation(owner, selectedByUser[0] ? selected[0] : null);
+        else install(owner, new InstallManager.Options(selected[0], mac && dock.isSelected(),
           desktop.isSelected(), menu.isSelected(), false));
       }
     });
@@ -249,7 +263,107 @@ public final class InstallationDialogs {
     show(dialog, 468, form.panel(), footerNote(text("You can change this later in Settings → Installation.", true), primary), primary);
   }
 
+  private void chooseWindowsInstallation(Window owner, Path chosenData) {
+    var dialog = dialog(owner, "Install HiCT");
+    var form = new FormBuilder(LauncherSizing.em(.5));
+    form.add(heading("Install for"));
+    var justMe = new JRadioButton("Just me", true);
+    var everyone = new JRadioButton("Everyone on this PC");
+    var scopes = new ButtonGroup();
+    scopes.add(justMe);
+    scopes.add(everyone);
+    var personal = new FormBuilder(LauncherSizing.em(.1));
+    personal.add(justMe);
+    personal.add(text("Recommended, no administrator needed", true));
+    personal.add(text("Program: " + manager.paths().root(), true));
+    var personalCard = option(personal.panel());
+    form.add(personalCard);
+    var all = new FormBuilder(LauncherSizing.em(.1));
+    all.add(everyone);
+    Path shared = WindowsInstallFolders.programRoot(installation.payload());
+    boolean canElevate = shared != null && installation.portableWindowsInstaller() != null;
+    everyone.setEnabled(canElevate);
+    all.add(text(canElevate ? "Asks for administrator rights"
+      : "Open the downloaded HiCT executable to install for everyone.", true));
+    if (shared != null) all.add(text("Program: " + shared + ". Each person keeps their own data folder and settings.", true));
+    var sharedCard = option(all.panel());
+    form.add(sharedCard);
+    Runnable mark = () -> {
+      markChoice(personalCard, justMe.isSelected());
+      markChoice(sharedCard, everyone.isSelected());
+    };
+    justMe.addActionListener(event -> mark.run());
+    everyone.addActionListener(event -> mark.run());
+    mark.run();
+
+    String dataLabel = "Your data folder";
+    form.add(heading(dataLabel));
+    form.add(text("Maps, sessions and results go here. Large maps can be tens of GB.", true));
+    var fallback = installation.windowsDataDefault();
+    Path[] selected = {chosenData == null ? installation.defaultData(currentData.get(), portableDefault.get(), true) : chosenData};
+    var path = new PathField(dataLabel, null);
+    var storage = text("", true);
+    var explanation = text("", true);
+    Runnable refresh = () -> {
+      path.setPath(selected[0].toString());
+      boolean synced = WindowsInstallFolders.synced(installation.payload(), selected[0]);
+      storage.setForeground(UIManager.getColor(synced ? "HiCT.warning" : "HiCT.success"));
+      storage.setText(synced
+        ? "This folder is synced by OneDrive. Maps of several GB will upload to the cloud and can fill your OneDrive space."
+        : availableStorage(selected[0]));
+      boolean redirected = selected[0].equals(fallback.path()) && fallback.redirectedDocuments();
+      explanation.setText("Your Documents folder is synced by OneDrive, so HiCT keeps maps here instead. Large maps would otherwise upload to the cloud.");
+      explanation.setVisible(redirected && !synced);
+      if (dialog.isShowing()) LauncherSizing.fitEm(dialog, owner, 36, LauncherSizing.currentSize(), false);
+    };
+    var folders = new JPanel(new BorderLayout(LauncherSizing.em(.4), 0));
+    folders.add(path, BorderLayout.CENTER);
+    folders.add(button("Change…", () -> {
+      Path value = chooseFolder(dialog, dataLabel, selected[0]);
+      if (value != null) {
+        selected[0] = value;
+        refresh.run();
+      }
+    }), BorderLayout.EAST);
+    form.add(folders);
+    form.add(storage);
+    form.add(explanation);
+    refresh.run();
+    form.add(heading("Shortcuts"));
+    var desktop = new JCheckBox("Desktop", true);
+    var menu = new JCheckBox("Start menu", true);
+    var group = new JPanel(new FlowLayout(FlowLayout.LEADING, LauncherSizing.em(.6), 0));
+    group.add(desktop);
+    group.add(menu);
+    form.add(group);
+    var primary = primary("Install", () -> {
+      dialog.dispose();
+      install(owner, new InstallManager.Options(selected[0], false, desktop.isSelected(), menu.isSelected(), false),
+        everyone.isSelected());
+    });
+    closeOnEscape(dialog, dialog::dispose);
+    show(dialog, 530, form.panel(), actions(button("Cancel", dialog::dispose), primary), primary);
+  }
+
+  private static String availableStorage(Path selected) {
+    Path existing = WindowsInstallFolders.existingParent(selected);
+    if (existing != null) {
+      try {
+        long free = Files.getFileStore(existing).getUsableSpace();
+        return String.format(Locale.ROOT, "Not synced by OneDrive · %,d GB free on %s",
+          free / 1_000_000_000L, existing.getRoot().toString().replaceFirst("[/\\\\]$", ""));
+      } catch (IOException unavailable) {
+        // The folder remains selectable when storage reporting is unavailable.
+      }
+    }
+    return "Not synced by OneDrive";
+  }
+
   private void install(Window owner, InstallManager.Options settings) {
+    install(owner, settings, false);
+  }
+
+  private void install(Window owner, InstallManager.Options settings, boolean everyone) {
     var dialog = dialog(owner, "HiCT");
     var form = new FormBuilder();
     var title = logoHeading("Installing HiCT…");
@@ -266,13 +380,13 @@ public final class InstallationDialogs {
     var start = primary("Start HiCT", () -> {});
     start.setEnabled(false);
     var open = button(manager.paths().platform() == InstallPaths.Platform.MAC ? "Show in Finder" : "Show in folder",
-      () -> openFolder(dialog, manager.paths().root()));
+      () -> openFolder(dialog, everyone ? WindowsInstallFolders.programRoot(installation.payload()) : manager.paths().root()));
     open.setEnabled(false);
     var footerActions = actions(open, start);
 
     new SwingWorker<InstallManager.Status, InstallManager.StepResult>() {
       @Override protected InstallManager.Status doInBackground() throws IOException {
-        return manager.install(installation.payload(), settings, this::publish);
+        return everyone ? installation.installForEveryone(settings) : manager.install(installation.payload(), settings, this::publish);
       }
 
       @Override protected void process(java.util.List<InstallManager.StepResult> results) {
@@ -346,7 +460,8 @@ public final class InstallationDialogs {
     if (!installation.installed()) {
       var form = new FormBuilder();
       form.add(text("HiCT is not installed. It runs from " + installation.payload() + ".", true));
-      var install = primary("Install for this user…", () -> chooseInstallation(settingsWindow, false));
+      var install = primary(manager.paths().platform() == InstallPaths.Platform.WINDOWS ? "Install…" : "Install for this user…",
+        () -> chooseInstallation(settingsWindow, false));
       install.setEnabled(installation.canInstall());
       form.add(install);
       var show = new JCheckBox("Show the portable note in the main window", preferences.portableNote());
@@ -373,7 +488,7 @@ public final class InstallationDialogs {
       form.add(text("HiCT is not installed.", true));
       return form.panel();
     }
-    form.add(heading("Installed for this user"));
+    form.add(heading(installation.systemWide() ? "Installed for everyone on this PC" : "Installed for this user"));
     form.add(actions(text("in " + status.root(), true),
       button("Open folder", () -> openFolder(owner, status.root()))));
     form.add(heading("Versions"));
@@ -410,7 +525,7 @@ public final class InstallationDialogs {
       option.setEnabled(false);
       work(owner, () -> {
         var result = new StringBuilder();
-        manager.setShortcut(kind, option.isSelected(), step -> {
+        installation.setShortcut(kind, option.isSelected(), step -> {
           if (step.state() != InstallManager.State.OK) result.append("— ").append(step.message()).append('\n');
         });
         return result.toString().strip();
@@ -426,14 +541,14 @@ public final class InstallationDialogs {
   private void useVersion(Window owner, String version) {
     if (!checkStopped(owner)) return;
     work(owner, () -> {
-      InstallManager.Status status = manager.useVersion(version);
+      InstallManager.Status status = installation.useVersion(version);
       try {
         if (installation.startInstalled(status)) return true;
       } catch (IOException failure) {
-        if (status.previous() != null) manager.useVersion(status.previous());
+        if (status.previous() != null) installation.useVersion(status.previous());
         throw failure;
       }
-      if (status.previous() != null) manager.useVersion(status.previous());
+      if (status.previous() != null) installation.useVersion(status.previous());
       return false;
     }, ready -> {
       if (ready) closeLauncher.run();
@@ -444,7 +559,7 @@ public final class InstallationDialogs {
   private void removeVersion(JPanel content, Window owner, String version) {
     if (JOptionPane.showConfirmDialog(owner, "Remove HiCT " + version + " from this computer?", "Remove HiCT " + version,
       JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return;
-    work(owner, () -> manager.removeVersion(version), result -> refreshSettings(content, owner, ""));
+    work(owner, () -> installation.removeVersion(version), result -> refreshSettings(content, owner, ""));
   }
 
   private void uninstall(Window owner, InstallManager.Details details, boolean portable) {
@@ -454,7 +569,8 @@ public final class InstallationDialogs {
       error(owner, new IOException("HiCT is not installed for this user."));
       return;
     }
-    String name = portable ? "Switch HiCT to portable?" : "Uninstall HiCT for this user?";
+    String name = portable ? "Switch HiCT to portable?" : installation.systemWide()
+      ? "Uninstall HiCT for everyone on this PC?" : "Uninstall HiCT for this user?";
     var dialog = dialog(owner, name);
     var form = new FormBuilder();
     form.add(heading(name));
@@ -462,7 +578,8 @@ public final class InstallationDialogs {
     form.add(text("×  HiCT " + String.join(" and ", status.versions()) + " in " + status.root(), true));
     form.add(text("×  " + shortcutRemovalLabel(), true));
     form.add(heading("Kept"));
-    form.add(text("✓  Your maps and sessions folder " + status.dataDirectory() + " — HiCT never deletes it", false));
+    Path data = status.dataDirectory() == null ? currentData.get() : status.dataDirectory();
+    form.add(text("✓  Your maps and sessions folder " + data + " — HiCT never deletes it", false));
     var keep = new JCheckBox("Keep a portable copy of " + status.current(), true);
     keep.setEnabled(!portable);
     Path[] destination = {manager.paths().home().resolve("HiCT-" + status.current() + "-portable")};
@@ -493,10 +610,10 @@ public final class InstallationDialogs {
       Path copy = keep.isSelected() ? destination[0] : null;
       boolean clean = removeSettings.isSelected();
       work(dialog, () -> {
-        manager.uninstall(copy, clean, ignored -> {});
+        installation.uninstall(copy, clean);
         if (portable) {
           installation.save(new LauncherInstallation.Preferences("portable", preferences.portableNote()));
-          installation.startPortable(copy, status.dataDirectory());
+          installation.startPortable(copy, data);
         }
         return null;
       }, ignored -> {

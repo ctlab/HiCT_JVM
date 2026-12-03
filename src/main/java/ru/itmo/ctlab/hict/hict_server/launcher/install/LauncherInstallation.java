@@ -1,6 +1,8 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.install;
 
 import io.vertx.core.json.JsonObject;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.LauncherSettingsStore;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.WindowsShell;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -27,7 +29,22 @@ public final class LauncherInstallation {
   private final Path payload;
 
   public LauncherInstallation(Path payload) {
-    this(new InstallManager(InstallPaths.system()), payload);
+    this(new InstallManager(pathsForPayload(payload)), payload);
+  }
+
+  static InstallPaths pathsForPayload(Path payload) {
+    var user = InstallPaths.system();
+    if (user.platform() != InstallPaths.Platform.WINDOWS) return user;
+    var systemRoot = WindowsInstallFolders.programRoot(payload);
+    try {
+      if (systemRoot != null && Files.isDirectory(systemRoot) &&
+          payload.toRealPath().getParent().equals(systemRoot.toRealPath().resolve("versions"))) {
+        return InstallPaths.windowsSystem(user, systemRoot);
+      }
+    } catch (IOException unavailable) {
+      // A Launcher outside the installed version layout remains portable.
+    }
+    return user;
   }
 
   LauncherInstallation(InstallManager manager, Path payload) {
@@ -37,6 +54,7 @@ public final class LauncherInstallation {
 
   public InstallManager manager() { return manager; }
   public Path payload() { return payload; }
+  public boolean systemWide() { return manager.paths().systemWide(); }
   public boolean canInstall() { return Files.isRegularFile(payload.resolve("payload-files.sha256")); }
 
   public boolean installed() {
@@ -84,6 +102,11 @@ public final class LauncherInstallation {
   Path defaultData(Path current, Path portableDefault, boolean installing, Map<String, String> environment) {
     Path configured = configuredMapsDirectory(environment);
     if (configured != null) return configured;
+    boolean windows = manager.paths().platform() == InstallPaths.Platform.WINDOWS;
+    if (windows && installing) {
+      Path saved = savedWindowsData(environment);
+      if (saved != null) return saved;
+    }
     if (current != null && Files.isDirectory(current)) {
       try (var files = Files.list(current)) {
         if (files.anyMatch(path -> Files.isRegularFile(path)
@@ -92,12 +115,107 @@ public final class LauncherInstallation {
         // Use the suggested folder if the previous folder cannot be inspected.
       }
     }
-    return installing ? manager.paths().home().resolve("HiCT") : portableDefault;
+    if (!installing) return portableDefault;
+    return windows ? WindowsInstallFolders.defaultData(payload, manager.paths().home(), environment).path()
+      : manager.paths().home().resolve("HiCT");
+  }
+
+  private Path savedWindowsData(Map<String, String> environment) {
+    String explicit = environment.get("HICT_LAUNCHER_CONFIG");
+    Path config = explicit == null || explicit.isBlank() ? manager.paths().config().resolve("launcher.properties")
+      : Path.of(explicit);
+    if (!Files.isRegularFile(config)) return null;
+    try {
+      var saved = new java.util.Properties();
+      LauncherSettingsStore.read(config, saved);
+      String folder = saved.getProperty("DATA_DIR");
+      return folder == null || folder.isBlank() ? null : Path.of(folder).toAbsolutePath().normalize();
+    } catch (IOException | java.nio.file.InvalidPathException unavailable) {
+      return null;
+    }
+  }
+
+  public WindowsInstallFolders.DataDefault windowsDataDefault() {
+    return WindowsInstallFolders.defaultData(payload, manager.paths().home(), System.getenv());
+  }
+
+  public Path portableFiles() {
+    for (String key : List.of("HICT_PORTABLE_PACKAGE_PATH", "HICT_PORTABLE_EXE_PATH", "APPIMAGE")) {
+      String value = System.getenv(key);
+      if (value == null || value.isBlank()) continue;
+      Path folder = Path.of(value).toAbsolutePath().normalize().getParent();
+      if (folder != null && Files.isDirectory(folder)) return folder;
+    }
+    return payload;
+  }
+
+  public Path portableWindowsInstaller() {
+    String executable = System.getenv("HICT_PORTABLE_EXE_PATH");
+    if (executable == null || executable.isBlank()) return null;
+    Path file = Path.of(executable).toAbsolutePath().normalize();
+    return Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+      && file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".exe") ? file : null;
+  }
+
+  InstallManager.Status installForEveryone(InstallManager.Options options) throws IOException {
+    Path starter = portableWindowsInstaller();
+    Path root = WindowsInstallFolders.programRoot(payload);
+    if (starter == null || root == null) throw new IOException("Open the downloaded HiCT executable to install for everyone.");
+    InstallManager.validateDataLocation(options.dataDirectory(), root);
+    WindowsShell.elevate(payload, starter, "--hict-install-for-everyone", options.desktop() ? "1" : "0",
+      options.menu() ? "1" : "0");
+    var shared = new InstallManager(InstallPaths.windowsSystem(manager.paths(), root)).status();
+    if (shared.current() == null) throw new IOException("The system-wide HiCT installation is unavailable.");
+    return new InstallManager.Status(shared.root(), shared.current(), shared.previous(), shared.versions(),
+      options.dataDirectory(), shared.keptVersions());
+  }
+
+  public InstallManager.Status useVersion(String version) throws IOException {
+    if (!systemWide()) return manager.useVersion(version);
+    WindowsShell.elevate(payload, manager.paths().root().resolve("HiCT.exe"), "--hict-manage-system", "switch", version);
+    return manager.status();
+  }
+
+  InstallManager.Status removeVersion(String version) throws IOException {
+    if (!systemWide()) return manager.removeVersion(version);
+    WindowsShell.elevate(payload, manager.paths().root().resolve("HiCT.exe"), "--hict-manage-system", "remove", version);
+    return manager.status();
+  }
+
+  public void setKeepVersion(String version, boolean keep) throws IOException {
+    if (!systemWide()) {
+      manager.setKeepVersion(version, keep);
+      return;
+    }
+    WindowsShell.elevate(payload, manager.paths().root().resolve("HiCT.exe"), "--hict-manage-system", "keep",
+      version, keep ? "1" : "0");
+  }
+
+  void setShortcut(InstallManager.Shortcut kind, boolean enabled, java.util.function.Consumer<InstallManager.StepResult> progress)
+    throws IOException {
+    if (!systemWide()) {
+      manager.setShortcut(kind, enabled, progress);
+      return;
+    }
+    WindowsShell.elevate(payload, manager.paths().root().resolve("HiCT.exe"), "--hict-manage-system", "shortcut",
+      kind.name(), enabled ? "1" : "0");
+  }
+
+  void uninstall(Path copy, boolean removeSettings) throws IOException {
+    if (!systemWide()) {
+      manager.uninstall(copy, removeSettings, ignored -> {});
+      return;
+    }
+    if (copy != null) manager.makePortableCopy(copy);
+    WindowsShell.elevate(payload, manager.paths().root().resolve("HiCT.exe"), "--hict-manage-system", "uninstall");
+    if (removeSettings) manager.removeUserSettings();
   }
 
   public static Path configuredMapsDirectory() { return configuredMapsDirectory(System.getenv()); }
 
   private static Path configuredMapsDirectory(Map<String, String> environment) {
+    String preferred = environment.get("HICT_DATA_DIR");
+    if (preferred != null && !preferred.isBlank()) return Path.of(preferred.trim()).toAbsolutePath().normalize();
     String data = environment.get("DATA_DIR");
     if (data != null && !data.isBlank() && !"1".equals(environment.get("HICT_LAUNCHER_DEFAULT_DATA_DIR"))) {
       return Path.of(data.trim()).toAbsolutePath().normalize();
@@ -121,7 +239,10 @@ public final class LauncherInstallation {
   }
 
   public boolean startInstalled(InstallManager.Status status) throws IOException, InterruptedException {
-    Path ready = Files.createTempFile(status.root(), READY_PREFIX, ".tmp");
+    Path sharedRoot = WindowsInstallFolders.programRoot(payload);
+    boolean shared = manager.paths().platform() == InstallPaths.Platform.WINDOWS && status.root().equals(sharedRoot);
+    Path ready = shared ? Files.createTempFile(READY_PREFIX, ".tmp").toRealPath()
+      : Files.createTempFile(status.root(), READY_PREFIX, ".tmp");
     try {
       Process child = start(installedStarter(status), status.dataDirectory(), ready, false);
       long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
@@ -140,7 +261,8 @@ public final class LauncherInstallation {
     String requested = System.getenv(READY_FILE);
     if (requested == null || requested.isBlank() || !installed()) return;
     Path marker = Path.of(requested).toAbsolutePath().normalize();
-    Path root = InstallManager.absoluteThroughExistingParents(manager.paths().root());
+    Path root = systemWide() ? Path.of(System.getProperty("java.io.tmpdir")).toRealPath()
+      : InstallManager.absoluteThroughExistingParents(manager.paths().root());
     if (marker.getParent().equals(root) && marker.getFileName().toString().startsWith(READY_PREFIX)
       && Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS) && Files.size(marker) == 0) {
       Files.writeString(marker, "ready\n", StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
@@ -159,6 +281,59 @@ public final class LauncherInstallation {
       : installedStarter(status);
     if (!Files.isRegularFile(starter)) throw new IOException("The HiCT update starter is unavailable.");
     start(starter, status.dataDirectory(), null, false);
+  }
+
+  public void updateSystemPackage(Path archive, String version, String channel, String keyId, Path data,
+                                  InstallManager.ExtractionProgress progress)
+    throws IOException, InterruptedException {
+    Path work = Files.createTempDirectory(PORTABLE_UPDATE_PREFIX).toRealPath();
+    Path ready = Files.createFile(work.resolve("ready"));
+    Process candidate = null;
+    boolean healthy = false;
+    var result = new java.util.concurrent.CompletableFuture<Void>();
+    Thread.ofVirtual().start(() -> {
+      try {
+        WindowsShell.elevate(payload, manager.paths().root().resolve("HiCT.exe"), "--hict-manage-system", "update",
+          archive.toString(), version, channel, keyId, ready.toString());
+        result.complete(null);
+      } catch (IOException | RuntimeException failure) {
+        result.completeExceptionally(failure);
+      }
+    });
+    try {
+      while (!result.isDone() && candidate == null) {
+        var status = manager.status();
+        var pending = InstallManager.json(manager.paths().root().resolve("pending.json"));
+        var counts = InstallManager.json(manager.paths().root().resolve(work.getFileName() + ".progress"));
+        if (counts.containsKey("files")) progress.files(counts.getLong("files"), counts.getLong("total"));
+        if (version.equals(status.current()) && work.getFileName().toString().equals(pending.getString("handoff"))) {
+          progress.extracted();
+          candidate = start(manager.paths().versionDirectory(version).resolve("bin/hict-cli.exe"), data, null,
+            false, Map.of(PORTABLE_UPDATE_VERSION, version, PORTABLE_UPDATE_READY, ready.toString()));
+        } else Thread.sleep(200);
+      }
+      while (!result.isDone()) {
+        if (candidate != null && !candidate.isAlive() && Files.size(ready) == 0) {
+          Files.deleteIfExists(ready);
+          break;
+        }
+        Thread.sleep(200);
+      }
+      try {
+        result.get();
+      } catch (java.util.concurrent.ExecutionException failure) {
+        throw new IOException(failure.getCause().getMessage(), failure.getCause());
+      }
+      healthy = candidate != null;
+      if (!healthy) throw new IOException("The new HiCT Launcher did not start.");
+    } finally {
+      if (!healthy && candidate != null && candidate.isAlive()) {
+        candidate.descendants().forEach(ProcessHandle::destroyForcibly);
+        candidate.destroyForcibly();
+      }
+      Files.deleteIfExists(ready);
+      Files.deleteIfExists(work);
+    }
   }
 
   public void restartPortablePackage(Path packageFile, Path data, String version) throws IOException, InterruptedException {
@@ -204,7 +379,7 @@ public final class LauncherInstallation {
 
   private Path portableUpdateMarker(String version) throws IOException {
     String ready = System.getenv(PORTABLE_UPDATE_READY);
-    if (installed() || !version.equals(System.getenv(PORTABLE_UPDATE_VERSION)) || ready == null) return null;
+    if ((installed() && !systemWide()) || !version.equals(System.getenv(PORTABLE_UPDATE_VERSION)) || ready == null) return null;
     Path marker = Path.of(ready).toAbsolutePath().normalize();
     Path folder = marker.getParent();
     Path temporary = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();

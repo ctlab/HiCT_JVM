@@ -8,8 +8,11 @@ import picocli.CommandLine.Parameters;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.InvalidPathException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Locale;
+import java.util.List;
 import java.util.concurrent.Callable;
 
 public final class InstallationCommands {
@@ -50,6 +53,142 @@ public final class InstallationCommands {
   static Path portableRoot() {
     String appHome = System.getenv("HICT_APP_HOME");
     return appHome == null || appHome.isBlank() ? Path.of(".").toAbsolutePath().normalize() : Path.of(appHome);
+  }
+
+  @Command(name = "system-install", hidden = true)
+  public static final class SystemInstall implements Callable<Integer> {
+    @Parameters(arity = "1..6")
+    private List<String> arguments;
+
+    @Override public Integer call() {
+      return execute(() -> {
+        var user = InstallPaths.system();
+        var payload = portableRoot().toRealPath();
+        var root = ru.itmo.ctlab.hict.hict_server.launcher.core.WindowsShell.knownFolder(payload, true);
+        if (user.platform() != InstallPaths.Platform.WINDOWS || root == null
+          || !ru.itmo.ctlab.hict.hict_server.launcher.core.WindowsShell.elevated(payload)) {
+          throw new InstallManager.Failure(4, "Administrator permission is required.");
+        }
+        root = root.toRealPath().resolve("HiCT");
+        var manager = new InstallManager(InstallPaths.windowsSystem(user, root));
+        String action = arguments.getFirst();
+        if ("install".equals(action) && arguments.size() == 3) {
+          var stage = payload.getParent();
+          if (!root.getParent().equals(stage.getParent())
+            || !stage.getFileName().toString().startsWith(".hict-setup-")) throw invalidSystemOperation();
+          boolean desktop = flag(arguments.get(1));
+          boolean menu = flag(arguments.get(2));
+          manager.install(payload, new InstallManager.Options(null, false, desktop, menu, false), InstallationCommands::progress);
+          return;
+        }
+        if (!root.resolve("versions").equals(payload.getParent())) throw invalidSystemOperation();
+        switch (action) {
+          case "uninstall" -> {
+            if (arguments.size() != 1) throw invalidSystemOperation();
+            manager.uninstall(null, false, InstallationCommands::progress);
+          }
+          case "switch" -> {
+            if (arguments.size() != 2) throw invalidSystemOperation();
+            manager.useVersion(arguments.get(1));
+          }
+          case "remove" -> {
+            if (arguments.size() != 2) throw invalidSystemOperation();
+            manager.removeVersion(arguments.get(1));
+          }
+          case "keep" -> {
+            if (arguments.size() != 3) throw invalidSystemOperation();
+            manager.setKeepVersion(arguments.get(1), flag(arguments.get(2)));
+          }
+          case "shortcut" -> {
+            if (arguments.size() != 3 || !List.of("DESKTOP", "MENU").contains(arguments.get(1))) {
+              throw invalidSystemOperation();
+            }
+            manager.setShortcut(InstallManager.Shortcut.valueOf(arguments.get(1)), flag(arguments.get(2)),
+              InstallationCommands::progress);
+          }
+          case "update" -> finishSystemUpdate(manager);
+          default -> throw invalidSystemOperation();
+        }
+      });
+    }
+
+    private void finishSystemUpdate(InstallManager manager) throws IOException {
+      if (arguments.size() != 6) throw invalidSystemOperation();
+      Path archive = Path.of(arguments.get(1)).toAbsolutePath().normalize();
+      String version = arguments.get(2);
+      String channel = arguments.get(3);
+      String keyId = arguments.get(4);
+      Path ready = Path.of(arguments.get(5)).toAbsolutePath().normalize();
+      if (!ready.getFileName().toString().equals("ready") || ready.getParent() == null
+        || !ready.getParent().getFileName().toString().matches("hict-portable-update-[0-9]+")
+        || !Files.isRegularFile(ready, LinkOption.NOFOLLOW_LINKS)
+        || Files.size(ready) != 0 || !List.of("stable", "development").contains(channel)) throw invalidSystemOperation();
+      String current = manager.status().current();
+      var keys = manager.embeddedKeys();
+      String handoff = ready.getParent().getFileName().toString();
+      Path counts = manager.paths().root().resolve(handoff + ".progress");
+      var observer = new InstallManager.ExtractionProgress() {
+        private long lastReport;
+        @Override public void files(long count, long total) {
+          long now = System.nanoTime();
+          if (now - lastReport < 250_000_000 && count != total) return;
+          lastReport = now;
+          try {
+            InstallManager.writeAtomic(counts, new JsonObject().put("files", count).put("total", total).encode());
+          } catch (IOException failure) {
+            System.err.println("Could not report extracted files: " + failure.getMessage());
+          }
+        }
+        @Override public void extracted() throws IOException {
+          if (!Files.isRegularFile(ready, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Update cancelled.");
+        }
+      };
+      boolean healthy = false;
+      try {
+        manager.installUpdate(archive, version, current, channel, keyId, keys, InstallationCommands::progress,
+          observer, handoff);
+        long deadline = System.nanoTime() + java.time.Duration.ofMinutes(2).toNanos();
+        while (System.nanoTime() < deadline) {
+          if (!Files.isRegularFile(ready, LinkOption.NOFOLLOW_LINKS)) break;
+          try (var input = Files.newInputStream(ready, LinkOption.NOFOLLOW_LINKS)) {
+            if (java.util.Arrays.equals(input.readNBytes(7), "ready\n".getBytes(StandardCharsets.UTF_8))) {
+              healthy = manager.markUpdateHealthy(version);
+              if (!healthy) throw invalidSystemOperation();
+              try {
+                manager.keepThreeVersions();
+              } catch (IOException unavailable) {
+                System.err.println("Could not prune older HiCT versions: " + unavailable.getMessage());
+              }
+              return;
+            }
+          }
+          try {
+            Thread.sleep(150);
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Startup check was interrupted.", interrupted);
+          }
+        }
+        throw new IOException("The new version did not start. The previous version was restored.");
+      } finally {
+        var pending = InstallManager.json(manager.paths().root().resolve("pending.json"));
+        if (!healthy && handoff.equals(pending.getString("handoff"))) manager.cancelPendingUpdate(version);
+        try {
+          Files.deleteIfExists(counts);
+        } catch (IOException failure) {
+          System.err.println("Could not remove the update progress file: " + failure.getMessage());
+        }
+      }
+    }
+
+    private static boolean flag(String value) throws IOException {
+      if (!value.equals("0") && !value.equals("1")) throw invalidSystemOperation();
+      return value.equals("1");
+    }
+
+    private static IOException invalidSystemOperation() {
+      return new InstallManager.Failure(5, "Invalid Windows installation request.");
+    }
   }
 
   @Command(name = "install", description = "Install HiCT for this user.", mixinStandardHelpOptions = true)
@@ -101,7 +240,9 @@ public final class InstallationCommands {
             throw new InstallManager.Failure(8, "Uninstall cancelled. Use --yes to confirm.");
           }
         }
-        new InstallManager(InstallPaths.system()).uninstall(portable, removeSettings, InstallationCommands::progress);
+        var installation = new LauncherInstallation(portableRoot());
+        if (installation.systemWide()) installation.uninstall(portable, removeSettings);
+        else installation.manager().uninstall(portable, removeSettings, InstallationCommands::progress);
       });
     }
   }
@@ -113,7 +254,7 @@ public final class InstallationCommands {
 
     @Override public Integer call() {
       return execute(() -> {
-        new InstallManager(InstallPaths.system()).useVersion(version);
+        new LauncherInstallation(portableRoot()).useVersion(version);
         out("✓ HiCT " + version + " is now the current version.");
       });
     }
@@ -123,7 +264,7 @@ public final class InstallationCommands {
   public static final class ListVersions implements Callable<Integer> {
     @Override public Integer call() {
       return execute(() -> {
-        var status = new InstallManager(InstallPaths.system()).status();
+        var status = new LauncherInstallation(portableRoot()).manager().status();
         for (var version : status.versions()) {
           out(version + (version.equals(status.current()) ? " (current)" : ""));
         }
@@ -138,7 +279,7 @@ public final class InstallationCommands {
 
     @Override public Integer call() {
       return execute(() -> {
-        var status = new InstallManager(InstallPaths.system()).status();
+        var status = new LauncherInstallation(portableRoot()).manager().status();
         if (json) {
           out(new JsonObject().put("root", status.root().toString()).put("current", status.current())
             .put("previous", status.previous()).put("versions", status.versions())

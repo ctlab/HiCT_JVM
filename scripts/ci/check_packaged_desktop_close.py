@@ -48,14 +48,19 @@ def check_window(chromium, base, payload, work, output, engine, filename, *, edi
             browser = chromium.connect_over_cdp(endpoint)
             context = browser.contexts[0]
             page = context.pages[0] if context.pages else context.wait_for_event("page", timeout=15000)
-            page.add_init_script("window.__HICT_BENCHMARK_ENABLED__ = true")
-            page.goto(base, wait_until="domcontentloaded")
             page.wait_for_function("typeof window.hictConfirmDesktopClose === 'function'")
+            if edit:
+                # The wrapper owns its initial navigation. Reload its loaded page only after startup.
+                page.add_init_script("window.__HICT_BENCHMARK_ENABLED__ = true")
+                page.reload(wait_until="domcontentloaded")
+                page.wait_for_function("typeof window.hictConfirmDesktopClose === 'function'")
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             quit_app = "void window.hictDesktop.quit()" if engine == "electron" else "void window.__TAURI__.core.invoke('quit_app')"
             if edit:
-                page.evaluate("async filename => { if (!window.__hictBenchmark.manager()) await window.__hictBenchmark.open(filename, location.origin); }", filename)
+                page.evaluate("""async ([filename, address]) => {
+                    if (!window.__hictBenchmark.manager()) await window.__hictBenchmark.open(filename, address);
+                }""", [filename, base.rstrip("/")])
                 page.wait_for_function("Boolean(window.__hictBenchmark?.manager())")
                 page.evaluate("window.__hictBenchmark.manager().viewAndLayersManager.selectEntityRangeByBp(0, 4000)")
                 with page.expect_response("**/reverse_selection_range") as response:

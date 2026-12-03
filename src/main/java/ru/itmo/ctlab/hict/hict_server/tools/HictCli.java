@@ -65,6 +65,7 @@ import ru.itmo.ctlab.hict.hict_server.info.AttributionInfo;
     VerifyEmbeddedKeyringCommand.class,
     CheckUpdateCommand.class,
     InstallationCommands.Install.class,
+    InstallationCommands.SystemInstall.class,
     InstallationCommands.Uninstall.class,
     InstallationCommands.UseVersion.class,
     InstallationCommands.ListVersions.class,

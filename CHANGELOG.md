@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Offer per-user and administrator-approved Windows installs, choose a local data folder when OneDrive syncs Documents, and expose both folders in the Launcher.
+
 - Show every Launcher update step with live progress, a retry on failure and a server startup confirmation.
 
 - Keep browser fixture options out of links to the API documentation.

@@ -150,6 +150,7 @@ def main() -> None:
     parser.add_argument("--package", required=True, type=Path)
     parser.add_argument("--exe", required=True, type=Path)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--check-system-install", action="store_true")
     args = parser.parse_args()
     package = args.package.resolve()
     portable = args.exe.resolve()
@@ -183,9 +184,46 @@ def main() -> None:
             result["installed_desktop"] = desktop_launch(starter, env)
             (root / "current").write_bytes((args.version + "\n").encode("ascii"))
             result["redirected_version"] = redirected_command(starter, env, ["--version"], "HiCT " + args.version)
+            if args.check_system_install:
+                result["system_install"] = installed_for_everyone(portable, args.version, env, work)
         finally:
             version_dir.rmdir()
     print(json.dumps(result, indent=2))
+
+
+def installed_for_everyone(portable: Path, version: str, env: dict, work: Path) -> dict:
+    assert ct.windll.shell32.IsUserAnAdmin(), "The Windows packaging runner must have an elevated token for this check"
+    root = Path(os.environ["ProgramFiles"]) / "HiCT"
+    assert not root.exists(), f"The packaging test needs an unused system install root: {root}"
+    before = work / "data" / "existing-map.hict.hdf5"
+    before.write_bytes(b"Existing user data")
+    starter = root / "HiCT.exe"
+
+    def command(path: Path, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(path), *args], env=env, check=True, capture_output=True, timeout=180,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+
+    try:
+        command(portable, "--hict-install-for-everyone", "0", "0")
+        runtime = root / "versions" / version / "bin" / "hict-cli.exe"
+        assert runtime.is_file(), runtime
+        actual = command(starter, "--dry-run").stdout.decode("utf-8", errors="replace").strip()
+        assert Path(actual) == runtime, (actual, runtime)
+        assert not (root / "data" / version).exists(), "System-wide installation stored per-user data in Program Files"
+        command(starter, "--hict-manage-system", "uninstall")
+        deadline = time.monotonic() + 45
+        while root.exists() and time.monotonic() < deadline:
+            time.sleep(.15)
+        assert not root.exists(), f"The system-wide installation was not removed: {root}"
+        assert before.read_bytes() == b"Existing user data"
+        return {"program_root": str(root), "active_version": version, "user_data_preserved": True, "uninstalled": True}
+    except subprocess.CalledProcessError as failure:
+        raise AssertionError(f"{failure.cmd} returned {failure.returncode}\n"
+                             f"{failure.stdout!r}\n{failure.stderr!r}") from failure
+    finally:
+        if starter.is_file() and not (root / ".pending-uninstall").exists():
+            subprocess.run([str(starter), "--hict-manage-system", "uninstall"], env=env, timeout=60,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 if __name__ == "__main__":

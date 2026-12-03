@@ -157,7 +157,7 @@ public final class LauncherSizing {
   }
 
   public static double mainContentWidth(float selectedSize) {
-    return selectedSize <= Size.COMPACT.factor() ? 36 : 62;
+    return selectedSize <= Size.COMPACT.factor() ? 44 : 62;
   }
 
   public static Dimension settingsWorkLimit(int width, int height) {
@@ -200,14 +200,15 @@ public final class LauncherSizing {
       selectedSize = smaller(selectedSize);
       preferred = pack(window, contentWidth, selectedSize, maxWidth, maxHeight);
     }
-    window.setSize(preferred.width, Math.min(Math.max(preferred.height, em(contentHeight)), maxHeight));
-    window.validate();
+    int width = preferred.width;
+    int height = Math.min(Math.max(preferred.height, em(contentHeight)), maxHeight);
     var anchor = reference != null && reference != window && reference.isShowing()
       ? reference.getBounds() : workArea;
-    int x = center ? anchor.x + (anchor.width - window.getWidth()) / 2 : window.getX();
-    int y = center ? anchor.y + (anchor.height - window.getHeight()) / 2 : window.getY();
-    window.setLocation(Math.clamp(x, workArea.x, workArea.x + workArea.width - window.getWidth()),
-      Math.clamp(y, workArea.y, workArea.y + workArea.height - window.getHeight()));
+    int x = center ? anchor.x + (anchor.width - width) / 2 : window.getX();
+    int y = center ? anchor.y + (anchor.height - height) / 2 : window.getY();
+    window.setBounds(Math.clamp(x, workArea.x, workArea.x + workArea.width - width),
+      Math.clamp(y, workArea.y, workArea.y + workArea.height - height), width, height);
+    window.validate();
   }
 
   private static Dimension pack(Window window, double contentWidth, float size, int maxWidth, int maxHeight) {

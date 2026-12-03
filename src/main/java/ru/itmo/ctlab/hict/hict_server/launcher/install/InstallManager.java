@@ -53,7 +53,7 @@ public final class InstallManager {
   public record VersionDetails(String version, Instant installedAt) {}
   public record Details(Status status, List<VersionDetails> versions, Set<Shortcut> shortcuts, long currentBytes) {}
   private record UpdateActivation(String version, String current, String channel, String keyId,
-                                  KeyringVerifier.Keyring keys) {}
+                                  KeyringVerifier.Keyring keys, String handoff) {}
 
   public static final class Failure extends IOException {
     private final int exitCode;
@@ -111,14 +111,14 @@ public final class InstallManager {
     if (!Files.isDirectory(paths.root().resolve("versions"), LinkOption.NOFOLLOW_LINKS)) {
       return new Status(paths.root(), null, null, List.of(), null, Set.of());
     }
-    return locked(InstallManager::snapshot);
+    return inspect(InstallManager::snapshot);
   }
 
   public Details details() throws IOException {
     if (!Files.isDirectory(paths.root().resolve("versions"), LinkOption.NOFOLLOW_LINKS)) {
       return new Details(status(), List.of(), Set.of(), 0);
     }
-    return locked(root -> {
+    return inspect(root -> {
       Status status = snapshot(root);
       var registry = json(root.resolve("install-state.json"));
       var versions = status.versions().stream().map(version -> {
@@ -194,6 +194,12 @@ public final class InstallManager {
   public Status installUpdate(Path source, String version, String current, String channel, String keyId,
                               KeyringVerifier.Keyring keys, Consumer<StepResult> progress,
                               ExtractionProgress extraction) throws IOException {
+    return installUpdate(source, version, current, channel, keyId, keys, progress, extraction, null);
+  }
+
+  Status installUpdate(Path source, String version, String current, String channel, String keyId,
+                       KeyringVerifier.Keyring keys, Consumer<StepResult> progress,
+                       ExtractionProgress extraction, String handoff) throws IOException {
     requireVersion(version);
     requireVersion(current);
     Details details = details();
@@ -202,7 +208,7 @@ public final class InstallManager {
       existing.contains(Shortcut.DESKTOP), existing.contains(Shortcut.MENU), false);
     Path data = dataDirectory(options.dataDirectory());
     validateDataLocation(data, absoluteThroughExistingParents(paths.root()));
-    return installArchive(source, data, options, null, new UpdateActivation(version, current, channel, keyId, keys),
+    return installArchive(source, data, options, null, new UpdateActivation(version, current, channel, keyId, keys, handoff),
       progress, extraction);
   }
 
@@ -220,7 +226,7 @@ public final class InstallManager {
     Path data = dataDirectory(options.dataDirectory());
     validateDataLocation(data, absoluteThroughExistingParents(paths.root()));
     return installArchive(source, data, options, null,
-      new UpdateActivation(version, status.current(), channel, keyId, keys), progress, extraction);
+      new UpdateActivation(version, status.current(), channel, keyId, keys, null), progress, extraction);
   }
 
   public void cancelPendingUpdate(String version) throws IOException {
@@ -334,7 +340,7 @@ public final class InstallManager {
       }
 
       boolean deferred = paths.platform() == InstallPaths.Platform.WINDOWS && runningFrom(root);
-      if (deferred) scheduleWindowsUninstall(root);
+      if (deferred) scheduleWindowsUninstall(root, paths.systemWide());
       shortcuts.remove(root, registry, deferred, progress);
       if (removeSettings) removeSettings(installation.dataDirectory());
       if (deferred) {
@@ -359,18 +365,31 @@ public final class InstallManager {
     });
   }
 
+  void makePortableCopy(Path destination) throws IOException {
+    inspect(root -> {
+      keepCopy(root, snapshot(root), destination, ignored -> {});
+      return null;
+    });
+  }
+
+  void removeUserSettings() throws IOException {
+    removeSettings(null);
+  }
+
   private static boolean runningFrom(Path root) throws IOException {
     String application = System.getenv("HICT_APP_HOME");
     return application != null && !application.isBlank() && Path.of(application).toRealPath().startsWith(root);
   }
 
-  private static void scheduleWindowsUninstall(Path root) throws IOException {
+  private static void scheduleWindowsUninstall(Path root, boolean systemWide) throws IOException {
     Path marker = root.resolve(".pending-uninstall");
-    Path helper = Files.createTempFile("hict-uninstall-", ".exe");
+    Path helper = systemWide ? Files.createTempFile(root.getParent(), "hict-uninstall-", ".exe")
+      : Files.createTempFile("hict-uninstall-", ".exe");
     try {
       Files.copy(root.resolve("HiCT.exe"), helper, StandardCopyOption.REPLACE_EXISTING);
       writeAtomic(marker, root + "\n");
-      new ProcessBuilder(helper.toString(), "--finish-uninstall", Long.toString(ProcessHandle.current().pid()))
+      new ProcessBuilder(helper.toString(), systemWide ? "--finish-uninstall-system" : "--finish-uninstall",
+        Long.toString(ProcessHandle.current().pid()))
         .directory(helper.getParent().toFile()).redirectOutput(ProcessBuilder.Redirect.DISCARD)
         .redirectError(ProcessBuilder.Redirect.DISCARD).start();
     } catch (IOException failure) {
@@ -443,6 +462,14 @@ public final class InstallManager {
   private KeyringVerifier.Keyring keyring() throws Failure {
     try {
       return keyrings.load();
+    } catch (IOException | GeneralSecurityException failure) {
+      throw new Failure(3, "Could not load the HiCT release keys.", failure);
+    }
+  }
+
+  KeyringVerifier.Keyring embeddedKeys() throws Failure {
+    try {
+      return KeyringVerifier.embedded();
     } catch (IOException | GeneralSecurityException failure) {
       throw new Failure(3, "Could not load the HiCT release keys.", failure);
     }
@@ -532,10 +559,12 @@ public final class InstallManager {
       move(partial, target);
       targetCreated = true;
       var previousEntry = metadata.getJsonObject(version, new JsonObject());
-      metadata.put(version, previousEntry.copy().put("mode", "installed").put("installedAt", Instant.now().toString())
-        .put("dataDir", data.toString()).put("shortcuts", ShortcutService.mergeRecords(previousEntry, new JsonObject())));
+      var record = previousEntry.copy().put("mode", "installed").put("installedAt", Instant.now().toString())
+        .put("shortcuts", ShortcutService.mergeRecords(previousEntry, new JsonObject()));
+      if (data != null) record.put("dataDir", data.toString());
+      metadata.put(version, record);
       writeAtomic(registry, metadata.encodePrettily() + "\n");
-      writeAtomic(dataPointer, data + "\n");
+      if (data != null) writeAtomic(dataPointer, data + "\n");
       activate(root, version, current, update);
     } catch (IOException failure) {
       try {
@@ -635,6 +664,9 @@ public final class InstallManager {
   }
 
   private Path dataDirectory(Path requested) throws IOException {
+    if (paths.systemWide()) return null;
+    String preferred = System.getenv("HICT_DATA_DIR");
+    if (requested == null && preferred != null && !preferred.isBlank()) requested = Path.of(preferred);
     String configured = System.getenv("DATA_DIR");
     if (requested == null && configured != null && !configured.isBlank()
       && !"1".equals(System.getenv("HICT_LAUNCHER_DEFAULT_DATA_DIR"))) {
@@ -643,10 +675,14 @@ public final class InstallManager {
     if (requested == null && Files.isRegularFile(paths.root().resolve("current"), LinkOption.NOFOLLOW_LINKS)) {
       requested = status().dataDirectory();
     }
+    if (requested == null && paths.platform() == InstallPaths.Platform.WINDOWS) {
+      requested = WindowsInstallFolders.defaultData(InstallationCommands.portableRoot(), paths.home(), System.getenv()).path();
+    }
     return absoluteThroughExistingParents(requested == null ? paths.home().resolve("HiCT") : requested);
   }
 
-  private static void validateDataLocation(Path data, Path root) throws IOException {
+  static void validateDataLocation(Path data, Path root) throws IOException {
+    if (data == null) return;
     Path resolved = absoluteThroughExistingParents(data);
     if (resolved.toString().indexOf('\n') >= 0 || resolved.toString().indexOf('\r') >= 0) {
       throw new Failure(8, "Choose a data folder without a line break in its path.");
@@ -654,6 +690,10 @@ public final class InstallManager {
     if (resolved.startsWith(root) || root.startsWith(resolved)) {
       throw new Failure(8, "Choose a data folder outside the HiCT installation folder. HiCT keeps your data separate.");
     }
+  }
+
+  private <T> T inspect(Operation<T> operation) throws IOException {
+    return paths.systemWide() ? operation.run(paths.root()) : locked(operation);
   }
 
   private <T> T locked(Operation<T> operation) throws IOException {
@@ -754,8 +794,10 @@ public final class InstallManager {
       }
       Files.delete(pending);
     }
-    writeAtomic(pending, new JsonObject().put("version", next).put("previous", current)
-      .put("since", Instant.now().getEpochSecond()).encode() + "\n");
+    var activation = new JsonObject().put("version", next).put("previous", current)
+      .put("since", Instant.now().getEpochSecond());
+    if (update.handoff() != null) activation.put("handoff", update.handoff());
+    writeAtomic(pending, activation.encode() + "\n");
     try {
       switchVersion(root, next);
     } catch (IOException failure) {

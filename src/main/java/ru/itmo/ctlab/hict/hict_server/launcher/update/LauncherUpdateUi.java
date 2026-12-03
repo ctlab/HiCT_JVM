@@ -460,7 +460,8 @@ public final class LauncherUpdateUi {
   public void updateStarted(boolean portable) {
     checkingUpdateStart = false;
     try {
-      receipt = portable ? new JsonObject().put("version", current).put("portable", true) : readLastReceipt();
+      receipt = portable || installation.systemWide() ? new JsonObject().put("version", current).put("portable", portable)
+        : readLastReceipt();
     } catch (IOException failure) {
       host.log(failure.getMessage());
     }
@@ -545,7 +546,7 @@ public final class LauncherUpdateUi {
       keep.setEnabled(false);
       new SwingWorker<Void, Void>() {
         @Override protected Void doInBackground() throws IOException {
-          installation.manager().setKeepVersion(version, selected);
+          installation.setKeepVersion(version, selected);
           return null;
         }
 
@@ -595,7 +596,7 @@ public final class LauncherUpdateUi {
     new SwingWorker<Void, Void>() {
       @Override protected Void doInBackground() throws Exception {
         host.stopForRestart(choice == RestartChoice.SAVE);
-        installation.restartUpdated(installation.manager().useVersion(previous));
+        installation.restartUpdated(installation.useVersion(previous));
         return null;
       }
 
@@ -703,6 +704,19 @@ public final class LauncherUpdateUi {
               }
             }
           };
+          if (installation.systemWide()) {
+            installation.updateSystemPackage(download.file(), offer.version(), offer.channelId(), offer.keyId(),
+              currentData, new InstallManager.ExtractionProgress() {
+                @Override public void files(long completed, long total) { extraction.files(completed, total); }
+
+                @Override public void extracted() throws IOException {
+                  extraction.extracted();
+                  progress.unpacked(false);
+                  progress.restarting();
+                }
+              });
+            return null;
+          }
           var status = forUser ? operations.installForUser(download, currentData, progress::log, extraction)
             : operations.install(download, progress::log, extraction);
           progress.unpacked(false);

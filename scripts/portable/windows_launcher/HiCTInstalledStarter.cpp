@@ -10,6 +10,7 @@
 #include "../update_rollback.h"
 #include "LauncherConsole.h"
 #include "LauncherIdentity.h"
+#include "WindowsInstallScope.h"
 
 namespace fs = std::filesystem;
 
@@ -170,18 +171,47 @@ int wmain(int argc, wchar_t** argv) {
   hict_windows::setAppUserModelId();
   const bool desktop = !hict_windows::attachParentConsole() && argc == 1;
   try {
+    const auto systemRoot = hict_install::programRoot();
+    std::wstring runningFile(32768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, runningFile.data(), static_cast<DWORD>(runningFile.size()));
+    if (length > 0 && length < runningFile.size()) runningFile.resize(length);
+    const bool shared = !systemRoot.empty() && _wcsicmp(runningFile.c_str(), (systemRoot / L"HiCT.exe").c_str()) == 0;
+    if (argc == 3 && std::wstring(argv[1]) == L"--finish-uninstall-system") {
+      if (systemRoot.empty() || !hict_install::elevated()) return 4;
+      hict_install::requireProtectedPath(systemRoot);
+      const int result = finish_uninstall(systemRoot, static_cast<DWORD>(std::stoul(argv[2])));
+      delete_temporary_helper();
+      return result;
+    }
     auto local = env(L"LOCALAPPDATA");
-    if (local.empty()) {
+    if (local.empty() && !shared) {
       hict_windows::reportError(L"LOCALAPPDATA is unavailable. HiCT could not find the installation.", desktop);
       return 4;
     }
-    auto root = fs::path(local) / L"Programs" / L"HiCT";
+    auto root = shared ? systemRoot : fs::path(local) / L"Programs" / L"HiCT";
     if (argc == 3 && std::wstring(argv[1]) == L"--finish-uninstall") {
       int result = finish_uninstall(root, static_cast<DWORD>(std::stoul(argv[2])));
       delete_temporary_helper();
       return result;
     }
     auto version = utf8_line(root / L"current");
+    if (shared && argc > 2 && std::wstring(argv[1]) == L"--hict-manage-system") {
+      const std::wstring action = argv[2];
+      const bool authorized = (action == L"uninstall" && argc == 3)
+        || ((action == L"switch" || action == L"remove") && argc == 4)
+        || ((action == L"keep" || action == L"shortcut") && argc == 5)
+        || (action == L"update" && argc == 8);
+      if (!authorized || !hict_install::elevated() || !valid_version(version)) return 4;
+      hict_install::requireProtectedPath(root);
+      hict_install::requireProtectedPath(root / L"data");
+      hict_install::WorkDirectory staging(root.parent_path());
+      return hict_install::runJava(root / L"versions" / version, staging.path,
+        std::vector<std::wstring>(argv + 2, argv + argc));
+    }
+    if (shared && valid_version(version)) {
+      auto pending = hict_update::read(root, std::string(version.begin(), version.end()));
+      if (pending) version = std::wstring(pending->previous.begin(), pending->previous.end());
+    }
     auto executable = root / L"versions" / version / L"bin" / L"hict-cli.exe";
     if (!valid_version(version) || !fs::is_regular_file(executable)) {
       hict_windows::reportError(L"HiCT is not installed. Run the downloaded file again.", desktop);
@@ -191,7 +221,7 @@ int wmain(int argc, wchar_t** argv) {
       std::wcout << executable.native() << L'\n';
       return 0;
     }
-    if (env(L"DATA_DIR").empty()) {
+    if (!shared && env(L"DATA_DIR").empty()) {
       const auto data = utf8_line(root / L"data" / version);
       if (!data.empty()) {
         SetEnvironmentVariableW(L"DATA_DIR", data.c_str());
@@ -210,7 +240,7 @@ int wmain(int argc, wchar_t** argv) {
       for (int index = 1; index < argc; ++index) arguments.emplace_back(argv[index]);
     }
     const auto narrow_version = std::string(version.begin(), version.end());
-    const auto pending = arguments.empty() || arguments.front() == L"launcher"
+    const auto pending = !shared && (arguments.empty() || arguments.front() == L"launcher")
       ? hict_update::read(root, narrow_version) : std::nullopt;
     if (!pending || (arguments.size() > 1 && arguments[1] == L"--uninstall")) {
       return launch(executable, arguments, desktop);

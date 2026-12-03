@@ -370,7 +370,7 @@ public final class SettingsPanel extends JPanel {
   }
 
   private FormBuilder pageForm(Page page, String filter, boolean measuring) {
-    var form = new FormBuilder(LauncherSizing.em(.58));
+    var form = new FormBuilder(LauncherSizing.em(page == Page.GENERAL ? .32 : .58));
     form.panel().setOpaque(false);
     if (filter.isEmpty()) {
       addHeading(form, page.toString());

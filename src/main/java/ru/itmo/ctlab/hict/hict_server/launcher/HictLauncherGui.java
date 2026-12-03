@@ -273,6 +273,10 @@ public final class HictLauncherGui {
     private volatile SessionStatus sessionStatus = SessionStatus.EMPTY;
     private volatile java.time.Instant lastAutosave;
     private JPanel statusCards;
+    private JPanel launcherBody;
+    private JPanel launcherUpdateBanner;
+    private JPanel primaryControlRow;
+    private JPanel folderActions;
     private JPanel normalStatus;
     private JPanel crashRecovery;
     private JLabel crashTitle;
@@ -280,6 +284,8 @@ public final class HictLauncherGui {
 
     private JTextArea logArea;
     private JLabel statusLabel;
+    private JButton openDataFolderButton;
+    private JButton openProgramFolderButton;
     private JProgressBar startProgress;
     private PathField dataFolderPath;
     private JCheckBox followLogCheckbox;
@@ -514,14 +520,23 @@ public final class HictLauncherGui {
     JPanel createMainPanel(LauncherUpdateUi updates, JComponent installationFooter) {
       var panel = new JPanel(new BorderLayout());
       panel.add(createHeader(), BorderLayout.NORTH);
-      var body = new JPanel(new BorderLayout(0, LauncherSizing.em(.7)));
+      var body = new JPanel(new BorderLayout(0, LauncherSizing.em(.7)) {
+        @Override public void layoutContainer(java.awt.Container parent) {
+          placeFolderActions(parent.getWidth());
+          super.layoutContainer(parent);
+        }
+      });
+      this.launcherBody = body;
       body.setBorder(LauncherSizing.padding(0, 1, 1, 1));
-      if (updates != null) body.add(updates.banner(), BorderLayout.NORTH);
+      this.launcherUpdateBanner = updates == null ? null : updates.banner();
+      if (this.launcherUpdateBanner != null) body.add(this.launcherUpdateBanner, BorderLayout.NORTH);
       this.statusCards = new JPanel(new BorderLayout());
       this.normalStatus = createStatusPanel();
       this.crashRecovery = createCrashRecoveryPanel();
       this.statusCards.add(this.normalStatus, BorderLayout.CENTER);
       body.add(this.statusCards, BorderLayout.CENTER);
+      this.folderActions = createFolderActions();
+      body.add(this.folderActions, BorderLayout.SOUTH);
       panel.add(body, BorderLayout.CENTER);
       var footer = new JPanel(new BorderLayout(LauncherSizing.em(.5), LauncherSizing.em(.2)) {
         private boolean needsSecondRow(java.awt.Container parent) {
@@ -666,9 +681,8 @@ public final class HictLauncherGui {
       this.statusLabel.putClientProperty("FlatLaf.style", "font: bold 110%");
       form.add(this.statusLabel);
 
-      this.runningDetails = new WrappedText("", () -> card.getWidth() - card.getInsets().left - card.getInsets().right);
+      this.runningDetails = new WrappedText("", null);
       this.runningDetails.setBorder(LauncherSizing.padding(0, 0, 0, 0));
-      this.runningDetails.setMinimumSize(LauncherSizing.size(0, 1.2));
       this.runningDetails.setForeground(UIManager.getColor("Label.disabledForeground"));
       this.runningDetails.putClientProperty("FlatLaf.style", "font: 90%");
       this.runningDetails.setVisible(false);
@@ -690,7 +704,9 @@ public final class HictLauncherGui {
       var actions = new JPanel(new BorderLayout(LauncherSizing.em(.5), 0));
       actions.add(this.startButton, BorderLayout.CENTER);
       actions.add(this.stopButton, BorderLayout.EAST);
-      form.add(actions);
+      this.primaryControlRow = new JPanel(new BorderLayout(LauncherSizing.em(.6), 0));
+      this.primaryControlRow.add(actions, BorderLayout.CENTER);
+      form.add(this.primaryControlRow);
 
       this.startProgress = new JProgressBar();
       this.startProgress.setIndeterminate(true);
@@ -864,10 +880,11 @@ public final class HictLauncherGui {
 
     private JPanel createDataFolderRow() {
       var row = new JPanel(new BorderLayout(0, 4));
-      var label = new JLabel("Maps folder");
+      String title = "Data folder (maps, sessions, results)";
+      var label = new JLabel(title);
       row.add(label, BorderLayout.NORTH);
       var controls = new JPanel(new BorderLayout(6, 0));
-      this.dataFolderPath = new PathField("Maps folder", null);
+      this.dataFolderPath = new PathField(title, null);
       label.setLabelFor(this.dataFolderPath);
       controls.add(this.dataFolderPath, BorderLayout.CENTER);
       final var dataField = this.fields.get("DATA_DIR");
@@ -891,8 +908,63 @@ public final class HictLauncherGui {
     }
 
     private void refreshDataFolderLabel() {
+      String folder = getFieldValue("DATA_DIR");
       if (this.dataFolderPath != null) {
-        this.dataFolderPath.setPath(getFieldValue("DATA_DIR"));
+        this.dataFolderPath.setPath(folder);
+      }
+      if (this.openDataFolderButton != null) {
+        String fileManager = switch (this.installation.manager().paths().platform()) {
+          case WINDOWS -> "File Explorer";
+          case MAC -> "Finder";
+          case LINUX -> "the file manager";
+        };
+        setFolderDescription(this.openDataFolderButton, "Open data folder", "Opens " + folder + " in " + fileManager
+          + ". Copy your .hict.hdf5 or .mcool maps, FASTA and track files here, and find HiCT's results and saved sessions.");
+      }
+    }
+
+    private JPanel createFolderActions() {
+      var row = new JPanel(new BorderLayout(LauncherSizing.em(.5), 0));
+      this.openDataFolderButton = LauncherSizing.button(dataFolderCaption(false), LauncherIcon.OPEN_FOLDER, 3);
+      this.openDataFolderButton.setHorizontalAlignment(SwingConstants.LEFT);
+      this.openDataFolderButton.addActionListener(ignored -> openFolder(safeNormalizePath(getFieldValue("DATA_DIR")), true));
+      refreshDataFolderLabel();
+      boolean installed = this.installation.installed();
+      Path program = installed ? this.installation.manager().paths().root() : this.installation.portableFiles();
+      String label = installed ? "Program folder" : "Show portable files";
+      var openProgram = LauncherSizing.button(label, LauncherIcon.INSTALLATION, 2.4);
+      this.openProgramFolderButton = openProgram;
+      setFolderDescription(openProgram, label, installed
+        ? "Opens where HiCT itself is installed (" + program
+          + "). You rarely need this. It holds the program and its logs, not your maps. Don't put data here: updates replace it."
+        : "Opens the folder containing the portable HiCT files (" + program + ").");
+      openProgram.addActionListener(ignored -> openFolder(program, false));
+      row.add(this.openDataFolderButton, BorderLayout.CENTER);
+      row.add(openProgram, BorderLayout.EAST);
+      return row;
+    }
+
+    private static String dataFolderCaption(boolean running) {
+      return running ? "Open data folder"
+        : "<html><b>Open data folder</b><br><small>Put your maps, FASTA and tracks here</small></html>";
+    }
+
+    private static void setFolderDescription(JButton button, String name, String description) {
+      button.setToolTipText(description);
+      button.getAccessibleContext().setAccessibleName(name);
+      button.getAccessibleContext().setAccessibleDescription(description);
+    }
+
+    private void openFolder(Path folder, boolean create) {
+      if (folder == null) {
+        showErrorMessage("Could not open the folder", "Choose a valid data folder first.");
+        return;
+      }
+      try {
+        if (create) Files.createDirectories(folder);
+        Desktop.getDesktop().open(folder.toFile());
+      } catch (IOException | UnsupportedOperationException failure) {
+        showError("Could not open " + folder, failure);
       }
     }
 
@@ -1148,7 +1220,11 @@ public final class HictLauncherGui {
     }
 
     private String environmentValue(String key) {
-      if (key.equals("DATA_DIR") && "1".equals(System.getenv("HICT_LAUNCHER_DEFAULT_DATA_DIR"))) return null;
+      if (key.equals("DATA_DIR")) {
+        String preferred = firstNonBlank(System.getenv("HICT_DATA_DIR"));
+        return preferred != null ? preferred : "1".equals(System.getenv("HICT_LAUNCHER_DEFAULT_DATA_DIR"))
+          ? null : firstNonBlank(System.getenv("DATA_DIR"));
+      }
       if (key.equals("updateCheckOnStart")) return "1".equals(System.getenv("HICT_UPDATE_DISABLE")) ? "false" : null;
       return firstNonBlank(System.getenv(SettingsCatalog.environmentKey(key)));
     }
@@ -2258,7 +2334,7 @@ public final class HictLauncherGui {
           SwingUtilities.invokeLater(() -> {
             this.updateStartupDeadline.stop();
             appendLauncherLog("HiCT " + this.launcherVersion + " passed its update startup check.");
-            if (this.updateUi != null) this.updateUi.updateStarted(this.pendingPortableUpdate);
+            if (this.updateUi != null) this.updateUi.updateStarted(this.pendingPortableUpdate && !this.installation.installed());
           });
         }
       } catch (IOException | RuntimeException failure) {
@@ -2351,6 +2427,32 @@ public final class HictLauncherGui {
       this.mapsRow.setVisible(!alive);
       this.addressRow.setVisible(this.runningReady);
       if (this.frame != null) this.frame.revalidate();
+    }
+
+    private void placeFolderActions(int width) {
+      if (this.folderActions == null) return;
+      // Use a single control row when the running view fits it but has little height to spare.
+      boolean needsRoom = this.runningReady || (this.launcherUpdateBanner != null && this.launcherUpdateBanner.isVisible());
+      boolean narrow = needsRoom && width >= LauncherSizing.em(34) && width <= LauncherSizing.em(51)
+        && this.normalStatus.getParent() == this.statusCards;
+      String caption = dataFolderCaption(narrow);
+      if (!caption.equals(this.openDataFolderButton.getText())) this.openDataFolderButton.setText(caption);
+      this.openDataFolderButton.setIcon(narrow ? null : LauncherIcon.OPEN_FOLDER);
+      this.openProgramFolderButton.setIcon(narrow ? null : LauncherIcon.INSTALLATION);
+      boolean inline = narrow;
+      if (inline) {
+        var layout = (BorderLayout) this.primaryControlRow.getLayout();
+        var primary = layout.getLayoutComponent(this.primaryControlRow, BorderLayout.CENTER);
+        var body = this.launcherBody.getInsets();
+        var card = this.normalStatus.getInsets();
+        int available = width - body.left - body.right - card.left - card.right;
+        inline = primary.getPreferredSize().width + this.folderActions.getPreferredSize().width + layout.getHgap()
+          <= available;
+      }
+      var parent = inline ? this.primaryControlRow : this.launcherBody;
+      if (this.folderActions.getParent() != parent) {
+        parent.add(this.folderActions, inline ? BorderLayout.EAST : BorderLayout.SOUTH);
+      }
     }
 
     private NativeProcessingMode selectedNativeProcessingMode() { return this.nativeProcessingMode; }
@@ -2585,6 +2687,7 @@ public final class HictLauncherGui {
       if (explicit != null) {
         return normalizePath(explicit);
       }
+      if (this.installation.systemWide()) return this.installation.windowsDataDefault().path();
       return this.appHome;
     }
 

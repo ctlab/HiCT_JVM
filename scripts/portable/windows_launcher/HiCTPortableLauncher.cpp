@@ -44,6 +44,7 @@
 
 #include "LauncherConsole.h"
 #include "LauncherIdentity.h"
+#include "WindowsInstallScope.h"
 
 namespace {
 
@@ -986,6 +987,21 @@ int run(const std::vector<std::wstring> &args) {
   }
   if (args.size() >= 2 && args.front() == L"--hict-extract-only") {
     return extractPayload(selfPath, manifest, args[1], false);
+  }
+  if (args.size() == 3 && args.front() == L"--hict-install-for-everyone") {
+    const auto root = hict_install::programRoot();
+    if (!hict_install::elevated() || root.empty()) return 4;
+    if (manifest.appDirName.rfind("HiCT-", 0) != 0
+        || manifest.appDirName.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-._")
+            != std::string::npos) return 4;
+    hict_install::requireProtectedPath(root);
+    hict_install::WorkDirectory staging(root.parent_path());
+    hict_install::restrictExtractorEnvironment(staging.path);
+    const int result = tryExtractPayload(selfPath, manifest, staging.path.native(), false);
+    if (result != 0) return result;
+    // The installation helper is started only from files just extracted into Program Files.
+    return hict_install::runJava(staging.path / utf8ToWide(manifest.appDirName), staging.path,
+      {L"install", args[1], args[2]});
   }
   const bool versionOnly = args.size() == 1 && args.front() == L"--version";
   const auto cacheKey = utf8ToWide(shortPayloadCacheKey(manifest));

@@ -5,9 +5,21 @@ import java.util.Locale;
 import java.util.Map;
 
 public record InstallPaths(Platform platform, Path home, Path root, Path config, Path applications,
-                           Path menu, Path icons, Path bin, Path desktop) {
+                           Path menu, Path icons, Path bin, Path desktop, boolean systemWide) {
   public enum Platform {
     LINUX, MAC, WINDOWS
+  }
+
+  public InstallPaths(Platform platform, Path home, Path root, Path config, Path applications,
+                      Path menu, Path icons, Path bin, Path desktop) {
+    this(platform, home, root, config, applications, menu, icons, bin, desktop, false);
+  }
+
+  static InstallPaths windowsSystem(InstallPaths user, Path programRoot) {
+    var common = Path.of(System.getenv().getOrDefault("ProgramData", "C:\\ProgramData"));
+    var publicProfile = Path.of(System.getenv().getOrDefault("PUBLIC", "C:\\Users\\Public"));
+    return new InstallPaths(Platform.WINDOWS, user.home(), programRoot, user.config(), null,
+      common.resolve("Microsoft/Windows/Start Menu/Programs"), null, null, publicProfile.resolve("Desktop"), true);
   }
 
   public static InstallPaths system() {

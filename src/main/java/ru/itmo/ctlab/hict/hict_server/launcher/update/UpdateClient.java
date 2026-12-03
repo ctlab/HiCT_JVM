@@ -202,7 +202,7 @@ public final class UpdateClient {
 
   private UpdateClient(URI origin, InstallPaths paths, String runningVersion, TlsTrust.Mode trust, boolean verifySignatures)
       throws IOException, GeneralSecurityException {
-    this(transport(origin, runningVersion, trust), new UpdateKeyrings(paths.root(), loadEmbeddedKeys()),
+    this(transport(origin, runningVersion, trust), new UpdateKeyrings(paths.systemWide() ? paths.config() : paths.root(), loadEmbeddedKeys()),
       Clock.systemUTC(), origin == null ? UnaryOperator.identity() : url -> origin.resolve(url.getRawPath()
         + (url.getRawQuery() == null ? "" : "?" + url.getRawQuery())),
       platform(paths.platform()), path -> Files.getFileStore(path).getUsableSpace(), trust == TlsTrust.Mode.INSECURE,

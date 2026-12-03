@@ -172,15 +172,18 @@ final class ShortcutService {
       return launcher;
     });
     if (Files.isRegularFile(launcher)) {
-      if (options.menu()) createWindowsLink("Start menu shortcut", "Programs", paths.menu(), launcher, versionDir, data, recorded, progress);
-      if (options.desktop()) createWindowsLink("Desktop shortcut", "DesktopDirectory", paths.desktop(), launcher, versionDir, data, recorded, progress);
+      if (options.menu()) createWindowsLink("Start menu shortcut", paths.systemWide() ? "CommonPrograms" : "Programs",
+        paths.menu(), launcher, versionDir, data, recorded, progress);
+      if (options.desktop()) createWindowsLink("Desktop shortcut", paths.systemWide() ? "CommonDesktopDirectory" : "DesktopDirectory",
+        paths.desktop(), launcher, versionDir, data, recorded, progress);
       if (!core) return;
       Path marker = root.resolve(".windows-uninstall");
       attempt("Windows Apps entry", recorded, progress, () -> {
         long sizeKiB = Math.min((InstallManager.packageSize(versionDir) + 1023) / 1024, 0x7fffffffL);
         String updated = runOptional(List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
           "$ErrorActionPreference='Stop';"
-            + "$key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($env:HICT_APPS_KEY);"
+            + "$key=[Microsoft.Win32.Registry]::" + (paths.systemWide() ? "LocalMachine" : "CurrentUser")
+            + ".CreateSubKey($env:HICT_APPS_KEY);"
             + "try {"
             + "$key.SetValue('DisplayName','HiCT'); $key.SetValue('DisplayVersion',$env:HICT_APPS_VERSION);"
             + "$key.SetValue('Publisher','HiCT developers'); $key.SetValue('InstallLocation',$env:HICT_APPS_ROOT);"
@@ -207,9 +210,9 @@ final class ShortcutService {
           + "$dir=[Environment]::GetFolderPath($env:HICT_SHORTCUT_FOLDER,'DoNotVerify');"
           + "if (!$dir) { $dir=$env:HICT_SHORTCUT_FALLBACK };"
           + "$dir=[IO.Path]::GetFullPath($dir);"
-          + "if ($dir.StartsWith($env:HICT_SHORTCUT_DATA+[IO.Path]::DirectorySeparatorChar,"
+          + "if ($env:HICT_SHORTCUT_DATA -and ($dir.StartsWith($env:HICT_SHORTCUT_DATA+[IO.Path]::DirectorySeparatorChar,"
           + "[StringComparison]::OrdinalIgnoreCase) -or "
-          + "$dir.TrimEnd([IO.Path]::DirectorySeparatorChar) -eq $env:HICT_SHORTCUT_DATA) { exit 3 };"
+          + "$dir.TrimEnd([IO.Path]::DirectorySeparatorChar) -eq $env:HICT_SHORTCUT_DATA)) { exit 3 };"
           + "[IO.Directory]::CreateDirectory($dir) | Out-Null;"
           + "$file=Join-Path $dir 'HiCT.lnk';"
           + "$shell=New-Object -ComObject WScript.Shell;"
@@ -217,7 +220,7 @@ final class ShortcutService {
           + "$link.IconLocation=$env:HICT_SHORTCUT_TARGET + ',0';"
           + "$link.WorkingDirectory=(Split-Path -LiteralPath $env:HICT_SHORTCUT_TARGET); $link.Save(); $file");
       var environment = Map.of("HICT_SHORTCUT_FOLDER", folder, "HICT_SHORTCUT_TARGET", launcher.toString(),
-        "HICT_SHORTCUT_FALLBACK", fallback.toString(), "HICT_SHORTCUT_DATA", data.toString());
+        "HICT_SHORTCUT_FALLBACK", fallback.toString(), "HICT_SHORTCUT_DATA", data == null ? "" : data.toString());
       Path link;
       try {
         link = runWindowsLink(command, environment);
@@ -394,9 +397,10 @@ final class ShortcutService {
     if (dockDomain().equals("com.apple.dock")) runOptional(List.of("killall", "Dock"), Map.of());
   }
 
-  private static void removeWindowsRegistration(Path root) {
+  private void removeWindowsRegistration(Path root) {
     runOptional(List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-      "$ErrorActionPreference='Stop'; $hive=[Microsoft.Win32.Registry]::CurrentUser;"
+      "$ErrorActionPreference='Stop'; $hive=[Microsoft.Win32.Registry]::"
+        + (paths.systemWide() ? "LocalMachine" : "CurrentUser") + ";"
         + "$key=$hive.OpenSubKey($env:HICT_APPS_KEY); if ($null -eq $key) { exit 0 };"
         + "try { $root=$key.GetValue('InstallLocation') } finally { $key.Dispose() };"
         + "if ($root -eq $env:HICT_APPS_ROOT) { $hive.DeleteSubKeyTree($env:HICT_APPS_KEY,$false) }"),

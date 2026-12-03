@@ -31,6 +31,7 @@ class HictTestServer:
         self.url = f"http://127.0.0.1:{port}"
         environment = {
             **os.environ,
+            "HICT_DATA_DIR": str(self.data),
             "DATA_DIR": str(self.data),
             "PROCESSED_DIR": str(self.log.parent / "processed"),
             "VXPORT": str(port),

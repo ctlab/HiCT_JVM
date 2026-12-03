@@ -165,7 +165,8 @@ public final class LauncherUpdates {
   }
 
   public Path updateDirectory() {
-    return installation.manager().paths().root().resolve("updates");
+    var paths = installation.manager().paths();
+    return (paths.systemWide() ? paths.config() : paths.root()).resolve("updates");
   }
 
   private Path resumeFile() {

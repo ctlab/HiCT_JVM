@@ -13,7 +13,6 @@ public final class SettingsCatalog {
     "HICT_SEQUENCE_THREADS", "HICT_MODDOTPLOT_THREADS"
   );
   private static final List<SettingDescriptor> DESCRIPTORS = List.of(
-    setting("DATA_DIR", FOLDERS, "Folders", "Maps and sessions", "", DIR, "", false),
     setting("HICT_TEMP_DIR", FOLDERS, "Folders", "Temporary work folder", "", DIR, "", false),
     setting("PROCESSED_DIR", FOLDERS, "Folders", "Converted and cached files", "", DIR, "", false),
     setting("HICT_BIND_HOST", NETWORK, "Network", "Who can open HiCT", "Other computers on your network can open the session when HiCT listens on all interfaces.", HOST, "127.0.0.1", false),
@@ -71,6 +70,7 @@ public final class SettingsCatalog {
     setting("browserMode", GENERAL, "General", "Open HiCT in", "If the HiCT window cannot start on this computer, the system browser is used.", ENUM, "tauri", false),
     setting("logLevel", GENERAL, "General", "Log detail", "Detailed and Debug make the log much longer. Use them when reporting a problem.", ENUM, "INFO", false),
     setting("openAfterStart", GENERAL, "General", "Open HiCT when the server has started", "", BOOL, "true", false),
+    setting("DATA_DIR", GENERAL, "General", "Data folder (maps, sessions, results)", "", DIR, "", false),
     setting("HICT_AUTOSAVE_MINUTES", GENERAL, "General", "Autosave edits every",
       "Saved only when something changed. Kept in your data folder under HiCT\\autosave. Deleted when you save the session yourself, otherwise after 14 days.", ENUM, "5", false),
     setting("HICT_AUTOSAVE_KEEP", ADVANCED, "Overrides", "Autosave copies to keep per map", "", INT, "3", true),
@@ -89,6 +89,7 @@ public final class SettingsCatalog {
 
   public static String environmentKey(String key) {
     return switch (key) {
+      case "DATA_DIR" -> "HICT_DATA_DIR";
       case "browserMode" -> "HICT_BROWSER_MODE";
       case "logLevel" -> "HICT_LOG_LEVEL";
       case "nativeProcessingMode" -> "HICT_LAUNCHER_NATIVE_MODE";

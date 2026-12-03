@@ -112,6 +112,42 @@ class InstallManagerTest {
   }
 
   @Test
+  void windowsDataUsesKnownDocumentsUnlessSyncedAndHonoursExistingChoices() throws Exception {
+    Path profile = scratch.resolve("profile");
+    Path onedrive = profile.resolve("Business OneDrive");
+    Path documents = profile.resolve("My Documents");
+    var environment = Map.of("OneDriveCommercial", onedrive.toString(),
+      "LOCALAPPDATA", profile.resolve("local").toString(), "APPDATA", profile.resolve("roaming").toString());
+    var paths = InstallPaths.resolve(InstallPaths.Platform.WINDOWS, profile, environment);
+    assertEquals(profile.resolve("local/Programs/HiCT"), paths.root());
+    var shared = InstallPaths.windowsSystem(paths, scratch.resolve("Program Files/HiCT"));
+    assertTrue(shared.systemWide());
+    assertEquals(paths.config(), shared.config());
+
+    assertEquals(new WindowsInstallFolders.DataDefault(documents.resolve("HiCT"), false),
+      WindowsInstallFolders.defaultData(profile, documents, environment, ignored -> false));
+    assertEquals(new WindowsInstallFolders.DataDefault(profile.resolve("HiCT"), true),
+      WindowsInstallFolders.defaultData(profile, onedrive.resolve("Documents"), environment, ignored -> false));
+    assertEquals(new WindowsInstallFolders.DataDefault(profile.resolve("HiCT"), true),
+      WindowsInstallFolders.defaultData(profile, documents, environment, documents::equals));
+    assertTrue(WindowsInstallFolders.synced(onedrive.resolve("My HiCT/maps"), environment, ignored -> false));
+    assertFalse(WindowsInstallFolders.synced(profile.resolve("Business OneDrive copy"), environment, ignored -> false));
+
+    var launcher = new LauncherInstallation(new InstallManager(paths), scratch.resolve("portable"));
+    var saved = Files.createDirectory(scratch.resolve("chosen data"));
+    Files.createDirectories(paths.config());
+    var settings = new java.util.Properties();
+    settings.setProperty("DATA_DIR", saved.toString());
+    try (var writer = Files.newBufferedWriter(paths.config().resolve("launcher.properties"))) {
+      settings.store(writer, null);
+    }
+    assertEquals(saved, launcher.defaultData(null, scratch, true, environment));
+    var configured = scratch.resolve("explicit data");
+    assertEquals(configured, launcher.defaultData(null, scratch, true,
+      Map.of("HICT_DATA_DIR", configured.toString(), "DATA_DIR", saved.toString())));
+  }
+
+  @Test
   void aKeptVersionSurvivesFourUpdatesAndCanBeStartedAgain() throws Exception {
     var paths = paths();
     var manager = new InstallManager(paths);

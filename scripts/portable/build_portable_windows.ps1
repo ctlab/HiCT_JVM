@@ -216,7 +216,7 @@ function Build-WindowsLauncher {
     "/nologo", "/std:c++17", "/O2", "/MT", "/EHsc"
   ) + $defines + @(
     "/Fo:$Output.obj", "/Fe:$Output", $launcherSource, $resourceFile,
-    "shell32.lib", "ole32.lib", "user32.lib", "gdi32.lib", "comctl32.lib",
+    "shell32.lib", "ole32.lib", "user32.lib", "gdi32.lib", "comctl32.lib", "advapi32.lib", "uuid.lib",
     "/link", "/SUBSYSTEM:WINDOWS,6.01", "/ENTRY:wmainCRTStartup"
   ))
   Remove-Item -LiteralPath "$Output.obj", $resourceFile
@@ -229,7 +229,7 @@ function Build-WindowsLauncherShell([string]$Output, [string]$JdkBin) {
   Invoke-Native -FilePath $clExe.Source -Arguments @(
     "/nologo", "/std:c++17", "/O2", "/MT", "/EHsc", "/LD", "/DUNICODE", "/D_UNICODE",
     "/I$include", "/I$(Join-Path $include 'win32')", "/Fo:$Output.obj", "/Fe:$Output", $source,
-    "shell32.lib", "ole32.lib", "propsys.lib", "shlwapi.lib", "uuid.lib",
+    "shell32.lib", "ole32.lib", "propsys.lib", "shlwapi.lib", "uuid.lib", "advapi32.lib",
     "/link", "/IMPLIB:$Output.lib", "/PDB:$Output.pdb"
   )
   Remove-Item -LiteralPath "$Output.obj", "$Output.lib", "$Output.exp", "$Output.pdb" -ErrorAction SilentlyContinue
