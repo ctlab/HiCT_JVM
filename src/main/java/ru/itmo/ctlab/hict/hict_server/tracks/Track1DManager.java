@@ -87,7 +87,7 @@ import java.util.zip.GZIPInputStream;
 @Slf4j
 public class Track1DManager implements AutoCloseable {
   private static final Set<String> SUPPORTED_EXTENSIONS = Set.of(
-    ".bed", ".bed.gz",
+    ".bed", ".bed.gz", ".bedgraph", ".bedgraph.gz", ".bdg", ".bdg.gz",
     ".vcf", ".vcf.gz",
     ".gff", ".gff.gz", ".gff3", ".gff3.gz", ".gtf", ".gtf.gz",
     ".bw", ".bigwig", ".bam"
@@ -265,7 +265,7 @@ public class Track1DManager implements AutoCloseable {
     final var trackType = TrackType.fromPath(resolvedPath);
     if (trackType == TrackType.UNSUPPORTED) {
       throw new IllegalArgumentException(
-        "Unsupported track format for " + relativeFilename + ". Supported: BED/VCF/GFF/GTF/BigWig/BAM."
+        "Unsupported track format for " + relativeFilename + ". Supported: BED/bedGraph/VCF/GFF/GTF/BigWig/BAM."
       );
     }
     final var resolvedName = (requestedName == null || requestedName.isBlank())
@@ -377,7 +377,7 @@ public class Track1DManager implements AutoCloseable {
     final var trackType = TrackType.fromPath(resolvedPath);
     if (trackType == TrackType.UNSUPPORTED) {
       throw new IllegalArgumentException(
-        "Unsupported track format for " + relativeFilename + ". Supported: BED/VCF/GFF/GTF/BigWig/BAM."
+        "Unsupported track format for " + relativeFilename + ". Supported: BED/bedGraph/VCF/GFF/GTF/BigWig/BAM."
       );
     }
     final TrackDataSource dataSource = createDataSource(trackType, resolvedPath);
@@ -1921,7 +1921,7 @@ public class Track1DManager implements AutoCloseable {
     final var trackType = TrackType.fromPath(resolvedPath);
     if (trackType == TrackType.UNSUPPORTED) {
       throw new IllegalArgumentException(
-        "Unsupported track format for " + relativeFilename + ". Supported: BED/VCF/GFF/GTF/BigWig/BAM."
+        "Unsupported track format for " + relativeFilename + ". Supported: BED/bedGraph/VCF/GFF/GTF/BigWig/BAM."
       );
     }
     final var cacheContext = precomputeCacheContextForTrackSource(chunkedFile, relativeFilename, trackType);
@@ -2160,7 +2160,10 @@ public class Track1DManager implements AutoCloseable {
         case COVERAGE -> PrecomputeAggregationStrategy.MEAN_BP_WEIGHTED;
         case READ_DENSITY -> PrecomputeAggregationStrategy.SUM;
       };
-      case BED, VCF, GFF_GTF, COOLER_WEIGHTS, UNSUPPORTED -> PrecomputeAggregationStrategy.MAX;
+      case BED -> isBedGraph(track.sourceFile().toLowerCase(Locale.ROOT))
+        ? PrecomputeAggregationStrategy.MAX_SIGNED
+        : PrecomputeAggregationStrategy.MAX;
+      case VCF, GFF_GTF, COOLER_WEIGHTS, UNSUPPORTED -> PrecomputeAggregationStrategy.MAX;
     };
   }
 
@@ -3327,7 +3330,7 @@ public class Track1DManager implements AutoCloseable {
       if (overlap <= 0L) {
         continue;
       }
-      maxValues[i] = Math.max(maxValues[i], featureValue);
+      maxValues[i] = counts[i] == 0 ? featureValue : Math.max(maxValues[i], featureValue);
       weightedSums[i] += featureValue * overlap;
       overlapSums[i] += overlap;
       counts[i]++;
@@ -3646,6 +3649,11 @@ public class Track1DManager implements AutoCloseable {
     return toBins(projectedFeatures);
   }
 
+  private static boolean isBedGraph(String lowered) {
+    return lowered.endsWith(".bedgraph") || lowered.endsWith(".bedgraph.gz")
+      || lowered.endsWith(".bdg") || lowered.endsWith(".bdg.gz");
+  }
+
   private enum TrackType {
     BED,
     VCF,
@@ -3657,7 +3665,7 @@ public class Track1DManager implements AutoCloseable {
 
     private static @NotNull TrackType fromPath(final @NotNull Path path) {
       final var lowered = path.getFileName().toString().toLowerCase(Locale.ROOT);
-      if (lowered.endsWith(".bed") || lowered.endsWith(".bed.gz")) {
+      if (lowered.endsWith(".bed") || lowered.endsWith(".bed.gz") || isBedGraph(lowered)) {
         return BED;
       }
       if (lowered.endsWith(".vcf") || lowered.endsWith(".vcf.gz")) {
@@ -3898,6 +3906,7 @@ public class Track1DManager implements AutoCloseable {
     );
 
     static @NotNull InMemoryTrackDataSource fromBed(final @NotNull Path filePath) {
+      final boolean bedGraph = isBedGraph(filePath.getFileName().toString().toLowerCase(Locale.ROOT));
       final var features = new HashMap<String, List<FeatureRange>>();
       long total = 0L;
       boolean hasSignalValues = false;
@@ -3937,7 +3946,11 @@ public class Track1DManager implements AutoCloseable {
           if (line.isBlank() || line.startsWith("#") || line.startsWith("browser ")) {
             continue;
           }
-          final var fields = line.split("\t");
+          final var fields = bedGraph ? line.strip().split("\\s+") : line.split("\t");
+          if (bedGraph && fields.length != 4) {
+            report.skip(lineNo, "bedGraph requires 4 fields");
+            continue;
+          }
           if (fields.length < 3) {
             report.skip(lineNo, "fewer than 3 tab-separated fields");
             continue;
@@ -3951,6 +3964,19 @@ public class Track1DManager implements AutoCloseable {
           }
           if (end <= start) {
             report.skip(lineNo, "end is not after start");
+            continue;
+          }
+          if (bedGraph) {
+            var signal = parseNullableDouble(fields[3]);
+            if (signal == null || !Double.isFinite(signal)) {
+              report.skip(lineNo, "bedGraph value is not finite");
+              continue;
+            }
+            report.read();
+            features.computeIfAbsent(sourceName, ignored -> new ArrayList<>())
+              .add(new FeatureRange(start, end, signal, null, null, null, null, null, List.of(), Map.of(), null));
+            hasSignalValues = true;
+            total++;
             continue;
           }
           report.read();

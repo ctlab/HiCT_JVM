@@ -1908,7 +1908,7 @@ paths:
   /tracks/open:
     post:
       tags: [Tracks]
-      summary: Open 1D track (BigWig/BED/BAM/GFF/GTF)
+      summary: Open 1D track (BigWig/bedGraph/BED/BAM/GFF/GTF)
       operationId: openTrack
       requestBody:
         required: true

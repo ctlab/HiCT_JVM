@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show numeric 1D track ranges and exact hover values on the map and in figure axes, and read signed bedGraph signals.
+
 - Size the Launcher from the visible status panel when no crash recovery is needed.
 
 - Accept Windows line endings in the installed Launcher's version marker and report the startup dialog text in CI.
