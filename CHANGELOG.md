@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Render the requested letter viewport before sampling glyphs and verify that the intended threshold control captures each timed soak drag.
+
 - Stabilize colour regression checks on the detailed viewport and wait for the minimap tile queue before timing live gestures.
 
 - Check that each timed colour drag in the release soak changes a valid draft before measuring its update on release.

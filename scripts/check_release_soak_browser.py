@@ -321,17 +321,7 @@ def main():
                         field = panel.get_by_label("Upper signal threshold", exact=True)
                         rail = panel.get_by_role("group", name="Signal thresholds", exact=True)
                         expect(panel.get_by_text("Changes apply immediately", exact=True)).to_be_visible()
-                        slider.hover()
                         before = field.input_value()
-                        bounds = rail.bounding_box()
-                        fraction = slider.evaluate("""slider => {
-                            const max = Number(slider.getAttribute('aria-valuemax'));
-                            const min = Number(slider.getAttribute('aria-valuemin'));
-                            const value = Number(slider.getAttribute('aria-valuenow'));
-                            return (value - min) / (max - min);
-                        }""")
-                        assert 0 <= fraction <= 1, fraction
-                        destination = bounds["x"] + bounds["width"] * (0.9 if fraction < 0.65 else 0.45)
                         updates = []
 
                         def record_style(request):
@@ -341,14 +331,50 @@ def main():
 
                         page.on("request", record_style)
                         try:
-                            page.mouse.down()
-                            handle = slider.bounding_box()
-                            page.mouse.move(destination, handle["y"] + handle["height"] / 2, steps=8)
+                            presses = []
+                            for _ in range(3):
+                                page.evaluate("""() => {
+                                    window.soakPress = null;
+                                    document.addEventListener('pointerdown', event => {
+                                        const handle = event.target.closest('[role=slider]');
+                                        window.soakPress = { id: event.pointerId, x: event.clientX, y: event.clientY,
+                                            target: event.target.tagName, label: handle?.getAttribute('aria-label') };
+                                    }, { capture: true, once: true });
+                                }""")
+                                slider.hover()
+                                page.mouse.down()
+                                press = rail.evaluate("""rail => {
+                                    const press = window.soakPress;
+                                    if (!press) return null;
+                                    return { ...press, captured: rail.hasPointerCapture(press.id) };
+                                }""")
+                                presses.append(press)
+                                if press and press.get("label") == "Upper threshold":
+                                    assert press["captured"], (cycle, presses)
+                                    break
+                                # The hit landed outside the requested control while the
+                                # sidebar was settling. Cancel the missed press before retrying.
+                                page.keyboard.press("Escape")
+                                page.mouse.up()
+                                assert not updates, (cycle, presses, updates)
+                            else:
+                                raise AssertionError(f"Upper threshold did not receive a pointer press: {cycle}, {presses}")
+
+                            fraction = slider.evaluate("""slider => {
+                                const max = Number(slider.getAttribute('aria-valuemax'));
+                                const min = Number(slider.getAttribute('aria-valuemin'));
+                                const value = Number(slider.getAttribute('aria-valuenow'));
+                                return (value - min) / (max - min);
+                            }""")
+                            assert 0 <= fraction <= 1, fraction
+                            bounds = rail.bounding_box()
+                            destination = bounds["x"] + bounds["width"] * (0.9 if fraction < 0.65 else 0.45)
+                            page.mouse.move(destination, press["y"], steps=8)
                             page.wait_for_timeout(500)
                             assert not updates, (cycle, updates)
                             draft = field.input_value()
                             assert draft != before and field.get_attribute("aria-invalid") != "true", (
-                                cycle, before, draft, fraction,
+                                cycle, before, draft, fraction, presses, bounds, destination,
                             )
                             with page.expect_response(lambda r: urlsplit(r.url).path == "/set_visualization_options"
                                     and parse_qs(urlsplit(r.url).query).get("source") == [modplot["id"]]) as response:
@@ -358,7 +384,8 @@ def main():
                         finally:
                             page.remove_listener("request", record_style)
                         live_interactions.append({"seconds": round(time.monotonic() - started, 3),
-                                                  "cycle": cycle, "upperBefore": before, "upperDraft": draft})
+                                                  "cycle": cycle, "upperBefore": before, "upperDraft": draft,
+                                                  "presses": presses})
                         next_interaction += 60
                     if cycle == 0 and args.require_fine_dotplot:
                         dotplot = next(source for source in sources if source["kind"] == "DOTPLOT")

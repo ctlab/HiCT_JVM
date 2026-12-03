@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import threading
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 from sequence_browser_harness import BrowserCheck, HictTestServer, configure_test_api
 
@@ -39,22 +39,35 @@ MEASURE = """() => {
 
 def focus(page, spacing):
     page.evaluate("""spacing => {
-        const layers = window.__hictBenchmark.manager().viewAndLayersManager;
+        const manager = window.__hictBenchmark.manager();
+        const layers = manager.viewAndLayersManager;
         layers.restoreViewPosition({
             centerBp: [2000, 2000],
             resolution: 1 / (spacing * layers.coordinateBaseBp),
             rotation: 0
         });
+        manager.getMap().renderSync();
     }""", spacing)
 
 
 def measure(page, spacing):
-    page.wait_for_function("""spacing => {
-        const row = [...window.sequenceGlyphs.values()][0];
-        const axis = document.querySelector('canvas.sequence-axis.horizontal');
-        return row?.length > 10 && Math.abs(row[1].x - row[0].x - spacing) < .01
-            && Math.abs(axis.width - axis.clientWidth * window.devicePixelRatio) <= 1;
-    }""", arg=spacing)
+    try:
+        page.wait_for_function("""spacing => {
+            const row = [...window.sequenceGlyphs.values()][0];
+            const axis = document.querySelector('canvas.sequence-axis.horizontal');
+            return row?.length > 10 && Math.abs(row[1].x - row[0].x - spacing) < .01
+                && Math.abs(axis.width - axis.clientWidth * window.devicePixelRatio) <= 1;
+        }""", arg=spacing)
+    except PlaywrightTimeoutError as error:
+        painted = page.evaluate("""() => {
+            const row = [...window.sequenceGlyphs.values()][0] ?? [];
+            const axis = document.querySelector('canvas.sequence-axis.horizontal');
+            const manager = window.__hictBenchmark.manager();
+            return { glyphs: row.length, firstXs: row.slice(0, 4).map(glyph => glyph.x),
+                dpr: window.devicePixelRatio, clientWidth: axis?.clientWidth, backingWidth: axis?.width,
+                font: axis?.dataset.letterFont, resolution: manager.getView().getResolution() };
+        }""")
+        raise AssertionError(f"No rendered sequence row at {spacing} CSS px per base: {painted}") from error
     return page.locator(AXIS).evaluate("""axis => {
         const row = [...window.sequenceGlyphs.values()][0];
         const width = axis.getBoundingClientRect().width;
