@@ -12,11 +12,24 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 @Timeout(10)
 class MemoryGovernorTest {
+  @Test
+  void reportsThePeakBetweenPeriodicSamplesWhenTheGovernorCloses() throws Exception {
+    final var reports = new ArrayList<String>();
+    try (var governor = new MemoryGovernor(new ConversionResources(2, 1000), reports::add, false);
+         var first = governor.acquire(300, () -> false);
+         var second = governor.acquire(400, () -> false)) {
+      assertEquals(700, governor.snapshot().inflightBytes());
+    }
+    assertTrue(reports.getLast().contains("inflight=0"));
+    assertTrue(reports.getLast().endsWith("peakReserved=700"));
+  }
+
   @Test
   void measuresHeapPressureAgainstTheTotalBudgetWhenTheCacheHasAReservation() {
     final var conversion = new ConversionResources(4, 1000);

@@ -41,7 +41,10 @@ public record ConversionJobDTO(
   public record ExportResolution(long resolution, String phase, long done, long total) {
   }
 
-  public record Resources(int threads, long memoryBudgetBytes,
-                          @JsonInclude(JsonInclude.Include.NON_NULL) Long reservedMemoryBytes) {
+  public record Resources(int threads, int requestedThreads,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) String threadLimitReason,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Long memoryBudgetBytes,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Long reservedMemoryBytes,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Long peakReservedMemoryBytes) {
   }
 }

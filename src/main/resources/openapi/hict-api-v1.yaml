@@ -3148,6 +3148,7 @@ components:
             currentFile: { type: string, nullable: true }
             warnings: { type: array, items: { type: string } }
             exampleId: { type: string, nullable: true, description: Catalog entry to focus when resuming an example. }
+            conversionResources: { $ref: '#/components/schemas/ConversionJobResources' }
         outputs:
           type: array
           items:
@@ -4258,15 +4259,19 @@ components:
               done: { type: integer, format: int64, minimum: 0 }
               total: { type: integer, format: int64, minimum: 0 }
         temporaryBytes: { type: integer, format: int64, minimum: 0 }
-        resources:
-          type: object
-          description: Latest converter engine resource report. Omitted until the engine reports its budget.
-          required: [threads, memoryBudgetBytes]
-          properties:
-            threads: { type: integer, minimum: 1 }
-            memoryBudgetBytes: { type: integer, format: int64, minimum: 1 }
-            reservedMemoryBytes: { type: integer, format: int64, minimum: 0, description: Memory reserved by in-flight tasks when reported. }
+        resources: { $ref: '#/components/schemas/ConversionJobResources' }
       required: [jobId, status, sourceFilename, outputFilename, elapsedMillis, etaMillis, resolutionElapsedMillis, resolutionEtaMillis]
+    ConversionJobResources:
+      type: object
+      description: Selected thread budget and memory reservations reported by the conversion job.
+      required: [threads]
+      properties:
+        threads: { type: integer, minimum: 1, description: Threads selected by the converter. }
+        requestedThreads: { type: integer, minimum: -1, description: Original thread request. Values -1 and 0 select threads automatically. }
+        threadLimitReason: { type: string, description: Why the converter selected fewer threads. }
+        memoryBudgetBytes: { type: integer, format: int64, minimum: 1 }
+        reservedMemoryBytes: { type: integer, format: int64, minimum: 0, description: Memory reserved by in-flight tasks when reported. }
+        peakReservedMemoryBytes: { type: integer, format: int64, minimum: 0, description: Largest concurrent task reservation across conversion stages. }
     StartConversionJobRequest:
       type: object
       properties:

@@ -31,6 +31,7 @@ public final class MemoryGovernor implements AutoCloseable {
 
   private long limit;
   private long inflight;
+  private long peakReserved;
   private long lastReport;
   private boolean reported;
   private boolean closed;
@@ -88,6 +89,7 @@ public final class MemoryGovernor implements AutoCloseable {
         // After an AIMD reduction, an oversized task can run alone within the hard budget.
         if (waiting.peekFirst() == turn && fits(bytes)) {
           inflight += bytes;
+          peakReserved = Math.max(peakReserved, inflight);
           lease = new Lease(bytes);
           report = reportIfDue();
           break;
@@ -117,6 +119,7 @@ public final class MemoryGovernor implements AutoCloseable {
         return null;
       }
       inflight += bytes;
+      peakReserved = Math.max(peakReserved, inflight);
       lease = new Lease(bytes);
       report = reportIfDue();
     } finally {
@@ -187,9 +190,13 @@ public final class MemoryGovernor implements AutoCloseable {
     }
     reported = true;
     lastReport = now;
+    return resourceReport();
+  }
+
+  private String resourceReport() {
     return "HICT_ENGINE inflight=" + inflight + " limit=" + limit
       + " budget=" + resources.heapBudgetBytes() + " threads=" + resources.threads()
-      + " taskBudget=" + resources.budgetBytes();
+      + " taskBudget=" + resources.budgetBytes() + " peakReserved=" + peakReserved;
   }
 
   private void emit(String report) {
@@ -200,6 +207,7 @@ public final class MemoryGovernor implements AutoCloseable {
 
   @Override
   public void close() {
+    final String report;
     lock.lock();
     try {
       if (closed) {
@@ -207,6 +215,7 @@ public final class MemoryGovernor implements AutoCloseable {
       }
       closed = true;
       changed.signalAll();
+      report = peakReserved > 0 ? resourceReport() : null;
     } finally {
       lock.unlock();
     }
@@ -217,6 +226,7 @@ public final class MemoryGovernor implements AutoCloseable {
         // The listener is already detached.
       }
     }
+    emit(report);
   }
 
   public record Snapshot(long inflightBytes, long limitBytes, long budgetBytes, int waitingTasks) {

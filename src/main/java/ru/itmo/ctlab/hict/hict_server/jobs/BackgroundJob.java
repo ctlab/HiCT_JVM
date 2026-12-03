@@ -2,6 +2,7 @@ package ru.itmo.ctlab.hict.hict_server.jobs;
 
 import java.util.List;
 import java.util.Locale;
+import ru.itmo.ctlab.hict.hict_server.dto.response.conversion.ConversionJobDTO;
 
 /** Common read-only representation of an existing job service. */
 public record BackgroundJob(String id, String kind, String state, Double progress,
@@ -10,8 +11,12 @@ public record BackgroundJob(String id, String kind, String state, Double progres
                             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Details details) {
   public record Details(String title, Long completedBytes, Long totalBytes, String currentFile,
                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) List<String> warnings,
-                        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String exampleId) {
+                        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String exampleId,
+                        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) ConversionJobDTO.Resources conversionResources) {
     public Details { warnings = warnings == null ? List.of() : List.copyOf(warnings); }
+    public Details(String title, Long completedBytes, Long totalBytes, String currentFile, List<String> warnings, String exampleId) {
+      this(title, completedBytes, totalBytes, currentFile, warnings, exampleId, null);
+    }
     public Details(String title, Long completedBytes, Long totalBytes, String currentFile) {
       this(title, completedBytes, totalBytes, currentFile, List.of(), null);
     }

@@ -117,7 +117,8 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
       "^HICT_EXPORT_RESOLUTION resolution=(\\d+) phase=(\\w+) done=(\\d+) total=(\\d+) temporaryBytes=(\\d+)"
     );
     private static final Pattern ENGINE_RESOURCES = Pattern.compile(
-      "^HICT_ENGINE (?:inflight=(\\d+) limit=\\d+ )?budget=(\\d+) threads=(\\d+)(?: |$)"
+      "^HICT_ENGINE (?:inflight=(\\d+) limit=\\d+ )?budget=(\\d+) threads=(\\d+)"
+        + "(?: taskBudget=\\d+)?(?: peakReserved=(\\d+))?(?: |$)"
     );
 
     private final ConcurrentHashMap<String, ConversionJob> jobs = new ConcurrentHashMap<>();
@@ -136,8 +137,9 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
               : List.<BackgroundJob.Output>of();
             return new BackgroundJob(job.jobId, "conversion", job.status,
               job.overallProgress, job.createdAtMs, job.startedAtMs, job.finishedAtMs,
-              job.currentStageLabel, job.error, outputs, example == null ? null
-                : new BackgroundJob.Details(example.title(), null, null, null, List.of(), example.id()));
+              job.currentStageLabel, job.error, outputs, new BackgroundJob.Details(
+                example == null ? job.sourcePath.getFileName().toString() : example.title(),
+                null, null, null, List.of(), example == null ? null : example.id(), job.resourceSummary()));
         }).toList();
     }
 
@@ -246,7 +248,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                         final var chunkSize = parseInteger(req.getParam("chunkSize"), 8192);
                         final var applyAgpRaw = Boolean.parseBoolean(req.getParam("applyAgp"));
                         final var agpPathRaw = req.getParam("agpPath") == null ? ConversionOptions.NO_AGP : req.getParam("agpPath");
-                        final var parallelism = parseInteger(req.getParam("parallelism"), defaultConversionParallelism());
+                        final var parallelism = parseInteger(req.getParam("parallelism"), -1);
                         final var exportAllResolutions = Boolean.parseBoolean(req.getParam("exportAllResolutions"));
                         final var buildResolutionPyramid = parseBoolean(req.getParam("buildResolutionPyramid"), ConversionOptions.defaultBuildResolutionPyramid());
                         final var balanceInputCoolers = parseBoolean(req.getParam("balanceInputCoolers"), ConversionOptions.defaultBalanceInputCoolers());
@@ -391,7 +393,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                     if (filename == null || filename.isBlank()) {
                         throw new IllegalArgumentException("filename is required");
                     }
-                    final var parallelism = boundedInteger(requestJson, "parallelism", defaultConversionParallelism(), -1, Integer.MAX_VALUE);
+                    final var parallelism = boundedInteger(requestJson, "parallelism", -1, -1, Integer.MAX_VALUE);
                     final var overwrite = requestJson.getBoolean("overwrite", false);
                     final var resolutions = parseResolutions(requestJson.getString("resolutions"));
                     final var compression = boundedInteger(requestJson, "compression", 6, 0, 9);
@@ -482,7 +484,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
                         throw new IllegalArgumentException("files is required");
                     }
                     final var parallelJobs = Math.max(1, requestJson.getInteger("parallelJobs", 1));
-                    final var parallelism = boundedInteger(requestJson, "parallelism", defaultConversionParallelism(), -1, Integer.MAX_VALUE);
+                    final var parallelism = boundedInteger(requestJson, "parallelism", -1, -1, Integer.MAX_VALUE);
                     final var overwrite = requestJson.getBoolean("overwrite", false);
                     final var resolutions = parseResolutions(requestJson.getString("resolutions"));
                     final var compression = boundedInteger(requestJson, "compression", 6, 0, 9);
@@ -957,6 +959,8 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             parseProgress(job, message);
             job.updateOutputSize();
         };
+        job.beginResources(requestedOptions.parallelism());
+        conversionLogger.accept(job.describeThreads());
 
         Path staging = null;
         String finalStatus = "failed";
@@ -992,6 +996,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             try { JobArtifacts.remove(staging); }
             catch (IOException cleanup) { log.warn("Could not remove incomplete conversion outputs", cleanup); }
             job.updateOutputSize();
+            job.logFinalResources();
             job.finish(finalStatus);
             if ("finished".equals(job.status) && !job.exportMethod.isBlank()) {
                 final long pixels = job.exportResolutions.values().stream().mapToLong(ConversionJobDTO.ExportResolution::total).sum();
@@ -1040,8 +1045,9 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
     private static void updateProgress(final @NotNull ConversionJob job, final @NotNull String message) {
         final var resources = ENGINE_RESOURCES.matcher(message);
         if (resources.find()) {
-            job.resources = new ConversionJobDTO.Resources(Integer.parseInt(resources.group(3)),
-              Long.parseLong(resources.group(2)), resources.group(1) == null ? null : Long.valueOf(resources.group(1)));
+            job.recordResources(Integer.parseInt(resources.group(3)), Long.parseLong(resources.group(2)),
+              resources.group(1) == null ? null : Long.valueOf(resources.group(1)),
+              resources.group(4) == null ? null : Long.valueOf(resources.group(4)));
             return;
         }
         if (message.startsWith("HICT_EXPORT_METHOD ")) {
@@ -1252,7 +1258,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         private final Path outputPath;
         private final Path dataDirectory;
         private final ConversionDirection direction;
-        private final int parallelism;
+        private final int requestedThreads;
         private final boolean deleteSourceOnCleanup;
         private final boolean deleteOutputOnCleanup;
         private final HictkLoadOptions loadOptions;
@@ -1272,6 +1278,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         private volatile String exportValidation = "";
         private volatile Long temporaryBytes;
         private ConversionJobDTO.Resources resources;
+        private int selectedThreads;
         private final Map<Long, ConversionJobDTO.ExportResolution> exportResolutions = new java.util.TreeMap<>();
         private volatile Integer stageIndex;
         private volatile Integer stageCount;
@@ -1302,7 +1309,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             this.outputPath = outputPath;
             this.dataDirectory = dataDirectory;
             this.direction = direction;
-            this.parallelism = parallelism;
+            this.requestedThreads = parallelism;
             this.deleteSourceOnCleanup = deleteSourceOnCleanup;
             this.deleteOutputOnCleanup = deleteOutputOnCleanup;
             this.loadOptions = loadOptions == null ? HictkLoadOptions.EMPTY : loadOptions;
@@ -1314,6 +1321,40 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             startedAtMs = clock.millis();
             status = "running";
             return true;
+        }
+
+        synchronized void beginResources(int selectedThreads) {
+            this.selectedThreads = selectedThreads;
+            recordResources(selectedThreads, null, null, null);
+        }
+
+        private synchronized ConversionJobDTO.Resources resourceSummary() {
+            return resources;
+        }
+
+        private void recordResources(int used, Long budget, Long reserved, Long peak) {
+            final var reason = used < selectedThreads ? "limited by this conversion stage"
+              : used < requestedThreads ? "limited by available CPUs" : null;
+            final long previousPeak = resources == null || resources.peakReservedMemoryBytes() == null
+              ? 0L : resources.peakReservedMemoryBytes();
+            final long peakBytes = Math.max(previousPeak, Math.max(peak == null ? 0L : peak, reserved == null ? 0L : reserved));
+            resources = new ConversionJobDTO.Resources(used, requestedThreads, reason, budget, reserved,
+              peakBytes == 0 && reserved == null ? null : peakBytes);
+        }
+
+        private synchronized String describeThreads() {
+            final String requested = requestedThreads > 0 ? Integer.toString(requestedThreads) : "Automatic";
+            final String reason = resources.threadLimitReason();
+            return "Threads: requested " + requested + " · used " + resources.threads()
+              + (reason == null ? "" : " (" + reason + ")");
+        }
+
+        synchronized void logFinalResources() {
+            if (resources == null) return;
+            appendLog(describeThreads());
+            if (resources.peakReservedMemoryBytes() != null) {
+                appendLog("Peak reserved memory: " + String.format(Locale.ROOT, "%,d bytes", resources.peakReservedMemoryBytes()));
+            }
         }
 
         synchronized void finish(String finalStatus) {

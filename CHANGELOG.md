@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report requested and used conversion threads, explain CPU limits and retain peak task reservations in the Jobs panel and conversion log.
+
 - Show temporary disk space separately in every Dotplot and ModDotPlot estimate.
 
 - Preserve the source Cooler weights and show raw contacts when generated weights fail or the weighted viewport is blank.
