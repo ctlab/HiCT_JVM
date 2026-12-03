@@ -318,10 +318,20 @@ def main():
                         select.click()
                         panel = page.locator(".layer-settings")
                         slider = panel.get_by_role("slider", name="Upper threshold", exact=True)
-                        slider.scroll_into_view_if_needed()
-                        slider_box = slider.bounding_box()
-                        x = slider_box["x"] + slider_box["width"] / 2
-                        y = slider_box["y"] + slider_box["height"] / 2
+                        field = panel.get_by_label("Upper signal threshold", exact=True)
+                        rail = panel.get_by_role("group", name="Signal thresholds", exact=True)
+                        expect(panel.get_by_text("Changes apply immediately", exact=True)).to_be_visible()
+                        slider.hover()
+                        before = field.input_value()
+                        bounds = rail.bounding_box()
+                        fraction = slider.evaluate("""slider => {
+                            const max = Number(slider.getAttribute('aria-valuemax'));
+                            const min = Number(slider.getAttribute('aria-valuemin'));
+                            const value = Number(slider.getAttribute('aria-valuenow'));
+                            return (value - min) / (max - min);
+                        }""")
+                        assert 0 <= fraction <= 1, fraction
+                        destination = bounds["x"] + bounds["width"] * (0.9 if fraction < 0.65 else 0.45)
                         updates = []
 
                         def record_style(request):
@@ -331,11 +341,15 @@ def main():
 
                         page.on("request", record_style)
                         try:
-                            page.mouse.move(x, y)
                             page.mouse.down()
-                            page.mouse.move(x - 25, y, steps=8)
+                            handle = slider.bounding_box()
+                            page.mouse.move(destination, handle["y"] + handle["height"] / 2, steps=8)
                             page.wait_for_timeout(500)
-                            assert not updates, updates
+                            assert not updates, (cycle, updates)
+                            draft = field.input_value()
+                            assert draft != before and field.get_attribute("aria-invalid") != "true", (
+                                cycle, before, draft, fraction,
+                            )
                             with page.expect_response(lambda r: urlsplit(r.url).path == "/set_visualization_options"
                                     and parse_qs(urlsplit(r.url).query).get("source") == [modplot["id"]]) as response:
                                 page.mouse.up()
@@ -343,7 +357,8 @@ def main():
                             assert updates == [modplot["id"]], updates
                         finally:
                             page.remove_listener("request", record_style)
-                        live_interactions.append({"seconds": round(time.monotonic() - started, 3), "cycle": cycle})
+                        live_interactions.append({"seconds": round(time.monotonic() - started, 3),
+                                                  "cycle": cycle, "upperBefore": before, "upperDraft": draft})
                         next_interaction += 60
                     if cycle == 0 and args.require_fine_dotplot:
                         dotplot = next(source for source in sources if source["kind"] == "DOTPLOT")

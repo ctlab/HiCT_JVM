@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Check that each timed colour drag in the release soak changes a valid draft before measuring its update on release.
+
 - Attribute reversal tile requests to the viewport that queued them while retaining dispatch timing for diagnosis.
 
 - Exercise both 1D tracks through edits in the release soak and add a signed Apple Silicon Launcher update check.
