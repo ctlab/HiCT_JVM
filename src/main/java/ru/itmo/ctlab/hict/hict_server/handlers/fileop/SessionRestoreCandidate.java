@@ -6,6 +6,7 @@ import ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO;
 import ru.itmo.ctlab.hict.hict_server.handlers.tiles.RenderPipelineConfig;
 import ru.itmo.ctlab.hict.hict_server.handlers.tiles.SessionGraphValidator;
 import ru.itmo.ctlab.hict.hict_server.tracks.Track1DManager;
+import ru.itmo.ctlab.hict.hict_server.normalization.CoverageNormalizationService;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -91,10 +92,12 @@ public final class SessionRestoreCandidate implements AutoCloseable {
       var summary = track.copy();
       summary.remove("fileFingerprint");
       summary.remove("sourceReference");
-      if (!summary.equals(JsonObject.mapFrom(definition)))
+      summary.remove("fileSizeBytes");
+      summary.put("importWarnings", new io.vertx.core.json.JsonArray());
+      if (!summary.equals(SessionSnapshotDTO.trackDefinition(definition)))
         throw new IllegalArgumentException("tracks[" + i + "] differs from its typed definition");
       if ("COOLER_WEIGHTS".equals(definition.getType())) {
-        String source = definition.getSourceFile().endsWith("/SECONDARY") ? "SECONDARY" : "PRIMARY";
+        String source = Track1DManager.isSecondaryWeightsSource(definition.getSourceFile()) ? "SECONDARY" : "PRIMARY";
         if (!source.equals(track.getString("sourceReference"))
             || ("SECONDARY".equals(source) && saved.secondary() == null))
           throw new IllegalArgumentException("tracks[" + i + "].sourceReference is unavailable or inconsistent");
@@ -120,9 +123,14 @@ public final class SessionRestoreCandidate implements AutoCloseable {
       candidate.secondaryFasta = secondaryFasta;
       candidate.tracks = new Track1DManager(root, processedDirectory);
       candidate.tracks.restoreTrackDefinitions(definitions);
-      var restored = candidate.tracks.listTracks().stream().map(JsonObject::mapFrom).toList();
-      var expected = definitions.stream().map(JsonObject::mapFrom).toList();
+      var restored = candidate.tracks.listTracks().stream().map(SessionSnapshotDTO::trackDefinition).toList();
+      var expected = definitions.stream().map(SessionSnapshotDTO::trackDefinition).toList();
       if (!restored.equals(expected)) throw new IllegalArgumentException("Prepared track definitions changed");
+      final var computedSources = definitions.stream()
+        .filter(track -> "COOLER_WEIGHTS".equals(track.getType()) && track.getSourceFile().endsWith("/SQRT_COVERAGE"))
+        .map(track -> Track1DManager.isSecondaryWeightsSource(track.getSourceFile())).collect(Collectors.toSet());
+      if (computedSources.contains(false)) CoverageNormalizationService.restoreCached(candidate.primary, processedDirectory);
+      if (computedSources.contains(true)) CoverageNormalizationService.restoreCached(candidate.secondary, processedDirectory);
       if (primaryFasta != null) {
         candidate.primary.getFastaProcessor().analyzeLinkCandidate(primaryFasta);
         candidate.tracks.setLinkedFastaAliasesBySource(

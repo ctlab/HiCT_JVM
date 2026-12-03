@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add tracks in batches with per-file progress and errors, explicit weights, inline styling and undoable removal.
 - Size Launcher Settings to the display and explain changed, locked and restart-required settings.
 
 - Explain which selected contigs are hidden at the current zoom in the map, ruler and plot dialogs.

@@ -41,7 +41,7 @@ jobs:
           python-version: "3.12"
       - name: Install browser and fixture dependencies
         run: |
-          python -m pip install 'playwright==1.64.0' numpy pandas h5py cooler pillow
+          python -m pip install 'playwright==1.64.0' numpy pandas h5py cooler pillow pyBigWig==0.3.25
           python -m playwright install --with-deps chromium
           sudo apt-get install -y poppler-utils librsvg2-bin minimap2
       - name: Download verified sequence tools

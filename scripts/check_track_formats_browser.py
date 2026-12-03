@@ -104,17 +104,10 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
 
                 def add_file(name, display):
                     open_manager()
-                    dialog.locator('#track-add-kind').select_option('file')
-                    dialog.get_by_role('button', name='Browse…', exact=True).click()
-                    picker = page.get_by_role('dialog', name='Select 1D track file', exact=True)
-                    picker.wait_for()
-                    picker.locator('.file-name-cell').get_by_text(name, exact=True).dblclick()
-                    picker.wait_for(state='hidden')
-                    dialog.locator('#track-display-name').fill(display)
                     with page.expect_response('**/tracks/open') as response:
-                        dialog.get_by_role('button', name='Add file', exact=True).click()
+                        check.pick_track_file(name)
                     assert response.value.ok, response.value.text()
-                    dialog.get_by_role('group', name='Track ' + display, exact=True).wait_for()
+                    check.rename_track(name.split('.')[0], display)
                     close_manager()
 
                 check.step('add-vcf-through-picker', lambda: add_file(vcf_name, 'Variants'))
@@ -149,7 +142,7 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
                 def choose_mode(mode):
                     open_manager()
                     row = dialog.get_by_role('group', name='Track Signal', exact=True)
-                    row.locator('summary').filter(has_text='Signal settings').click()
+                    row.get_by_role('button', name='Settings for ' + row.get_attribute('aria-label')[6:], exact=True).click()
                     with page.expect_response('**/tracks/update') as response:
                         row.get_by_role('combobox', name='Aggregation for Signal', exact=True).select_option(mode)
                     assert response.value.ok, response.value.text()
@@ -158,7 +151,7 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
                 def choose_bam_mode(mode):
                     open_manager()
                     row = dialog.get_by_role('group', name='Track Reads', exact=True)
-                    row.locator('summary').filter(has_text='Signal settings').click()
+                    row.get_by_role('button', name='Settings for ' + row.get_attribute('aria-label')[6:], exact=True).click()
                     with page.expect_response('**/tracks/update') as response:
                         row.get_by_role('combobox', name='Rendering for Reads', exact=True).select_option(mode)
                     assert response.value.ok, response.value.text()
@@ -192,13 +185,11 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
 
                 def capture_signal_controls():
                     open_manager()
-                    for name in ('Signal', 'Reads'):
-                        dialog.get_by_role('group', name='Track ' + name, exact=True).locator('summary').filter(
-                            has_text='Signal settings').click()
                     descriptions = {}
                     for width, height in ((1600, 1100), (640, 900), (375, 812)):
                         page.set_viewport_size({'width': width, 'height': height})
-                        for label in ('Aggregation for Signal', 'Rendering for Reads'):
+                        for track_name, label in (('Signal', 'Aggregation for Signal'), ('Reads', 'Rendering for Reads')):
+                            check.track_row(track_name).get_by_role('button', name='Settings for ' + track_name, exact=True).click()
                             select = dialog.get_by_role('combobox', name=label, exact=True)
                             select.scroll_into_view_if_needed()
                             descriptions[label] = select.locator('option').all_text_contents()
@@ -289,8 +280,8 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
                     for log in (False, True):
                         open_manager()
                         row = dialog.get_by_role('group', name='Track Signal', exact=True)
-                        row.locator('summary').filter(has_text='Signal settings').click()
-                        row.get_by_role('checkbox', name='log', exact=True).set_checked(log)
+                        row.get_by_role('button', name='Settings for ' + row.get_attribute('aria-label')[6:], exact=True).click()
+                        row.get_by_role('button', name='Log for Signal' if log else 'Linear for Signal', exact=True).click()
                         close_manager()
                         drawing = page.evaluate('''({track,log})=>{
                             const linear=window.__hictBenchmark.manager().linearTrackManager;

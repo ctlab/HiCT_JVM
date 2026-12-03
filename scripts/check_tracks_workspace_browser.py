@@ -35,7 +35,21 @@ with h5py.File(sys.argv[1],'r+') as f:
  for resolution in f['resolutions'].values():
   if 'hict_imported_weights' in resolution.attrs:del resolution.attrs['hict_imported_weights']
 """,str(legacy)],check=True)
-    (data/'workspace-annotations.bed').write_text('tiny\t0\t3\tShort feature\t42\t+\ntiny\t7\t16\tLong feature\t24\t-\n')
+    import pyBigWig
+    fixture = data / 'track-fixtures'
+    fixture.mkdir()
+    bed = 'tiny\t0\t3\tShort feature\t42\t+\ntiny\t7\t16\tLong feature\t24\t-\n'
+    for path in (fixture / 'repeats.bed', data / 'hold.bed', data / 'keyboard-first.bed'):
+        path.write_text(bed)
+    (data / 'keyboard-other.bed').write_text('unknown\t1\t2\tMissing sequence\n')
+    (fixture / 'genes.gff3').write_text('##gff-version 3\ntiny\tfixture\tgene\t1\t6\t.\t+\t.\tID=gene1\n')
+    (fixture / 'broken.bw').write_text('not a BigWig')
+    (fixture / 'corrupt.vcf.gz').write_text('not a gzip stream')
+    (fixture / 'variants.vcf').write_text('##fileformat=VCFv4.3\ntiny\t3\tmarker\tA\tG\t.\tPASS\t.\n')
+    (fixture / 'missing.bam').touch()
+    with pyBigWig.open(str(fixture / 'signal.bw'), 'w') as bigwig:
+        bigwig.addHeader([('tiny', 20)])
+        bigwig.addEntries(['tiny'] * 3, [0, 7, 12], ends=[2, 10, 14], values=[2., 4., 6.])
     shutil.copyfile(data/'tiny-weighted.hict.hdf5',data/'workspace-secondary.hict.hdf5')
     hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in data.glob('*.hict.hdf5')}
     class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -55,11 +69,7 @@ with h5py.File(sys.argv[1],'r+') as f:
                 configure_test_api(page, api.url)
                 check=BrowserCheck(page,out);dialog=page.locator('.track-manager-root [role=dialog]').first
                 def manager():check.menu('View','1D tracks…');dialog.wait_for()
-                def close():dialog.get_by_role('button',name='Close',exact=True).click();dialog.wait_for(state='hidden');check.settle()
-                def browse(title,filename):
-                    dialog.get_by_role('button',name='Browse…',exact=True).click()
-                    picker=page.get_by_role('dialog',name=title,exact=True)
-                    picker.locator('.file-name-cell').get_by_text(filename,exact=True).dblclick();picker.wait_for(state='hidden')
+                def close():dialog.get_by_role('button',name='Close manager',exact=True).click();dialog.wait_for(state='hidden');check.settle()
                 def hold_real_list():
                     page.evaluate("""async()=>{const m=window.__hictBenchmark.manager().linearTrackManager,rm=window.__hictBenchmark.manager().networkManager.requestManager;
                         const original=rm.listTracks,snapshot=await original.call(rm),probe={original};window.__heldTrackList=probe;
@@ -78,84 +88,196 @@ with h5py.File(sys.argv[1],'r+') as f:
                         close();check.menu('View','Layers…')
                         expect(page.get_by_role('listbox',name='Layer stack, top layer first',exact=True)).to_be_focused()
                         expect(dialog).to_be_hidden();manager()
-                        dialog.get_by_label('Add track',exact=True).select_option('file')
-                        dialog.get_by_label('Display name',exact=True).fill('Workspace annotations')
                     check.step('separate-track-and-source-managers',tabs)
                     def add_file():
-                        browse('Select 1D track file','workspace-annotations.bed')
-                        dialog.get_by_role('button',name='Add file',exact=True).click()
-                        expect(dialog.get_by_role('textbox',name='Track name for Workspace annotations',exact=True)).to_be_visible()
-                        assert len(json.loads(api.http('/tracks/list',{})))==1
-                        page.screenshot(path=str(out/'manager-file-add.png'))
-                    check.step('file-add-uses-the-1d-tab',add_file)
+                        page.locator(".track-manager-root .tm").screenshot(path=str(out/"frame-d-empty.png"))
+                        picker = check.track_picker()
+                        picker.locator('.file-name-cell').get_by_text('track-fixtures', exact=True).click()
+                        picker.get_by_role('checkbox', name='Select repeats.bed', exact=True).check()
+                        picker.get_by_role('checkbox', name='Select genes.gff3', exact=True).check()
+                        picker.get_by_role('checkbox', name='Select signal.bw', exact=True).check()
+                        picker.get_by_role('checkbox', name='Select broken.bw', exact=True).wait_for()
+                        assert picker.get_by_role('checkbox', name='Select all listed files').evaluate('element => element.indeterminate')
+                        expect(picker.get_by_role('checkbox', name='Select broken.bw', exact=True)).to_be_disabled()
+                        expect(picker.get_by_role('checkbox', name='Select missing.bam', exact=True)).to_be_disabled()
+                        expect(picker.get_by_role('checkbox', name='Select corrupt.vcf.gz', exact=True)).to_be_disabled()
+                        picker.locator('.modal-content').screenshot(path=str(out/'frame-b-picker.png'))
+                        picker.get_by_role('button', name='Add selected (3)', exact=True).click()
+                        for name in ('repeats', 'genes', 'signal'):
+                            expect(check.track_row(name)).to_be_visible()
+                        assert len(json.loads(api.http('/tracks/list', {}))) == 3
+                        check.rename_track('repeats', 'Workspace annotations')
+                    check.step('file-add-uses-one-action-for-bed-gff3-bigwig', add_file)
+
+                    def fail_and_cancel():
+                        held = []
+
+                        def intercept(route):
+                            if route.request.post_data_json['filename'].endswith('hold.bed'):
+                                held.append(route)
+                            else:
+                                route.continue_()
+
+                        page.route('**/tracks/open', intercept)
+                        try:
+                            picker = check.track_picker()
+                            good = picker.get_by_role('checkbox', name='Select keyboard-first.bed', exact=True)
+                            bad = picker.get_by_role('checkbox', name='Select keyboard-other.bed', exact=True)
+                            hold = picker.get_by_role('checkbox', name='Select hold.bed', exact=True)
+                            good.focus()
+                            page.keyboard.press('Space')
+                            picker.locator('.file-name-cell').get_by_text('track-fixtures', exact=True).click()
+                            expect(picker.get_by_role('checkbox', name='Select repeats.bed', exact=True)).to_be_disabled()
+                            picker.locator('.file-name-cell').get_by_text('..', exact=True).click()
+                            expect(good).to_be_checked()
+                            bad.focus()
+                            page.keyboard.press('Shift+Space')
+                            page.keyboard.press('Control+Space')
+                            page.keyboard.press('Control+Space')
+                            hold.focus()
+                            page.keyboard.press('Space')
+                            with page.expect_response(lambda response: response.url.endswith('/tracks/open')
+                                and response.request.post_data_json['filename'] == 'keyboard-other.bed') as rejected:
+                                page.keyboard.press('Enter')
+                            assert rejected.value.status == 400, rejected.value.text()
+                            picker.wait_for(state='hidden')
+                            expect(check.track_row('keyboard-first')).to_be_visible()
+                            expect(check.track_row('keyboard-other.bed').get_by_role('status')).to_contain_text(
+                                'sequence names match this assembly')
+                            expect(check.track_row('hold.bed').get_by_role('button', name='Cancel hold.bed')).to_be_visible()
+                            close()
+                            page.get_by_role('button', name='Jobs', exact=False).click()
+                            jobs = page.get_by_role('dialog', name='Background jobs', exact=True)
+                            expect(jobs.get_by_text('hold.bed', exact=True)).to_be_visible()
+                            jobs.get_by_role('button', name='Close', exact=True).click()
+                            manager()
+                            genes = check.track_row('genes')
+                            genes.get_by_role('button', name='Settings for genes', exact=True).click()
+                            genes.press('F2')
+                            dialog.locator('.modal-content').screenshot(path=str(out/'frame-a-manager.png'))
+                            genes.locator('input[type=text]').press('Escape')
+                            check.track_row('hold.bed').get_by_role('button', name='Cancel hold.bed').click()
+                            expect(check.track_row('hold.bed')).to_have_count(0)
+                            check.track_row('keyboard-other.bed').get_by_role('button', name='Remove keyboard-other.bed').click()
+                            for name in ('genes', 'signal', 'keyboard-first'):
+                                row = check.track_row(name)
+                                row.get_by_role('button', name='Remove ' + name, exact=True).click()
+                                row.wait_for(state='hidden')
+                        finally:
+                            for route in held:
+                                route.abort()
+                            page.unroute('**/tracks/open', intercept)
+                        assert len(json.loads(api.http('/tracks/list', {}))) == 1
+                        expected = 'Failed to load resource: the server responded with a status of 400 (Bad Request)'
+                        assert check.errors in ([], [expected]), check.errors
+                        check.errors.clear()
+                    check.step('keyboard-range-failure-isolation-cancel-and-background-jobs', fail_and_cancel)
+
+                    def add_weights(source, mode='FILE'):
+                        picker = check.weights_dialog()
+                        picker.locator(f'input[value="{source}/{mode}"]').check()
+                        picker.get_by_role('button', name='Add weights', exact=True).click()
+                        picker.wait_for(state='hidden')
+
                     def source_and_weights():
-                        dialog.get_by_label('Add track',exact=True).select_option('weights')
-                        expect(dialog.locator('#track-weight-source option[value=SECONDARY]')).to_be_disabled()
-                        button=dialog.get_by_role('button',name='Add weights',exact=True);button.click();expect(button).to_be_disabled();expect(dialog.get_by_role('textbox',name='Track name for Map weights - Primary',exact=True)).to_be_visible()
-                        close();check.menu('View','Layers…')
-                        attached=check.add_layer('workspace-secondary.hict.hdf5');assert attached.ok,attached.text()
+                        picker = check.weights_dialog()
+                        expect(picker.locator('input[value="unattached"]')).to_be_disabled()
+                        picker.locator('.modal-content').screenshot(path=str(out/'frame-c-weights.png'))
+                        picker.get_by_role('button', name='Cancel', exact=True).click()
+                        add_weights('PRIMARY')
+                        picker = check.weights_dialog()
+                        expect(picker.get_by_role('button', name='Already added', exact=True)).to_be_disabled()
+                        picker.get_by_role('button', name='Cancel', exact=True).click()
+                        close()
+                        check.menu('View','Layers…')
+                        attached = check.add_layer('workspace-secondary.hict.hdf5')
+                        assert attached.ok, attached.text()
                         expect(check.layer_row('workspace-secondary.hict.hdf5')).to_be_visible()
-                        manager();dialog.get_by_label('Add track',exact=True).select_option('weights')
-                        dialog.get_by_label('Weights from',exact=True).select_option('SECONDARY');button.click();expect(button).to_be_disabled();expect(dialog.get_by_role('textbox',name='Track name for Map weights - Secondary',exact=True)).to_be_visible()
-                        assert len(json.loads(api.http('/tracks/list',{})))==3
-                    check.step('source-attachment-and-add-weights-for-both-maps',source_and_weights)
+                        manager()
+                        add_weights('SECONDARY')
+                        assert len(json.loads(api.http('/tracks/list', {}))) == 3
+                    check.step('source-attachment-and-add-weights-for-both-maps', source_and_weights)
+
                     def signal():
-                        row=dialog.locator('.track-row').filter(has=page.get_by_role('textbox',name='Track name for Map weights - Primary',exact=True))
-                        expect(row.locator('input[title="Signal range minimum"]')).not_to_be_visible()
-                        row.locator('summary').click();expect(row.locator('input[title="Signal range minimum"]')).to_be_visible()
-                        log=row.locator('input[id^=track-log-scale-]');log.check()
-                        base=row.locator('input[title="Log base for log(1+x)"]');base.fill('2');base.press('Tab')
-                        auto=row.locator('input[id^=track-range-auto-]');auto.uncheck()
-                        page.wait_for_function("()=>window.__hictBenchmark.manager().linearTrackManager.getTracksSnapshot().find(t=>t.name==='Map weights - Primary')?.rangeAuto===false")
+                        name = 'Map weights (primary map)'
+                        row = check.track_row(name)
+                        expect(row.locator('.tm-style')).not_to_be_visible()
+                        gear = row.get_by_role('button', name='Settings for ' + name, exact=True)
+                        gear.click()
+                        expect(row.locator('.tm-style')).to_be_visible()
+                        row.get_by_role('button', name='Log for ' + name, exact=True).click()
+                        base = row.locator('input[title="Log base for log(1+x)"]')
+                        base.fill('2')
+                        base.press('Tab')
+                        range_mode = row.get_by_role('combobox', name='Range for ' + name, exact=True)
+                        range_mode.select_option('manual')
+                        page.wait_for_function("name=>window.__hictBenchmark.manager().linearTrackManager.getTracksSnapshot().find(t=>t.name===name)?.rangeAuto===false", arg=name)
                         hold_real_list()
                         try:
-                            maximum=row.locator('input[title="Signal range maximum"]');maximum.fill('8')
-                            release_real_list();expect(maximum).to_have_value('8')
-                        finally:release_real_list()
+                            maximum = row.locator('input[title="Signal range maximum"]')
+                            maximum.fill('8')
+                            release_real_list()
+                            expect(maximum).to_have_value('8')
+                        finally:
+                            release_real_list()
                         maximum.press('Tab')
-                        page.wait_for_function("()=>{const m=window.__hictBenchmark.manager().linearTrackManager,t=m.getTracksSnapshot().find(t=>t.name==='Map weights - Primary');return t?.logScale===true&&t?.rangeAuto===false&&t?.rangeMax===8&&m.getTrackLogBase(t.trackId)===2;}")
-                        auto.check();log.uncheck();row.locator('summary').click()
-                    check.step('signal-settings-have-a-deliberate-disclosure',signal)
+                        page.wait_for_function("name=>{const m=window.__hictBenchmark.manager().linearTrackManager,t=m.getTracksSnapshot().find(t=>t.name===name);return t?.logScale===true&&t?.rangeAuto===false&&t?.rangeMax===8&&m.getTrackLogBase(t.trackId)===2;}", arg=name)
+                        range_mode.select_option('auto')
+                        row.get_by_role('button', name='Linear for ' + name, exact=True).click()
+                        gear.click()
+                    check.step('signal-settings-have-a-deliberate-disclosure', signal)
+
                     def track_cards():
-                        row=dialog.get_by_role('group',name='Track Workspace annotations',exact=True)
-                        field=row.get_by_role('textbox',name='Track name for Workspace annotations',exact=True)
-                        field.fill('Renamed annotations');field.press('Tab')
-                        row=dialog.get_by_role('group',name='Track Renamed annotations',exact=True)
+                        row = check.track_row('Workspace annotations')
+                        row.press('F2')
+                        field = row.locator('input[type=text]')
+                        field.fill('Discard this name')
+                        field.press('Escape')
                         expect(row).to_be_visible()
-                        toggle=row.get_by_role('checkbox',name='Show Renamed annotations',exact=True);toggle.uncheck()
-                        page.wait_for_function("()=>window.__hictBenchmark.manager().linearTrackManager.getTracksSnapshot().find(t=>t.name==='Renamed annotations')?.visible===false")
-                        toggle.check()
-                        for axis in ['horizontal','vertical']:
-                            row.get_by_role('button',name=f'Hide Renamed annotations {axis}ly',exact=True).click()
-                            expect(row.get_by_role('button',name=f'Show Renamed annotations {axis}ly',exact=True)).to_be_visible()
-                            assert page.evaluate("axis=>!window.__hictBenchmark.manager().linearTrackManager.getVisibleTracksForAxis(axis).some(t=>t.name==='Renamed annotations')",axis)
-                            row.get_by_role('button',name=f'Show Renamed annotations {axis}ly',exact=True).click()
-                        color=row.get_by_label('Color for Renamed annotations',exact=True)
-                        color.evaluate("element=>{element.value='#16a34a';element.dispatchEvent(new Event('change',{bubbles:true}));}")
+                        check.rename_track('Workspace annotations', 'Renamed annotations')
+                        row = check.track_row('Renamed annotations')
+                        row.get_by_role('button', name='Hide Renamed annotations', exact=True).click()
+                        row.get_by_role('button', name='Show Renamed annotations', exact=True).click()
+                        for axis, label in [('horizontal', 'Columns'), ('vertical', 'Rows')]:
+                            toggle = row.get_by_role('button', name=f'{label} for Renamed annotations', exact=True)
+                            toggle.click()
+                            expect(toggle).to_have_attribute('aria-pressed', 'false')
+                            assert page.evaluate("axis=>!window.__hictBenchmark.manager().linearTrackManager.getVisibleTracksForAxis(axis).some(t=>t.name==='Renamed annotations')", axis)
+                            toggle.click()
+                        swatch = row.get_by_label('Colour for Renamed annotations', exact=True)
+                        swatch.evaluate("element=>{element.value='#16a34a';element.dispatchEvent(new Event('change',{bubbles:true}));}")
                         page.wait_for_function("()=>window.__hictBenchmark.manager().linearTrackManager.getTracksSnapshot().find(t=>t.name==='Renamed annotations')?.color==='#16a34a'")
-                        row.get_by_role('button',name='Move Renamed annotations down',exact=True).click()
-                        page.wait_for_function("()=>window.__hictBenchmark.manager().linearTrackManager.getTracksSnapshot()[1]?.name==='Renamed annotations'")
-                        row.get_by_role('button',name='Move Renamed annotations up',exact=True).click()
+                        handle = row.get_by_role('button', name='Reorder Renamed annotations', exact=True)
+                        target = check.track_row('Map weights (primary map)')
+                        start, end = handle.bounding_box(), target.bounding_box()
+                        page.mouse.move(start['x']+7, start['y']+13)
+                        page.mouse.down()
+                        page.mouse.move(end['x']+20, end['y']+25, steps=8)
+                        page.mouse.up()
+                        page.wait_for_function("()=>['horizontal','vertical'].every(axis=>window.__hictBenchmark.manager().linearTrackManager.getVisibleTracksForAxis(axis)[1]?.name==='Renamed annotations')")
+                        handle.press('ArrowUp')
                         page.wait_for_function("()=>window.__hictBenchmark.manager().linearTrackManager.getTracksSnapshot()[0]?.name==='Renamed annotations'")
-                        page.evaluate("async()=>{const m=window.__hictBenchmark.manager().linearTrackManager;const t=m.getTracksSnapshot().find(t=>t.name==='Renamed annotations');await m.updateTrack(t.trackId,{name:'External annotation'});}")
-                        row=dialog.get_by_role('group',name='Track External annotation',exact=True);expect(row).to_be_visible()
-                        field=row.get_by_role('textbox',name='Track name for External annotation',exact=True);field.fill('Workspace annotations');field.press('Tab')
-                        expect(dialog.get_by_role('group',name='Track Workspace annotations',exact=True)).to_be_visible()
-                        dialog.get_by_label('Weights from',exact=True).select_option('PRIMARY')
-                        dialog.get_by_role('group',name='Track Map weights - Primary',exact=True).get_by_role('button',name='Remove',exact=True).click()
-                        button=dialog.get_by_role('button',name='Add weights',exact=True);expect(button).to_be_enabled();button.click()
-                        expect(dialog.get_by_role('group',name='Track Map weights - Primary',exact=True)).to_be_visible()
-                        assert len(json.loads(api.http('/tracks/list',{})))==3
-                    check.step('track-card-rename-visibility-axes-color-order-remove-and-live-updates',track_cards)
+                        old_id = row.get_attribute('data-track-id')
+                        page.evaluate("async id=>{const m=window.__hictBenchmark.manager().linearTrackManager;await m.updateTrack(id,{name:'External annotation'});}", old_id)
+                        check.rename_track('External annotation', 'Workspace annotations')
+                        row = check.track_row('Workspace annotations')
+                        row.get_by_role('button', name='Remove Workspace annotations', exact=True).click()
+                        expect(row).to_have_count(0)
+                        assert (data/'track-fixtures'/'repeats.bed').is_file()
+                        dialog.get_by_role('button', name='Undo', exact=True).click()
+                        expect(row).to_have_attribute('data-track-id', old_id)
+                        summary = json.loads(api.http('/tracks/list', {}))[0]
+                        assert summary['trackId'] == old_id and summary['color'] == '#16a34a'
+                    check.step('track-card-rename-visibility-axes-color-order-remove-undo-and-live-updates', track_cards)
                     def old_list():
                         hold_real_list()
                         try:
                             page.evaluate("async()=>{const m=window.__hictBenchmark.manager().linearTrackManager,t=m.getTracksSnapshot().find(t=>t.name==='Workspace annotations');await m.updateTrack(t.trackId,{name:'Newer annotations'});}")
-                            expect(dialog.get_by_role('group',name='Track Newer annotations',exact=True)).to_be_visible()
+                            expect(check.track_row('Newer annotations')).to_be_visible()
                             release_real_list()
-                            row=dialog.get_by_role('group',name='Track Newer annotations',exact=True);expect(row).to_be_visible()
-                            field=row.get_by_role('textbox',name='Track name for Newer annotations',exact=True);field.fill('Workspace annotations');field.press('Tab')
-                            expect(dialog.get_by_role('group',name='Track Workspace annotations',exact=True)).to_be_visible()
+                            row=check.track_row('Newer annotations');expect(row).to_be_visible()
+                            check.rename_track('Newer annotations', 'Workspace annotations')
+                            expect(check.track_row('Workspace annotations')).to_be_visible()
                         finally:release_real_list()
                     check.step('late-real-list-cannot-revert-a-newer-track-edit',old_list)
 
@@ -225,12 +347,12 @@ with h5py.File(sys.argv[1],'r+') as f:
                         layer_settings.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
                         page.wait_for_function("window.__hictBenchmark.manager().networkManager.requestManager.getNormalizationWeightsMode('PRIMARY')==='SQRT_COVERAGE'")
                         assert json.loads(api.http('/normalization/coverage/status', {'source': 'SECONDARY'}))['mode'] == 'FILE'
-                        check.settle();manager();dialog.get_by_label('Add track',exact=True).select_option('weights')
-                        expect(dialog.get_by_text('Square-root coverage weights from the selected map.',exact=False)).to_be_visible()
-                        expect(dialog.get_by_text('Coverage weights · Primary',exact=True)).to_be_visible()
+                        check.settle();manager()
+                        add_weights('PRIMARY', 'SQRT_COVERAGE')
+                        expect(check.track_row('Coverage weights (primary map)')).to_be_visible()
                         page.screenshot(path=str(out/'coverage-manager.png'))
                         values=json.loads(api.http('/tracks/query_1d',{'unit':'BP','startBP':0,'endBP':20,'widthPx':5,'bpResolution':4}))
-                        weight=next(t for t in values['tracks'] if t['trackId']==next(t['trackId'] for t in json.loads(api.http('/tracks/list',{})) if t['sourceFile']=='__internal__/cooler_weights/PRIMARY'))
+                        weight=next(t for t in values['tracks'] if t['trackId']==next(t['trackId'] for t in json.loads(api.http('/tracks/list',{})) if t['sourceFile']=='__internal__/cooler_weights/PRIMARY/SQRT_COVERAGE'))
                         raw=[[1,3,0,0,0],[3,0,7,0,0],[0,7,0,0,0],[0,0,0,0,0],[0,0,0,0,11]]
                         row_sums=[sum(row) for row in raw];total=sum(row_sums)
                         unscaled=sum(raw[i][j]/math.sqrt(row_sums[i]*row_sums[j]) for i in range(5) for j in range(5) if row_sums[i]>0 and row_sums[j]>0)
@@ -274,9 +396,10 @@ with h5py.File(sys.argv[1],'r+') as f:
                         expect(explanation).to_have_count(0)
                         page.wait_for_function("window.__hictBenchmark.manager().networkManager.requestManager.getNormalizationWeightsMode('PRIMARY')==='FILE'")
                         assert json.loads(api.http('/normalization/coverage/status', {'source': 'SECONDARY'}))['mode'] == 'SQRT_COVERAGE'
-                        check.settle();manager();dialog.get_by_label('Add track',exact=True).select_option('weights')
-                        expect(dialog.get_by_text('Stored Cooler weights from the selected map.',exact=False)).to_be_visible()
-                        expect(dialog.get_by_text('File weights · Primary',exact=True)).to_be_visible();close()
+                        check.settle();manager()
+                        expect(check.track_row('Map weights (primary map)').get_by_text('Normalization weights · from the map file', exact=True)).to_be_visible()
+                        expect(check.track_row('Coverage weights (primary map)').get_by_text('Normalization weights · computed coverage', exact=True)).to_be_visible()
+                        close()
                     check.step('weight-hints-and-records-identify-file-versus-computed-source',weight_sources)
                     def late_poll():
                         held=[];requests=[]
@@ -292,20 +415,18 @@ with h5py.File(sys.argv[1],'r+') as f:
                     check.step('closed-manager-does-not-start-a-late-polling-loop',late_poll)
                     def unavailable_weights():
                         page.evaluate("api=>window.__hictBenchmark.open('tiny-identity.hict.hdf5',api)",api.url);check.settle();manager()
-                        dialog.get_by_label('Add track',exact=True).select_option('weights')
-                        expect(dialog.get_by_role('button',name='Add weights',exact=True)).to_be_disabled()
+                        picker = check.weights_dialog()
+                        expect(picker.get_by_role('button',name='Add weights',exact=True)).to_be_disabled()
                         reason=page.evaluate('window.__hictBenchmark.manager().networkManager.requestManager.sourceCapabilities.PRIMARY.importedWeights.reason')
-                        assert reason;expect(dialog.get_by_text(reason,exact=True)).to_be_visible()
+                        assert reason;expect(picker.get_by_text(reason,exact=True)).to_be_visible()
                         assert json.loads(api.http('/tracks/list',{}))==[]
+                        picker.get_by_role('button', name='Cancel', exact=True).click()
                         close()
                     check.step('known-unavailable-source-weights-have-a-readable-reason',unavailable_weights)
                     def legacy_weights():
                         page.evaluate("api=>window.__hictBenchmark.open('legacy-unknown.hict.hdf5',api)",api.url);check.settle();manager()
-                        dialog.get_by_label('Add track',exact=True).select_option('weights')
-                        expect(dialog.get_by_role('button',name='Add weights',exact=True)).to_be_enabled()
-                        expect(dialog.get_by_text('Weight provenance is unknown for this file.',exact=False)).to_be_visible()
-                        dialog.get_by_role('button',name='Add weights',exact=True).click()
-                        expect(dialog.get_by_role('group',name='Track Map weights - Primary',exact=True)).to_be_visible()
+                        add_weights('PRIMARY')
+                        expect(check.track_row('Map weights (primary map)')).to_be_visible()
                         advanced = dialog.locator('details[data-advanced-id="tracks"]')
                         if advanced.get_attribute('open') is None:
                             advanced.locator(':scope > summary').click()

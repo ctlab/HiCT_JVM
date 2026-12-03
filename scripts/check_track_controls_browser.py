@@ -52,16 +52,6 @@ def main():
             dialog.wait_for(state="hidden")
             check.settle()
 
-        def browse(heading, filename):
-            dialog.get_by_role("button", name="Browse…", exact=True).click()
-            picker = page.get_by_role("dialog").filter(
-                has=page.get_by_role("heading", name=heading, exact=True)
-            )
-            picker.locator(".file-name-cell").get_by_text(
-                filename, exact=True
-            ).dblclick()
-            picker.wait_for(state="hidden")
-
         def query():
             return api(
                 "/tracks/query_1d",
@@ -79,7 +69,7 @@ def main():
             selected = [
                 track
                 for track in tracks
-                if track["sourceFile"] == "__internal__/cooler_weights/" + source
+                if track["sourceFile"] == "__internal__/cooler_weights/" + source + "/FILE"
             ]
             assert len(selected) == 1, tracks
             rendered = next(
@@ -129,16 +119,10 @@ def main():
 
         def add_track():
             open_manager()
-            expect(
-                dialog.get_by_role("button", name="Add file", exact=True)
-            ).to_be_disabled()
-            browse("Select 1D track file", bed.name)
-            dialog.get_by_placeholder("Optional", exact=True).fill(
-                "Release annotations"
-            )
             with page.expect_response("**/tracks/open") as response:
-                dialog.get_by_role("button", name="Add file", exact=True).click()
+                check.pick_track_file(bed.name)
             assert response.value.ok, response.value.text()
+            check.rename_track(bed.stem, "Release annotations")
             close_manager()
             tracks = api("/tracks/list")
             assert (
@@ -167,50 +151,57 @@ def main():
                     == ["Release annotations"]
                 )
             open_manager()
-            expect(
-                dialog.get_by_role('textbox',name='Track name for Release annotations',exact=True)
-            ).to_be_visible()
+            expect(check.track_row("Release annotations")).to_be_visible()
             results.append({"track": tracks[0], "feature": feature})
 
         def choose_weights(source):
             if not dialog.is_visible():
                 open_manager()
-            dialog.get_by_label('Add track',exact=True).select_option('weights')
-            dialog.get_by_label('Weights from',exact=True).select_option(source)
-            return dialog.get_by_role('button',name='Add weights',exact=True)
+            picker = check.weights_dialog()
+            picker.locator(f'input[value="{source}/FILE"]').check()
+            return picker.get_by_role('button', name='Add weights', exact=True)
 
         def remove_weights(source):
-            row=dialog.locator('.track-row').filter(has=page.get_by_role('textbox',name='Track name for Map weights - '+source.title(),exact=True))
-            row.get_by_role('button',name='Remove',exact=True).click()
+            name = 'Map weights (' + source.lower() + ' map)'
+            row = check.track_row(name)
+            row.get_by_role('button', name='Remove ' + name, exact=True).click()
             row.wait_for(state='hidden')
 
         def add_weights_with_delayed_response(source):
-            held=[];control=choose_weights(source)
-            def hold(route):held.append(route)
-            page.route('**/tracks/open_cooler_weights',hold)
+            held = []
+            control = choose_weights(source)
+            picker = page.get_by_role('dialog', name='Add normalization weights', exact=True)
+
+            def hold(route):
+                held.append(route)
+
+            page.route('**/tracks/open_cooler_weights', hold)
             try:
-                control.click();page.wait_for_timeout(100);assert len(held)==1,held
-                expect(control).to_be_disabled()
-                expect(dialog.get_by_label('Add track',exact=True)).to_be_disabled()
-                expect(dialog.get_by_label('Weights from',exact=True)).to_be_disabled()
-                expect(dialog.get_by_text('Adding track…',exact=True)).to_be_visible()
+                control.click()
+                page.wait_for_timeout(100)
+                assert len(held) == 1, held
+                expect(picker.get_by_role('button', name='Adding weights…', exact=True)).to_be_disabled()
+                expect(picker.locator(f'input[value="{source}/FILE"]')).to_be_disabled()
                 held.pop().continue_()
-                page.wait_for_function("""source=>window.__hictBenchmark.manager().linearTrackManager.getTracksSnapshot()
-                    .some(track=>track.sourceFile==='__internal__/cooler_weights/'+source)""",arg=source)
-                expect(dialog.get_by_label('Weights from',exact=True)).to_be_enabled()
-                expect(control).to_be_disabled()
-                expect(dialog.get_by_text('Already added.',exact=False)).to_be_visible()
+                picker.wait_for(state='hidden')
+                expect(check.track_row('Map weights (' + source.lower() + ' map)')).to_be_visible()
+                check.weights_dialog().locator(f'input[value="{source}/FILE"]').check()
+                expect(picker.get_by_role('button', name='Already added', exact=True)).to_be_disabled()
+                picker.get_by_role('button', name='Cancel', exact=True).click()
             finally:
-                for route in held:route.abort()
-                page.unroute('**/tracks/open_cooler_weights',hold)
+                for route in held:
+                    route.abort()
+                page.unroute('**/tracks/open_cooler_weights', hold)
 
         def primary_weights():
-            dialog.get_by_label('Add track',exact=True).select_option('weights')
-            expect(dialog.locator('#track-weight-source option[value=SECONDARY]')).to_be_disabled()
+            picker = check.weights_dialog()
+            expect(picker.get_by_text('Attach a secondary map first', exact=True)).to_be_visible()
+            expect(picker.locator('input[value="unattached"]')).to_be_disabled()
+            picker.get_by_role('button', name='Cancel', exact=True).click()
             add_weights_with_delayed_response('PRIMARY')
             results.append({'primaryWeights':weight_values('PRIMARY')})
             remove_weights('PRIMARY')
-            assert len(api('/tracks/list'))==1
+            assert len(api('/tracks/list')) == 1
 
         def backgrounds():
             check.advanced()
@@ -247,7 +238,7 @@ def main():
             add_weights_with_delayed_response("SECONDARY")
             page.wait_for_function(
                 """()=>window.__hictBenchmark.manager().linearTrackManager
-                .getTracksSnapshot().some(track=>track.sourceFile==='__internal__/cooler_weights/SECONDARY')"""
+                .getTracksSnapshot().some(track=>track.sourceFile==='__internal__/cooler_weights/SECONDARY/FILE')"""
             )
             results.append({"secondaryWeights": weight_values("SECONDARY")})
             remove_weights('SECONDARY')
@@ -255,8 +246,9 @@ def main():
             check.layer_row(secondary.name).get_by_title("Remove layer (the file is kept)", exact=True).click()
             expect(check.layer_row(secondary.name)).to_have_count(0)
             open_manager()
-            choose_weights('PRIMARY')
-            expect(dialog.locator('#track-weight-source option[value=SECONDARY]')).to_be_disabled()
+            picker = check.weights_dialog()
+            expect(picker.locator('input[value="unattached"]')).to_be_disabled()
+            picker.get_by_role('button', name='Cancel', exact=True).click()
             assert not api("/secondary/status")["attached"]
             assert len(api("/tracks/list")) == 1
 
@@ -308,7 +300,7 @@ def main():
                 assert failed.value.status == 503
                 expect(control).to_be_enabled()
                 expect(
-                    dialog.get_by_text("Adding track…", exact=True)
+                    page.get_by_text("Adding weights…", exact=True)
                 ).not_to_be_visible()
                 assert len(requests) == 1, requests
                 assert api("/tracks/list") == before
@@ -318,6 +310,8 @@ def main():
                     error == expected_error for error in check.errors
                 ), check.errors
                 check.errors.clear()
+                page.get_by_role("dialog", name="Add normalization weights", exact=True).get_by_role(
+                    "button", name="Cancel", exact=True).click()
             finally:
                 page.unroute("**/tracks/open_cooler_weights", reject)
             close_manager()

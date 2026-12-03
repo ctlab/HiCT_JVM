@@ -44,6 +44,7 @@ import org.broad.igv.bbfile.WigItem;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.NormalizationWeights;
 import ru.itmo.ctlab.hict.hict_library.assembly.SequenceDisplayAxis;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyBinGrid;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceLayout;
@@ -51,6 +52,7 @@ import ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDirection;
+import ru.itmo.ctlab.hict.hict_library.domain.ATUDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.BinCoordinateMapper;
 import ru.itmo.ctlab.hict.hict_library.domain.ContigDirection;
 import ru.itmo.ctlab.hict.hict_library.domain.ContigHideType;
@@ -235,17 +237,19 @@ public class Track1DManager implements AutoCloseable {
   public static final class PreparedTrack implements AutoCloseable {
     private final String filename, name, color;
     private final TrackType type;
-    private final List<String> warnings;
+    private List<String> warnings;
+    private final Long size;
     private TrackDataSource source;
 
     private PreparedTrack(String filename, String name, String color, TrackType type, TrackDataSource source,
-                          List<String> warnings) {
+                          List<String> warnings, Long size) {
       this.filename = filename;
       this.name = name;
       this.color = color;
       this.type = type;
       this.source = source;
       this.warnings = warnings;
+      this.size = size;
     }
 
     @Override public synchronized void close() {
@@ -277,7 +281,24 @@ public class Track1DManager implements AutoCloseable {
           + ". The track list was not changed."
       );
     }
-    return new PreparedTrack(relativeFilename, resolvedName, requestedColor, trackType, dataSource, report.warnings());
+    return new PreparedTrack(relativeFilename, resolvedName, requestedColor, trackType, dataSource, report.warnings(), fileSize(resolvedPath));
+  }
+
+  public void checkPreparedTrack(ChunkedFile file, PreparedTrack prepared) {
+    final TrackCompatibilityReport report;
+    synchronized (prepared) {
+      if (prepared.source == null) throw new java.util.concurrent.CancellationException("Track request closed");
+      report = describeCompatibility(file, prepared.filename, prepared.type, prepared.source);
+    }
+    if (report.getTotalNames() > 0 && report.getMatchedAnyNames() == 0) {
+      throw new IllegalArgumentException("None of the " + report.getTotalNames() +
+        " sequence names match this assembly (for example “" + report.getUnknownNames().getFirst() + "”).");
+    }
+    if (!report.getUnknownNames().isEmpty()) {
+      prepared.warnings = java.util.stream.Stream.concat(prepared.warnings.stream(),
+        java.util.stream.Stream.of(report.getMessage() + " " + String.join(", ", report.getUnknownNames())))
+        .toList();
+    }
   }
 
   public TrackSummary registerTrack(PreparedTrack candidate) {
@@ -293,8 +314,10 @@ public class Track1DManager implements AutoCloseable {
           candidate.source, BamRenderMode.COVERAGE, BigWigAggregationMode.MAX, false, true, 0, 1
         );
         this.tracks.put(trackId, state);
+        this.trackImportWarnings.put(trackId, candidate.warnings);
         candidate.source = null;
-        return state.toSummary().withImportWarnings(candidate.warnings);
+        this.trackFileSizes.put(trackId, candidate.size);
+        return summarize(state);
       }
     } finally {
       this.lock.writeLock().unlock();
@@ -309,18 +332,23 @@ public class Track1DManager implements AutoCloseable {
   public @NotNull TrackSummary openCoolerWeightsTrack(final String requestedName,
                                                       final String requestedColor,
                                                       final String requestedSource) {
+    return openCoolerWeightsTrack(requestedName, requestedColor, requestedSource, null);
+  }
+
+  public @NotNull TrackSummary openCoolerWeightsTrack(final String requestedName, final String requestedColor,
+                                                      final String requestedSource, final NormalizationWeights.Mode mode) {
     final var source = normalizeSourceName(requestedSource);
     final var trackId = "trk_" + this.trackCounter.incrementAndGet();
     final var resolvedName = (requestedName == null || requestedName.isBlank())
       ? ("SECONDARY".equals(source) ? "Cooler weights - Secondary" : "Cooler weights - Primary")
       : requestedName.trim();
     final var color = normalizeColor(requestedColor, colorForIndex((int) this.trackCounter.get() - 1));
-    final TrackDataSource dataSource = new CoolerWeightsTrackDataSource(source);
+    final TrackDataSource dataSource = new CoolerWeightsTrackDataSource(source, mode);
     final var state = new TrackState(
       trackId,
       resolvedName,
       TrackType.COOLER_WEIGHTS,
-      coolerWeightsSourceFile(source),
+      coolerWeightsSourceFile(source) + (mode == null ? "" : "/" + mode.name()),
       color,
       true,
       dataSource,
@@ -352,50 +380,55 @@ public class Track1DManager implements AutoCloseable {
         "Unsupported track format for " + relativeFilename + ". Supported: BED/VCF/GFF/GTF/BigWig/BAM."
       );
     }
-    final var sourceNameSet = buildSourceNameSet(chunkedFile, this.linkedFastaAliasesBySource);
-    final var assemblyNameSet = buildAssemblyNameSet(chunkedFile);
     final TrackDataSource dataSource = createDataSource(trackType, resolvedPath);
     try {
-      final var trackNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
-      trackNames.addAll(dataSource.sourceNames());
-      final int total = trackNames.size();
-      int matchedSource = 0;
-      int matchedAssembly = 0;
-      int matchedAny = 0;
-      final var unknownNames = new ArrayList<String>();
-      for (final var name : trackNames) {
-        final var inSource = sourceNameSet.contains(name);
-        final var inAssembly = assemblyNameSet.contains(name);
-        if (inSource) {
-          matchedSource++;
-        }
-        if (inAssembly) {
-          matchedAssembly++;
-        }
-        if (inSource || inAssembly) {
-          matchedAny++;
-        } else if (unknownNames.size() < 32) {
-          unknownNames.add(name);
-        }
-      }
-      final var status = resolveCompatibilityStatus(total, matchedAny);
-      final var recommendation = matchedSource >= matchedAssembly ? "SOURCE" : "ASSEMBLY";
-      final var message = buildCompatibilityMessage(trackType, total, matchedAny, unknownNames.size());
-      return new TrackCompatibilityReport(
-        relativeFilename,
-        trackType.name(),
-        status,
-        total,
-        matchedSource,
-        matchedAssembly,
-        matchedAny,
-        unknownNames,
-        recommendation,
-        message
-      );
+      return describeCompatibility(chunkedFile, relativeFilename, trackType, dataSource);
     } finally {
       closeDataSourceQuietly(dataSource);
     }
+  }
+
+  private TrackCompatibilityReport describeCompatibility(ChunkedFile chunkedFile, String relativeFilename,
+                                                         TrackType trackType, TrackDataSource dataSource) {
+    final var sourceNameSet = buildSourceNameSet(chunkedFile, this.linkedFastaAliasesBySource);
+    final var assemblyNameSet = buildAssemblyNameSet(chunkedFile);
+    final var trackNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+    trackNames.addAll(dataSource.sourceNames());
+    final int total = trackNames.size();
+    int matchedSource = 0;
+    int matchedAssembly = 0;
+    int matchedAny = 0;
+    final var unknownNames = new ArrayList<String>();
+    for (final var name : trackNames) {
+      final var inSource = sourceNameSet.contains(name);
+      final var inAssembly = assemblyNameSet.contains(name);
+      if (inSource) {
+        matchedSource++;
+      }
+      if (inAssembly) {
+        matchedAssembly++;
+      }
+      if (inSource || inAssembly) {
+        matchedAny++;
+      } else if (unknownNames.size() < 32) {
+        unknownNames.add(name);
+      }
+    }
+    final var status = resolveCompatibilityStatus(total, matchedAny);
+    final var recommendation = matchedSource >= matchedAssembly ? "SOURCE" : "ASSEMBLY";
+    final var message = buildCompatibilityMessage(trackType, total, matchedAny, unknownNames.size());
+    return new TrackCompatibilityReport(
+      relativeFilename,
+      trackType.name(),
+      status,
+      total,
+      matchedSource,
+      matchedAssembly,
+      matchedAny,
+      unknownNames,
+      recommendation,
+      message
+    );
   }
 
   /** Restore into an unpublished, empty manager without changing saved track IDs or order.
@@ -403,6 +436,7 @@ public class Track1DManager implements AutoCloseable {
    */
   public void restoreTrackDefinitions(final @NotNull List<TrackSummary> definitions) {
     final var prepared = new LinkedHashMap<String, TrackState>();
+    final var sizes = new HashMap<String, Long>();
     this.lock.writeLock().lock();
     try {
       if (!this.tracks.isEmpty()) throw new IllegalStateException("Session tracks require an empty candidate manager");
@@ -424,16 +458,22 @@ public class Track1DManager implements AutoCloseable {
         final var aggregation = BigWigAggregationMode.valueOf(saved.getAggregationMode());
         final TrackDataSource source;
         if (type == TrackType.COOLER_WEIGHTS) {
-          final String matrix;
-          if (COOLER_WEIGHTS_SOURCE_FILE.equals(saved.getSourceFile()) || COOLER_WEIGHTS_SOURCE_FILE_PRIMARY.equals(saved.getSourceFile())) matrix = "PRIMARY";
-          else if (COOLER_WEIGHTS_SOURCE_FILE_SECONDARY.equals(saved.getSourceFile())) matrix = "SECONDARY";
-          else throw new IllegalArgumentException("Invalid weights source for session track " + id);
-          source = new CoolerWeightsTrackDataSource(matrix);
+          final var parts = saved.getSourceFile().split("/", -1);
+          final var matrix = parts.length < 3 ? "PRIMARY" : parts[2];
+          if (!(matrix.equals("PRIMARY") || matrix.equals("SECONDARY")) || parts.length > 4 ||
+            !(saved.getSourceFile().equals(COOLER_WEIGHTS_SOURCE_FILE)
+              || saved.getSourceFile().equals(coolerWeightsSourceFile(matrix))
+              || parts.length == 4 && saved.getSourceFile().equals(coolerWeightsSourceFile(matrix) + "/" + parts[3]))) {
+            throw new IllegalArgumentException("Invalid weights source for session track " + id);
+          }
+          final var mode = parts.length == 4 ? NormalizationWeights.Mode.valueOf(parts[3]) : null;
+          source = new CoolerWeightsTrackDataSource(matrix, mode);
         } else {
           final var path = resolveDataPath(saved.getSourceFile());
           if (type == TrackType.UNSUPPORTED || TrackType.fromPath(path) != type)
             throw new IllegalArgumentException("Session track type does not match its file: " + id);
           source = createDataSource(type, path);
+          sizes.put(id, fileSize(path));
         }
         final var state = new TrackState(id, saved.getName(), type, saved.getSourceFile(), saved.getColor(),
           saved.isVisible(), source, renderMode, aggregation, saved.isLogScale(), saved.isRangeAuto(), saved.getRangeMin(), saved.getRangeMax());
@@ -442,6 +482,7 @@ public class Track1DManager implements AutoCloseable {
           throw new IllegalArgumentException("Session track rendering style changed: " + id);
       }
       this.tracks.putAll(prepared);
+      this.trackFileSizes.putAll(sizes);
       this.trackCounter.set(counter);
     } catch (RuntimeException | Error failure) {
       prepared.values().forEach(state -> closeDataSourceQuietly(state.dataSource()));
@@ -451,10 +492,29 @@ public class Track1DManager implements AutoCloseable {
     }
   }
 
+  private final Map<String, List<String>> trackImportWarnings = new HashMap<>();
+
+  private final Map<String, Long> trackFileSizes = new HashMap<>();
+
+  private static Long fileSize(Path path) {
+    try {
+      return Files.size(path);
+    } catch (IOException unreadable) {
+      return null;
+    }
+  }
+
+  private TrackSummary summarize(TrackState track) {
+    final var summary = track.toSummary().withImportWarnings(this.trackImportWarnings.getOrDefault(
+      track.trackId(), track.dataSource().importReport().warnings()));
+    summary.fileSizeBytes = this.trackFileSizes.get(track.trackId());
+    return summary;
+  }
+
   public @NotNull List<TrackSummary> listTracks() {
     try {
       this.lock.readLock().lock();
-      return this.tracks.values().stream().map(TrackState::toSummary).toList();
+      return this.tracks.values().stream().map(this::summarize).toList();
     } finally {
       this.lock.readLock().unlock();
     }
@@ -517,22 +577,74 @@ public class Track1DManager implements AutoCloseable {
         nextRangeMax
       );
       this.tracks.put(trackId, updated);
-      return updated.toSummary();
+      return summarize(updated);
     } finally {
       this.lock.writeLock().unlock();
     }
   }
 
+  private record RemovedTrack(TrackState track, int index) {}
+  private RemovedTrack removedTrack;
+
   public void removeTrack(final @NotNull String trackId) {
+    removeTrack(trackId, false);
+  }
+
+  public void removeTrack(final @NotNull String trackId, final boolean allowUndo) {
+    this.lock.writeLock().lock();
     try {
-      this.lock.writeLock().lock();
+      final int index = findTrackIndex(new ArrayList<>(this.tracks.values()), trackId);
       final var runtime = this.precomputeRuntimeByTrackId.remove(trackId);
       if (runtime != null) runtime.cancel();
       final var removed = this.tracks.remove(trackId);
-      if (removed != null) {
+      if (removed != null && allowUndo) {
+        discardRemovedTrack();
+        this.removedTrack = new RemovedTrack(removed, index);
+        final var pending = this.removedTrack;
+        java.util.concurrent.CompletableFuture.delayedExecutor(10, java.util.concurrent.TimeUnit.SECONDS)
+          .execute(() -> expireRemovedTrack(pending));
+      } else if (removed != null) {
+        this.trackImportWarnings.remove(trackId);
+        this.trackFileSizes.remove(trackId);
         closeDataSourceQuietly(removed.dataSource());
       }
       this.precomputedSeriesCache.keySet().removeIf(key -> key.trackId().equals(trackId));
+    } finally {
+      this.lock.writeLock().unlock();
+    }
+  }
+
+  private void expireRemovedTrack(RemovedTrack pending) {
+    this.lock.writeLock().lock();
+    try {
+      if (this.removedTrack == pending) discardRemovedTrack();
+    } finally {
+      this.lock.writeLock().unlock();
+    }
+  }
+
+  private void discardRemovedTrack() {
+    if (this.removedTrack != null) {
+      final var removed = this.removedTrack.track();
+      this.removedTrack = null;
+      this.trackImportWarnings.remove(removed.trackId());
+      this.trackFileSizes.remove(removed.trackId());
+      closeDataSourceQuietly(removed.dataSource());
+    }
+  }
+
+  public void undoRemoveTrack(final @NotNull String trackId) {
+    this.lock.writeLock().lock();
+    try {
+      final var previous = this.removedTrack;
+      if (previous == null || !trackId.equals(previous.track().trackId())) {
+        throw new IllegalArgumentException("The time to undo this removal has passed.");
+      }
+      final var entries = new ArrayList<>(this.tracks.values());
+      entries.add(Math.min(previous.index(), entries.size()), previous.track());
+      this.tracks.clear();
+      for (final var entry : entries) this.tracks.put(entry.trackId(), entry);
+      this.removedTrack = null;
     } finally {
       this.lock.writeLock().unlock();
     }
@@ -554,7 +666,7 @@ public class Track1DManager implements AutoCloseable {
       for (final var entry : entries) {
         this.tracks.put(entry.trackId(), entry);
       }
-      return this.tracks.values().stream().map(TrackState::toSummary).toList();
+      return this.tracks.values().stream().map(this::summarize).toList();
     } finally {
       this.lock.writeLock().unlock();
     }
@@ -577,6 +689,9 @@ public class Track1DManager implements AutoCloseable {
     }
     try {
       this.lock.writeLock().lock();
+      discardRemovedTrack();
+      this.trackImportWarnings.clear();
+      this.trackFileSizes.clear();
       this.tracks.values().forEach(track -> closeDataSourceQuietly(track.dataSource()));
       this.tracks.clear();
       this.precomputeRuntimeByTrackId.clear();
@@ -697,7 +812,7 @@ public class Track1DManager implements AutoCloseable {
             var file = resolveChunkedFileForTrack(primary, secondary, track);
             long resolution = file.getResolutionToIndex().containsKey(sourceBpResolution) ? sourceBpResolution
               : Arrays.stream(file.getResolutions()).filter(r -> r > 0).min().orElseThrow();
-            var bins = querySequenceWeights(primary,file,start,end,widthPx,resolution);
+            var bins = querySequenceWeights(primary, file, (CoolerWeightsTrackDataSource) track.dataSource(), start, end, widthPx, resolution);
             var render = new TrackRender(track.trackId(),track.name(),track.type().name(),track.color(),
               track.dataSource().renderStyle().name(),bins,bins.stream().mapToDouble(TrackBin::getValue).max().orElse(0),null);
             render.samplingBpResolution = resolution;
@@ -718,7 +833,8 @@ public class Track1DManager implements AutoCloseable {
     return result;
   }
 
-  private static List<TrackBin> querySequenceWeights(ChunkedFile primary, ChunkedFile file, long start, long end,
+  private static List<TrackBin> querySequenceWeights(ChunkedFile primary, ChunkedFile file,
+                                                     CoolerWeightsTrackDataSource weightsSource, long start, long end,
                                                      int width, long resolution) {
     var descriptor = ResolutionDescriptor.fromBpResolution(resolution,file);
     int order = descriptor.getResolutionOrderInArray();
@@ -759,7 +875,7 @@ public class Track1DManager implements AutoCloseable {
           last = Math.max(last, nativeBins[i++]);
         }
         var atus = file.matrixQueries().getATUsForRange(descriptor,first,last+1,false);
-        var weights = file.matrixQueries().weightsFor(atus,order);
+        var weights = weightsSource.weights(file, atus, order);
         for (int j = firstIndex; j < i; j++) {
           long local = from + j;
           double value = weights[Math.toIntExact(nativeBins[j]-first)];
@@ -1102,7 +1218,7 @@ public class Track1DManager implements AutoCloseable {
     if (to <= from) return result;
     if (track.dataSource() instanceof CoolerWeightsTrackDataSource) {
       final var atus = file.matrixQueries().getATUsForRange(descriptor, from, to, false);
-      final var weights = file.matrixQueries().weightsFor(atus, descriptor.getResolutionOrderInArray());
+      final var weights = ((CoolerWeightsTrackDataSource) track.dataSource()).weights(file, atus, descriptor.getResolutionOrderInArray());
       for (int i = 0; i < weights.length; i++)
         result[Math.toIntExact(from-start)+i] = Double.isFinite(weights[i]) ? Math.max(0,weights[i]) : 0;
       return result;
@@ -2178,6 +2294,11 @@ public class Track1DManager implements AutoCloseable {
     return "PRIMARY";
   }
 
+  public static boolean isSecondaryWeightsSource(String sourceFile) {
+    return sourceFile.equals(COOLER_WEIGHTS_SOURCE_FILE_SECONDARY)
+      || sourceFile.startsWith(COOLER_WEIGHTS_SOURCE_FILE_SECONDARY + "/");
+  }
+
   private static @NotNull String coolerWeightsSourceFile(final @NotNull String source) {
     return "SECONDARY".equals(source)
       ? COOLER_WEIGHTS_SOURCE_FILE_SECONDARY
@@ -2192,7 +2313,7 @@ public class Track1DManager implements AutoCloseable {
       case GFF_GTF -> InMemoryTrackDataSource.fromGffOrGtf(resolvedPath);
       case BIGWIG -> new BigWigTrackDataSource(resolvedPath);
       case BAM -> new BamTrackDataSource(resolvedPath);
-      case COOLER_WEIGHTS -> new CoolerWeightsTrackDataSource("PRIMARY");
+      case COOLER_WEIGHTS -> new CoolerWeightsTrackDataSource("PRIMARY", null);
       case UNSUPPORTED -> throw new IllegalStateException("Unexpected unsupported track type");
     };
   }
@@ -3775,6 +3896,7 @@ public class Track1DManager implements AutoCloseable {
         String generationFingerprint = null;
         long lineNo = 0L;
         while ((line = reader.readLine()) != null) {
+          if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
           lineNo++;
           if (line.startsWith(SequenceSearchGeneration.HEADER)) {
             try {
@@ -3928,6 +4050,7 @@ public class Track1DManager implements AutoCloseable {
         String line;
         long lineNo = 0L;
         while ((line = reader.readLine()) != null) {
+          if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
           lineNo++;
           if (line.isBlank() || line.startsWith("#")) {
             continue;
@@ -3966,6 +4089,7 @@ public class Track1DManager implements AutoCloseable {
         String line;
         long lineNo = 0L;
         while ((line = reader.readLine()) != null) {
+          if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
           lineNo++;
           if (line.isBlank() || line.startsWith("#")) {
             continue;
@@ -4322,8 +4446,20 @@ public class Track1DManager implements AutoCloseable {
   private static final class CoolerWeightsTrackDataSource implements TrackDataSource {
     private final @NotNull String source;
 
-    private CoolerWeightsTrackDataSource(final @NotNull String source) {
+    private final NormalizationWeights.Mode mode;
+
+    private CoolerWeightsTrackDataSource(final @NotNull String source, NormalizationWeights.Mode mode) {
       this.source = normalizeSourceName(source);
+      this.mode = mode;
+    }
+
+    private double[] weights(ChunkedFile file, List<ATUDescriptor> atus, int resolutionOrder) {
+      if (this.mode == null) return file.matrixQueries().weightsFor(atus, resolutionOrder);
+      final var prepared = file.getNormalizationWeights().prepared();
+      if (this.mode == NormalizationWeights.Mode.SQRT_COVERAGE && prepared == null) {
+        throw new IllegalStateException("Prepare square-root coverage for this map to display its weights.");
+      }
+      return file.matrixQueries().weightsFor(atus, resolutionOrder, new NormalizationWeights.Snapshot(this.mode, prepared));
     }
 
     private @NotNull String source() {
@@ -4376,7 +4512,7 @@ public class Track1DManager implements AutoCloseable {
       final long[] counts = new long[bucketCount];
 
       // The same weights a tile would apply: the file's, or the computed coverage when that is selected.
-      final var queryWeights = chunkedFile.matrixQueries().weightsFor(atus, resolutionOrder);
+      final var queryWeights = weights(chunkedFile, atus, resolutionOrder);
       long pxCursor = queryStartPx;
       for (final double weight : queryWeights) {
         accumulateCoolerWeightValue(pxCursor, weight, queryStartPx, bucketSpan, maxValues, counts);
@@ -5515,6 +5651,8 @@ public class Track1DManager implements AutoCloseable {
     private final double rangeMax;
     /** Records skipped or corrected while reading the file. Empty when nothing was changed. */
     private @NotNull List<String> importWarnings = List.of();
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Long fileSizeBytes;
 
     @NotNull TrackSummary withImportWarnings(final @NotNull List<String> warnings) {
       this.importWarnings = List.copyOf(warnings);

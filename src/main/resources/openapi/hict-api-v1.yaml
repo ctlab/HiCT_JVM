@@ -1718,7 +1718,7 @@ paths:
           description: Track summary
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/GenericMap' }
+              schema: { $ref: '#/components/schemas/TrackSummary' }
   /tracks/open_cooler_weights:
     post:
       tags: [Tracks]
@@ -1734,7 +1734,7 @@ paths:
           description: Track summary
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/GenericMap' }
+              schema: { $ref: '#/components/schemas/TrackSummary' }
   /examples/catalog:
     post:
       tags: [Files]
@@ -1998,7 +1998,7 @@ paths:
             application/json:
               schema:
                 type: array
-                items: { $ref: '#/components/schemas/GenericMap' }
+                items: { $ref: '#/components/schemas/TrackSummary' }
   /tracks/update:
     post:
       tags: [Tracks]
@@ -2014,17 +2014,18 @@ paths:
           description: Updated track summary
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/GenericMap' }
+              schema: { $ref: '#/components/schemas/TrackSummary' }
   /tracks/remove:
     post:
       tags: [Tracks]
-      summary: Remove opened track
+      summary: Remove an opened track or undo its most recent removal
+      description: The most recent removal made with remove_with_undo is reversible for ten seconds. The source file is kept.
       operationId: removeTrack
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/TrackIdRequest' }
+            schema: { $ref: '#/components/schemas/TrackRemoveRequest' }
       responses:
         '200':
           description: Remove status
@@ -2048,7 +2049,7 @@ paths:
             application/json:
               schema:
                 type: array
-                items: { $ref: '#/components/schemas/GenericMap' }
+                items: { $ref: '#/components/schemas/TrackSummary' }
   /tracks/precompute/status:
     post:
       tags: [Tracks]
@@ -3233,12 +3234,14 @@ components:
           type: string
           enum: [file, directory]
         symbolicLink: { type: boolean }
+        trackRejection: { type: string, description: Why this file is unavailable in the track picker }
     ListDirectoryRequest:
       type: object
       properties:
         directory:
           type: string
           description: Relative directory path under DATA_DIR. Empty or omitted means DATA_DIR root.
+        trackPicker: { type: boolean, default: false, description: Include inexpensive index and readability checks for tracks }
 
     OpenFileRequest:
       type: object
@@ -3975,12 +3978,18 @@ components:
         filename: { type: string }
         name: { type: string }
         color: { type: string, description: CSS color string }
+        checkCompatibility: { type: boolean, default: false, description: Reject tracks that contain sequence names but none that match the open assembly }
       required: [filename]
     OpenCoolerWeightsTrackRequest:
       type: object
       properties:
         name: { type: string }
         color: { type: string }
+        source: { type: string, enum: [PRIMARY, SECONDARY], default: PRIMARY }
+        mode:
+          type: string
+          enum: [FILE, SQRT_COVERAGE]
+          description: Use explicit file weights or prepared coverage without changing map normalization. Omit to follow map normalization.
     ProbeTrackRequest:
       type: object
       properties:
@@ -3997,6 +4006,33 @@ components:
         aggregationMode: { type: string }
         logScale: { type: boolean }
       required: [trackId]
+    TrackRemoveRequest:
+      type: object
+      properties:
+        trackId: { type: string }
+        action: { type: string, enum: [remove, remove_with_undo, undo_remove], default: remove }
+      required: [trackId]
+    TrackSummary:
+      type: object
+      properties:
+        trackId: { type: string }
+        name: { type: string }
+        type: { type: string }
+        sourceFile: { type: string }
+        color: { type: string }
+        visible: { type: boolean }
+        featureCount: { type: integer, format: int64 }
+        renderStyle: { type: string }
+        renderMode: { type: string }
+        aggregationMode: { type: string }
+        logScale: { type: boolean }
+        rangeAuto: { type: boolean }
+        rangeMin: { type: number }
+        rangeMax: { type: number }
+        importWarnings:
+          type: array
+          items: { type: string }
+        fileSizeBytes: { type: integer, format: int64 }
     TrackIdRequest:
       type: object
       properties:

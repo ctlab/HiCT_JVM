@@ -100,6 +100,7 @@ public final class RequestTaskScheduler implements AutoCloseable {
   public enum CancellationDomain {
     TILE,
     TRACK,
+    TRACK_OPEN,
     EXPORT
   }
 
@@ -285,7 +286,8 @@ public final class RequestTaskScheduler implements AutoCloseable {
       // Registration can race with bumpGeneration's scan of older tasks.
       if (generationSnapshot != currentGeneration(domain)) futureTask.cancel(true);
     }
-    if (domain == CancellationDomain.TILE || domain == CancellationDomain.EXPORT) {
+    if (domain == CancellationDomain.TILE || domain == CancellationDomain.EXPORT
+      || domain == CancellationDomain.TRACK_OPEN) {
       ctx.response().closeHandler(ignored -> {
         if (futureTask.cancel(true)) pool.remove(futureTask);
       });

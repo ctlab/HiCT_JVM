@@ -103,8 +103,8 @@ def main():
                 assert len(tracks) == before + 1, 'Result retry duplicated a track'
                 track = tracks[-1]
                 assert track['visible'] and track['name'].startswith('Sequence search ('), tracks
-                page.get_by_role('button', name=f"Hide {track['name']} horizontally", exact=True).last.wait_for()
-                page.get_by_role('button', name=f"Hide {track['name']} vertically", exact=True).last.wait_for()
+                page.get_by_role('button', name=f"Columns for {track['name']}", exact=True).last.wait_for()
+                page.get_by_role('button', name=f"Rows for {track['name']}", exact=True).last.wait_for()
                 jobs = page.request.post(args.api + '/sequence/jobs/list', data={}).json()
                 job = next(j for j in jobs if j['jobId'] == job_id)
                 assert job['outputFile'] == track['sourceFile']

@@ -219,6 +219,30 @@ class BrowserCheck:
             picker.locator(".file-name-cell").get_by_text(filename, exact=True).dblclick()
         return response.value
 
+    def track_picker(self):
+        self.page.get_by_role("button", name="Add tracks…", exact=True).click()
+        return self.page.get_by_role("dialog", name="Add tracks", exact=True)
+
+    def pick_track_file(self, filename):
+        picker = self.track_picker()
+        picker.locator(".file-name-cell").get_by_text(filename, exact=True).dblclick()
+        picker.wait_for(state="hidden")
+
+    def track_row(self, name):
+        return self.page.get_by_role("group", name="Track " + name, exact=True)
+
+    def rename_track(self, old, new):
+        row = self.track_row(old)
+        row.press("F2")
+        field = row.get_by_role("textbox", name="Track name for " + old, exact=True)
+        field.fill(new)
+        field.press("Enter")
+        self.track_row(new).wait_for()
+
+    def weights_dialog(self):
+        self.page.get_by_role("button", name="Add weights…", exact=True).click()
+        return self.page.get_by_role("dialog", name="Add normalization weights", exact=True)
+
     def choose_file(self, filename):
         dialog = self.page.locator(".modal.show").last
         table_cell = dialog.locator(".file-name-cell").get_by_text(filename, exact=True)

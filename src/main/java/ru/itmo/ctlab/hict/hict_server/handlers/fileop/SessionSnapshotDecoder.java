@@ -66,7 +66,8 @@ public final class SessionSnapshotDecoder {
       if (type.equals("COOLER_WEIGHTS")) {
         String reference = choice(track, "sourceReference", path, "PRIMARY", "SECONDARY");
         if (reference.equals("SECONDARY") && secondary == null) fail(path + ".sourceReference", "secondary source is missing");
-        if (!(file.equals("__internal__/cooler_weights/" + reference)
+        final var prefix = "__internal__/cooler_weights/" + reference;
+        if (!(file.equals(prefix) || file.equals(prefix + "/FILE") || file.equals(prefix + "/SQRT_COVERAGE")
             || (reference.equals("PRIMARY") && file.equals("__internal__/cooler_weights"))))
           fail(path + ".sourceFile", "inconsistent virtual source");
       } else fingerprint(object(track, "fileFingerprint", path), path + ".fileFingerprint");

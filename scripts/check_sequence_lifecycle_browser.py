@@ -143,12 +143,12 @@ class OverlayFixture { public static void main(String[] a) {
         def track_axis_visibility():
             assert search_track_id
             name = 'Sequence search (1 matches)'
-            page.get_by_role('button', name=f'Hide {name} horizontally', exact=True).click()
+            page.get_by_role('button', name=f'Columns for {name}', exact=True).click()
             hidden = page.evaluate("trackId => window.__hictBenchmark.manager().linearTrackManager.isTrackVisibleOnAxis(trackId, 'horizontal')", search_track_id)
             assert not hidden
             check.menu('View', '1D tracks…')
             dialog = page.get_by_role('dialog').filter(has=page.get_by_role('heading', name='1D tracks', exact=True))
-            dialog.get_by_role('button', name=f'Show {name} horizontally', exact=True).click()
+            dialog.get_by_role('button', name=f'Columns for {name}', exact=True).click()
             restored = page.evaluate("trackId => window.__hictBenchmark.manager().linearTrackManager.isTrackVisibleOnAxis(trackId, 'horizontal')", search_track_id)
             assert restored
             dialog.get_by_role('button', name='Close', exact=True).click()

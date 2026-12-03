@@ -27,6 +27,7 @@ package ru.itmo.ctlab.hict.hict_server.handlers.fileop;
 import ch.systemsx.cisd.hdf5.HDF5Factory;
 
 import ru.itmo.ctlab.hict.hict_server.dto.RequestJson;
+import ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO;
 
 import ru.itmo.ctlab.hict.hict_server.NoOpenFileException;
 
@@ -449,7 +450,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
           String.valueOf(map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY)),
           renderPipeline.toJson(customLayers),
           new io.vertx.core.json.JsonArray(tracks == null ? java.util.List.of() : tracks.getTrack1DManager().listTracks()
-            .stream().map(io.vertx.core.json.JsonObject::mapFrom).toList()),
+            .stream().map(SessionSnapshotDTO::trackDefinition).toList()),
           workspace == null ? new io.vertx.core.json.JsonObject() : workspace.snapshot(),
           SessionVisualizationCodec.encode(visualization.getSimpleVisualizationOptions()));
         if (verify && !(fingerprintFiles && verifyTracks)) {
@@ -461,7 +462,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
           final var ids = definitions.stream().map(Track1DManager.TrackSummary::getTrackId).collect(java.util.stream.Collectors.toSet());
           ru.itmo.ctlab.hict.hict_server.handlers.tiles.SessionGraphValidator.validate(snapshot.renderPipeline(), ids);
           for (var definition : definitions) {
-            if ("COOLER_WEIGHTS".equals(definition.getType()) && definition.getSourceFile().endsWith("/SECONDARY") && secondary == null)
+            if ("COOLER_WEIGHTS".equals(definition.getType()) && Track1DManager.isSecondaryWeightsSource(definition.getSourceFile()) && secondary == null)
               throw new IllegalArgumentException("Session weights track references missing secondary source");
           }
           if (!(verify && fingerprintFiles)) {
@@ -469,7 +470,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
             final var processed = (ShareableWrappers.PathWrapper) map.get("processedDirectory");
             try (var candidateTracks = new Track1DManager(dataDirectory, processed == null ? dataDirectory.resolve("processed") : processed.getPath())) {
               candidateTracks.restoreTrackDefinitions(definitions);
-              final var restored = new io.vertx.core.json.JsonArray(candidateTracks.listTracks().stream().map(io.vertx.core.json.JsonObject::mapFrom).toList());
+              final var restored = new io.vertx.core.json.JsonArray(candidateTracks.listTracks().stream().map(SessionSnapshotDTO::trackDefinition).toList());
               if (!restored.equals(snapshot.tracks())) throw new IllegalArgumentException("Session track definitions cannot be restored without changes");
             }
           }
@@ -482,7 +483,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
             final var track = snapshot.tracks().getJsonObject(i);
             final var filename = track.getString("sourceFile");
             if ("COOLER_WEIGHTS".equals(track.getString("type"))) {
-              final var source = filename.endsWith("/SECONDARY") ? ASSEMBLY_SOURCE_SECONDARY : ASSEMBLY_SOURCE_PRIMARY;
+              final var source = Track1DManager.isSecondaryWeightsSource(filename) ? ASSEMBLY_SOURCE_SECONDARY : ASSEMBLY_SOURCE_PRIMARY;
               if (ASSEMBLY_SOURCE_SECONDARY.equals(source) && secondary == null)
                 throw new IllegalStateException("Secondary weights track has no attached source");
               track.put("sourceReference", source);

@@ -149,7 +149,7 @@ public class FSHandlersHolder extends HandlersHolder {
             : new JsonObject();
           final var directory = request.getString("directory", "");
           final var dataDirectory = dataDirectory();
-          return listDirectoryEntries(dataDirectory, directory);
+          return listDirectoryEntries(dataDirectory, directory, request.getBoolean("trackPicker", false));
         },
         entries -> ctx.response().putHeader("content-type", "application/json").end(Json.encode(entries))
       );
@@ -366,7 +366,7 @@ public class FSHandlersHolder extends HandlersHolder {
   }
 
   private static @NotNull List<FileEntry> listDirectoryEntries(final @NotNull Path dataDirectory,
-                                                               final String requestedDirectory) {
+                                                               final String requestedDirectory, final boolean trackPicker) {
     final var normalizedDataDirectory = dataDirectory.normalize().toAbsolutePath();
     final var cleanRequestedDirectory = requestedDirectory == null ? "" : requestedDirectory.strip();
     final var directory = cleanRequestedDirectory.isBlank()
@@ -392,7 +392,7 @@ public class FSHandlersHolder extends HandlersHolder {
           final var target = attrs.isSymbolicLink() ? Files.readAttributes(path, BasicFileAttributes.class) : attrs;
           if (target.isDirectory() || target.isRegularFile()) {
             entries.add(toDetailedFileEntry(normalizedDataDirectory, path, target.isDirectory() ? "directory" : "file",
-              attrs.isSymbolicLink(), target));
+              attrs.isSymbolicLink(), target, trackPicker && target.isRegularFile() ? trackPickerRejection(path) : null));
           }
         } catch (IOException ex) {
           log.debug("Skipping unreadable directory entry: {}", path, ex);
@@ -445,18 +445,18 @@ public class FSHandlersHolder extends HandlersHolder {
                                                         final @NotNull java.nio.file.Path path) {
     try {
       final var attrs = Files.readAttributes(path, BasicFileAttributes.class);
-      return toDetailedFileEntry(dataDirectory, path, attrs.isDirectory() ? "directory" : "file", Files.isSymbolicLink(path), attrs);
+      return toDetailedFileEntry(dataDirectory, path, attrs.isDirectory() ? "directory" : "file", Files.isSymbolicLink(path), attrs, null);
     } catch (IOException ignored) {
-      return toDetailedFileEntry(dataDirectory, path, "file", Files.isSymbolicLink(path), null);
+      return toDetailedFileEntry(dataDirectory, path, "file", Files.isSymbolicLink(path), null, null);
     }
   }
 
-  private static FileEntry toDetailedFileEntry(Path root, Path path, String type, boolean symlink, BasicFileAttributes attrs) {
+  private static FileEntry toDetailedFileEntry(Path root, Path path, String type, boolean symlink, BasicFileAttributes attrs, String trackRejection) {
     final var name = path.getFileName().toString();
     final var dot = name.lastIndexOf('.');
     return new FileEntry(root.relativize(path).toString(), name, attrs == null ? -1L : attrs.size(),
       attrs == null ? 0L : attrs.lastModifiedTime().toMillis(), dot < 0 ? "" : name.substring(dot).toLowerCase(java.util.Locale.ROOT),
-      type, symlink);
+      type, symlink, trackRejection);
   }
 
   private record FileEntry(@NotNull String path,
@@ -465,7 +465,35 @@ public class FSHandlersHolder extends HandlersHolder {
                            long modifiedAtMs,
                            @NotNull String extension,
                            @NotNull String type,
-                           boolean symbolicLink) {
+                           boolean symbolicLink,
+                           @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                           String trackRejection) {
+  }
+
+  private static String trackPickerRejection(Path path) {
+    final var name = path.getFileName().toString().toLowerCase(java.util.Locale.ROOT);
+    if (name.endsWith(".bam")) {
+      return htsjdk.samtools.SamFiles.findIndex(path) == null ? "Needs .bai index" : null;
+    }
+    final boolean bigWig = name.endsWith(".bw") || name.endsWith(".bigwig");
+    final boolean vcf = name.endsWith(".vcf") || name.endsWith(".vcf.gz");
+    if (!bigWig && !vcf) return null;
+    try (final var input = Files.newInputStream(path)) {
+      if (bigWig) {
+        final var magic = input.readNBytes(Integer.BYTES);
+        if (magic.length != Integer.BYTES) return "Cannot read BigWig";
+        final int signature = java.nio.ByteBuffer.wrap(magic).getInt();
+        return signature == 0x888ffc26 || Integer.reverseBytes(signature) == 0x888ffc26 ? null : "Cannot read BigWig";
+      }
+      if (name.endsWith(".gz")) {
+        try (final var compressed = new java.util.zip.GZIPInputStream(input)) {
+          return compressed.read() < 0 ? "Cannot read VCF" : null;
+        }
+      }
+      return input.read() < 0 ? "Cannot read VCF" : null;
+    } catch (IOException unreadable) {
+      return bigWig ? "Cannot read BigWig" : "Cannot read VCF";
+    }
   }
 
   private @NotNull MatrixConversionCacheManager cacheManager() {

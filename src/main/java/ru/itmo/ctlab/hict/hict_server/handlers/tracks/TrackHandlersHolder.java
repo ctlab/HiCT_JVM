@@ -37,6 +37,7 @@ import lombok.NonNull;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.NormalizationWeights;
 import ru.itmo.ctlab.hict.hict_library.domain.QueryLengthUnit;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
@@ -96,6 +97,7 @@ public class TrackHandlersHolder extends HandlersHolder {
       if (scheduler == null) return;
       final var request = RequestJson.requireObject(ctx);
       final var filename = RequestJson.requireString(request, "filename");
+      final boolean checkCompatibility = request.getBoolean("checkCompatibility", false);
       final var name = RequestJson.optionalString(request, "name", null);
       final var color = RequestJson.optionalString(request, "color", null);
       final var map = vertx.sharedData().<String, Object>getLocalMap("hict_server");
@@ -113,7 +115,8 @@ public class TrackHandlersHolder extends HandlersHolder {
           throw new NoOpenFileException("Open a map before adding tracks");
         }
         return new OpenTrackContext(file.getChunkedFile(), tracks.getTrack1DManager());
-      }, captured -> scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.TRACK, null, () -> {
+      }, captured -> scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.TRACK,
+        RequestTaskScheduler.CancellationDomain.TRACK_OPEN, () -> {
         final var prepared = captured.manager().prepareTrack(filename, name, color);
         candidate.set(prepared);
         if (ended.get()) {
@@ -128,6 +131,13 @@ public class TrackHandlersHolder extends HandlersHolder {
             !(map.get("Track1DManager") instanceof ShareableWrappers.Track1DManagerWrapper tracks) ||
             tracks.getTrack1DManager() != captured.manager()) {
             throw new IllegalStateException("The open map changed while the track was loading. Add it again.");
+          }
+          if (ended.get() || ctx.response().closed()) {
+            throw new java.util.concurrent.CancellationException("Track request closed");
+          }
+          if (checkCompatibility) captured.manager().checkPreparedTrack(captured.file(), prepared);
+          if (ended.get() || ctx.response().closed()) {
+            throw new java.util.concurrent.CancellationException("Track request closed");
           }
           final var summary = captured.manager().registerTrack(prepared);
           captured.manager().startPrecompute(captured.file(), summary.getTrackId(), false);
@@ -148,6 +158,8 @@ public class TrackHandlersHolder extends HandlersHolder {
       final var request = ctx.body() == null ? null : ctx.body().asJsonObject();
       final @NotNull @NonNull LocalMap<String, Object> map = this.vertx.sharedData().getLocalMap("hict_server");
       final var source = request == null ? "PRIMARY" : normalizeSource(request.getString("source"));
+      final var requestedMode = request == null ? null : request.getString("mode");
+      final var mode = requestedMode == null ? null : NormalizationWeights.Mode.valueOf(requestedMode);
       final var primaryChunkedFile = extractChunkedFile(map, ctx);
       if (primaryChunkedFile == null) {
         return;
@@ -162,10 +174,15 @@ public class TrackHandlersHolder extends HandlersHolder {
         RequestTaskScheduler.RequestPriority.ASSEMBLY,
         null,
         () -> {
+          final var weightFile = "SECONDARY".equals(source) ? secondaryChunkedFile : primaryChunkedFile;
+          if (mode == NormalizationWeights.Mode.SQRT_COVERAGE && weightFile.getNormalizationWeights().prepared() == null) {
+            throw new IllegalArgumentException("Prepare square-root coverage for this map first.");
+          }
           final var summary = manager.openCoolerWeightsTrack(
             request == null ? null : request.getString("name"),
             request == null ? null : request.getString("color"),
-            source
+            source,
+            mode
           );
           manager.startPrecompute(primaryChunkedFile, secondaryChunkedFile, summary.getTrackId(), false);
           return summary;
@@ -282,8 +299,18 @@ public class TrackHandlersHolder extends HandlersHolder {
         RequestTaskScheduler.RequestPriority.ASSEMBLY,
         null,
         () -> {
-          manager.removeTrack(trackId);
-          return Map.of("status", "removed", "trackId", trackId);
+          final String action = request.getString("action", "remove");
+          return switch (action) {
+            case "remove", "remove_with_undo" -> {
+              manager.removeTrack(trackId, "remove_with_undo".equals(action));
+              yield Map.of("status", "removed", "trackId", trackId);
+            }
+            case "undo_remove" -> {
+              manager.undoRemoveTrack(trackId);
+              yield Map.of("status", "restored", "trackId", trackId);
+            }
+            default -> throw new IllegalArgumentException("Unknown track removal action");
+          };
         },
         response -> ctx.response()
           .putHeader("content-type", "application/json")

@@ -277,20 +277,8 @@ def main():
                     expect(check.layer_row(secondary)).to_be_visible()
                     check.menu("View","1D tracks…")
                     dialog=page.get_by_role("dialog",name="1D tracks",exact=True)
-                    dialog.get_by_role("button", name="Browse…", exact=True).click()
-                    picker = page.get_by_role(
-                        "dialog", name="Select 1D track file", exact=True
-                    )
-                    picker.locator(".file-name-cell").get_by_text(
-                        "annotations.bed", exact=True
-                    ).dblclick()
-                    picker.wait_for(state="hidden")
-                    dialog.get_by_role("button", name="Add file", exact=True).click()
-                    expect(
-                        dialog.get_by_role(
-                            "textbox", name="Track name for annotations.bed", exact=True
-                        )
-                    ).to_be_visible()
+                    check.pick_track_file("annotations.bed")
+                    expect(check.track_row("annotations")).to_be_visible()
                     dialog.get_by_role("button", name="Close", exact=True).click()
                     dialog.wait_for(state="hidden")
                     check.layer_row(primary).locator(".thumb").click()

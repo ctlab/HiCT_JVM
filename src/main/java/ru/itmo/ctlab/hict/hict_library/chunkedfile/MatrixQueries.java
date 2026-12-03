@@ -325,6 +325,11 @@ public class MatrixQueries {
     return flattenWeights(atus, this.chunkedFile.getNormalizationWeights().snapshot(), resolutionOrder);
   }
 
+  public double @NotNull [] weightsFor(final @NotNull List<@NotNull ATUDescriptor> atus, final int resolutionOrder,
+                                       final @NotNull NormalizationWeights.Snapshot weights) {
+    return flattenWeights(atus, weights, resolutionOrder);
+  }
+
   /** Source identities aligned to an output axis, including its leading/trailing zero padding. */
   public SourceBinProvenance sourceBinProvenance(ResolutionDescriptor resolution, long start, long end,
                                                 boolean excludeHiddenContigs) {

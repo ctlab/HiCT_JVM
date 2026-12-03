@@ -85,12 +85,18 @@ def main():
 
             menu('View', '1D tracks…')
             tracks = page.get_by_role('dialog').filter(has=page.get_by_role('heading', name='1D tracks', exact=True))
-            tracks.get_by_role('button', name='Browse…', exact=True).first.click()
-            choose(page.get_by_role('dialog').last, args.track)
+            tracks.get_by_role('button', name='Add tracks…', exact=True).click()
+            picker = page.get_by_role('dialog', name='Add tracks', exact=True)
             reason = 'The track contains a malformed interval.'
             force_failure('/tracks/open', reason)
-            tracks.get_by_role('button', name='Add file', exact=True).click()
-            check_toast(reason, 'Add track')
+            picker.locator('.file-name-cell').get_by_text(args.track, exact=True).dblclick()
+            failed = tracks.get_by_role('group', name='Track ' + args.track, exact=True)
+            expect(failed.get_by_role('status')).to_contain_text(reason)
+            failed.get_by_role('button', name='Error details for ' + args.track).click()
+            details = page.get_by_role('dialog', name=args.track, exact=True)
+            expect(details.get_by_text(reason, exact=True)).to_be_visible()
+            details.get_by_role('button', name='Close', exact=True).click()
+            checks.append('Add track')
             page.unroute('**/tracks/open')
             tracks.get_by_role('button', name='Close', exact=True).click()
 

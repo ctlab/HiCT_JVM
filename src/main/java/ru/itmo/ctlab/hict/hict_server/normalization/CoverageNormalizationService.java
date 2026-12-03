@@ -147,6 +147,17 @@ public final class CoverageNormalizationService {
     }
   }
 
+  /** Restore a saved track's weights without selecting them for map tiles or starting an expensive scan. */
+  public static void restoreCached(ChunkedFile file, Path processedDirectory) {
+    try {
+      CoverageWeightsBuilder.requireWithinBudget(file, CoverageWeightsBuilder.DEFAULT_BUDGET_BYTES);
+      final var prepared = CoverageCache.read(processedDirectory, CoverageCache.key(file), CoverageCache.expectedBins(file));
+      if (prepared != null) file.getNormalizationWeights().publish(prepared);
+    } catch (IOException | IllegalStateException unavailable) {
+      log.warn("Saved coverage for {} could not be restored: {}", file.getHdfFilePath().getFileName(), unavailable.getMessage());
+    }
+  }
+
   public void invalidateForMapChange() {
     synchronized (lock) {
       cancelFlag.set(true);

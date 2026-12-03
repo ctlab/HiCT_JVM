@@ -4,6 +4,7 @@ import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.AssemblyInfoDTO;
+import ru.itmo.ctlab.hict.hict_server.tracks.Track1DManager;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -22,6 +23,13 @@ public record SessionSnapshotDTO(int snapshotVersion, boolean assemblyVerified, 
                             JsonObject workspace, JsonObject visualizationOptions) {
     this(snapshotVersion, assemblyVerified, filesFingerprinted, tracksVerified, primary, secondary,
       assemblySource, renderPipeline, tracks, workspace, visualizationOptions, new JsonArray());
+  }
+
+  public static JsonObject trackDefinition(Track1DManager.TrackSummary track) {
+    final var definition = JsonObject.mapFrom(track);
+    definition.remove("fileSizeBytes");
+    definition.put("importWarnings", new JsonArray());
+    return definition;
   }
 
   public static JsonObject source(ChunkedFile file, String filename, String fastaFilename) {
