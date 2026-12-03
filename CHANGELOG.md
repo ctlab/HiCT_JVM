@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Skip layout work in empty 1D track panels when panning and zooming.
+
 - Wait for in-flight browser tile requests to finish before measuring live colour gestures.
 
 - Collect more matched tile timings when a zoom draws few new tiles while keeping the existing reversal latency limits.
