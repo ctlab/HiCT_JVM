@@ -336,8 +336,12 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
         def reverse_scaffold():
             page.evaluate("""([start, end]) => window.__hictBenchmark.manager()
                 .viewAndLayersManager.selectEntityRangeByBp(start, end)""", [start, border])
+            reverse_button = page.get_by_role("button", name="Reverse Selection", exact=True)
+            help_text = reverse_button.get_attribute("title")
+            assert help_text and reverse_button.get_attribute("aria-description") == help_text
+            assert reverse_button.get_attribute("data-bs-toggle") is None
             with page.expect_response("**/reverse_selection_range") as response:
-                page.get_by_role("button", name="Reverse Selection", exact=True).click()
+                reverse_button.click()
             assert response.value.ok, response.value.text()
             submitted = response.value.request.post_data_json
             assert (submitted["startBP"], submitted["endBP"]) == (start, border), submitted

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep Reverse Selection help available without a delayed popover during assembly edits.
+
 - Verify signed Development updates on Linux, Windows and Apple Silicon for the Part K release.
 
 - Include the reference BAM depth and log-scale guidance in the track settings row.
