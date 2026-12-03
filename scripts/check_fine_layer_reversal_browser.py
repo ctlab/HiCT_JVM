@@ -19,6 +19,7 @@ from sequence_browser_harness import BrowserCheck, configure_test_api
 
 FINE_LEVELS = (15, 60, 240, 960)
 ZOOM_LEVELS = (2000, 1000, 960, 480, 240, 77.9415067, 60, 29, 15, 2, 1 / 24, 15, 1000)
+MIN_BROWSER_TILE_SAMPLES = 60
 SPARSE_ZOOM_PROBES = 96
 CLIENT_PROFILES = {
     "normal": (1, 1, 1536, 864),
@@ -423,12 +424,12 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             page.locator("#hic-contact-map").screenshot(path=str(evidence / f"{phase}.png"))
 
         def sample_sparse_zoom():
-            # A coarse layer can request only one new tile while the finer
-            # dotplot zooms. Probe the same addresses on both sides of the
-            # edit with enough observations to measure a within-trial tail.
+            # Keep all viewport timings. If a trial has fewer than three
+            # observations above p95, also probe the same tile addresses on
+            # both sides of the edit to reduce sensitivity to one request.
             if phase == "before":
                 for (edit, label, kind), samples in group_timings().items():
-                    if edit == phase and label == zoom and len(samples) < 32:
+                    if edit == phase and label == zoom and len(samples) < MIN_BROWSER_TILE_SAMPLES:
                         sparse_tile_requests[label, kind] = sorted(
                             (tile["params"] for tile in samples), key=urlencode)
             for (label, kind), requests in sparse_tile_requests.items():

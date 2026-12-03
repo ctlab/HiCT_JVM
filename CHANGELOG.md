@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.440-ci1-d19b912 -->
 
+- Collect additional matched tile timings when a browser trial has too few observations in the p95 tail.
+
 - Make packaged live-colour regression checks wait for completed tile requests after every viewport change.
 
 - Exercise the shipped sequence toolchain in the packaged overlay gate and qualify updates from Development 3.0.440.
