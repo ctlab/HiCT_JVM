@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update edited-join notices and Regenerate scopes after assembly edits and history changes in attached windows.
+
 - Regenerate Dotplot and ModDotPlot only in the original selected pieces after assembly edits.
 
 - Keep Reverse Selection help available without a delayed popover during assembly edits.
