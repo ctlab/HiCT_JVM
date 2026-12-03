@@ -36,6 +36,9 @@ def geometry_probe(url, api, data, evidence, gpu=False):
         page.goto(url)
         page.wait_for_function("window.__hictBenchmark")
         check.menu("File", "Join running session")
+        # The first tile frame can finish before the asynchronous join restores
+        # the workspace. Wait for the join before moving to the letter grid.
+        page.get_by_text("Attached to session zero-bin.hict.hdf5", exact=True).wait_for()
         check.settle()
         try:
             yield GeometryProbe(page, check, data, evidence, gpu)
