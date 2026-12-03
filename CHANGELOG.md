@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify the fresh Launcher fits within 90% of the work area at all four display scales.
+
 - Keep Map Info and automatic FASTA alignment visible without overlapping at high display scales.
 
 - Wrap Launcher map and update text without truncation and verify the main window at four Windows display scales.

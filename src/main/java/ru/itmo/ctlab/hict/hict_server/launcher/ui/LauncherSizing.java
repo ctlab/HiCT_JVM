@@ -144,12 +144,16 @@ public final class LauncherSizing {
   }
 
   public static void fitEm(Window window, Window reference, double contentWidth, float selectedSize, boolean center) {
-    fitEm(window, reference, contentWidth, 0, selectedSize, center);
+    fitEm(window, reference, workArea(reference), contentWidth, 0, selectedSize, center);
   }
 
   public static void fitMainWindow(Window window, float selectedSize, boolean center) {
+    fitMainWindow(window, workArea(window), selectedSize, center);
+  }
+
+  public static void fitMainWindow(Window window, Rectangle workArea, float selectedSize, boolean center) {
     boolean compact = selectedSize <= Size.COMPACT.factor();
-    fitEm(window, window, mainContentWidth(selectedSize), compact ? 0 : 37, selectedSize, center);
+    fitEm(window, window, workArea, mainContentWidth(selectedSize), compact ? 0 : 37, selectedSize, center);
   }
 
   public static double mainContentWidth(float selectedSize) {
@@ -186,9 +190,8 @@ public final class LauncherSizing {
       Math.clamp(y, area.y, area.y + area.height - window.getHeight()));
   }
 
-  private static void fitEm(Window window, Window reference, double contentWidth, double contentHeight,
+  private static void fitEm(Window window, Window reference, Rectangle workArea, double contentWidth, double contentHeight,
                             float selectedSize, boolean center) {
-    var workArea = workArea(reference);
     int maxWidth = Math.max(1, workArea.width * 9 / 10);
     int maxHeight = Math.max(1, workArea.height * 9 / 10);
     Dimension preferred = pack(window, contentWidth, selectedSize, maxWidth, maxHeight);

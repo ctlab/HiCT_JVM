@@ -25,6 +25,7 @@ import java.awt.FontMetrics;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -56,6 +57,7 @@ final class LauncherLayoutTest {
   private static final int[][] WORK_AREAS = {
     {1366, 768}, {1920, 1080}, {3840, 2160}
   };
+  private static final String[] DISPLAY_SCALES = {"1", "1.25", "1.5", "2"};
   private static final String LONG_MAP_NAME = "idAnoQuad.Orlando2.1.pri."
     + "a-very-long-sample-name-that-does-not-fit-at-large-display-scales.mapq0.1000";
   private static final String REFERENCE_MAP_NAME = "idAnoQuad.Orlando2.1.pri.mapq0.1000";
@@ -133,11 +135,46 @@ final class LauncherLayoutTest {
         LauncherSizing.fitMainWindow(frame, size.factor(), true);
         assertEquals(Math.min(LauncherSizing.em(62), workArea.width * 9 / 10), frame.getWidth());
         assertTrue(frame.getHeight() >= Math.min(LauncherSizing.em(37), workArea.height * 9 / 10));
-        assertTrue(workArea.contains(frame.getBounds()));
+        assertWindowWithinWorkArea(frame, workArea, "current display");
       } finally {
         frame.dispose();
       }
     });
+  }
+
+  @Test
+  void freshWindowFitsWithinNinetyPercentAtEveryDisplayScale() throws Exception {
+    org.junit.jupiter.api.Assumptions.assumeFalse(GraphicsEnvironment.isHeadless());
+    SwingUtilities.invokeAndWait(() -> {
+      Theme.LIGHT.apply();
+      var size = LauncherSizing.Size.fromSetting(null);
+      for (String scaleValue : DISPLAY_SCALES) {
+        double scale = Double.parseDouble(scaleValue);
+        for (int[] pixels : WORK_AREAS) {
+          // AWT window bounds use logical pixels. The input represents the work area after taskbar insets.
+          var workArea = new Rectangle(27, 35, (int) (pixels[0] / scale), (int) (pixels[1] / scale));
+          var frame = new JFrame();
+          try {
+            LauncherSizing.apply(size.factor());
+            var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
+            frame.setContentPane(launcher.createMainPanel());
+            LauncherSizing.fitMainWindow(frame, workArea, size.factor(), true);
+            var scenario = "%d×%d at %.0f%%".formatted(pixels[0], pixels[1], 100 * scale);
+            assertWindowWithinWorkArea(frame, workArea, scenario);
+            System.out.printf("Fresh Launcher %s: %dx%d logical pixels in %dx%d%n", scenario,
+              frame.getWidth(), frame.getHeight(), workArea.width, workArea.height);
+          } finally {
+            frame.dispose();
+          }
+        }
+      }
+    });
+  }
+
+  private static void assertWindowWithinWorkArea(JFrame frame, Rectangle workArea, String scenario) {
+    assertTrue(frame.getWidth() * 10 <= workArea.width * 9, "Window exceeds 90% of work-area width: " + scenario);
+    assertTrue(frame.getHeight() * 10 <= workArea.height * 9, "Window exceeds 90% of work-area height: " + scenario);
+    assertTrue(workArea.contains(frame.getBounds()), "Window lies outside the work area: " + scenario);
   }
 
   @Test
@@ -265,7 +302,7 @@ final class LauncherLayoutTest {
     var java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
     var classpath = runtimeClasspath();
     Files.writeString(home.resolve("payload-files.sha256"), "");
-    for (String scale : new String[]{"1", "1.25", "1.5", "2"}) {
+    for (String scale : DISPLAY_SCALES) {
       var output = report.resolve("scale-" + scale + ".txt");
       var process = new ProcessBuilder(java, "-Duser.home=" + home, "-Djava.awt.headless=true",
         "-Dsun.java2d.uiScale=" + scale, "-Dflatlaf.uiScale=1", "-cp", classpath,
