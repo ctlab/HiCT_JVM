@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check projected ModDotPlot histogram counts and ruler label spacing at collapsed contigs.
+
 - Add FASTA selection actions for strand-aware copying and opening sequence search with the selected bases.
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.440-ci1-d19b912 -->

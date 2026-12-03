@@ -202,8 +202,12 @@ def run(args):
         expect(sidebar.get_by_text("Identity range (%)", exact=True)).to_be_visible()
         expect(sidebar.get_by_label("Normalization", exact=True)).to_have_count(0)
         centre_on_test_pixels(modplot)
+        assert page.evaluate("""id => window.__hictBenchmark.manager().getMap().getLayers().getArray()
+            .find(layer => layer.get('layerId') === id && layer.getVisible())?.get('projectionKey')""",
+                             modplot["id"]), "ModDotPlot should use the primary ruler grid"
         expect(fit).to_be_enabled()
         expect(sidebar.get_by_role("group", name="Visible signal range")).to_be_visible()
+        expect(sidebar.get_by_text("Visible area · 4 values", exact=True)).to_be_visible()
         sidebar.get_by_role("group", name="Slider scale").get_by_role("button", name="Log", exact=True).click()
         expect(sidebar.get_by_role("group", name="Slider scale").get_by_role("button", name="Log", exact=True))             .to_have_attribute("aria-pressed", "true")
 
@@ -248,7 +252,7 @@ def run(args):
         assert not check.errors, check.errors
         (args.output / "layer-colours.json").write_text(json.dumps({
             "palettes": verified, "customStops": custom["stops"],
-            "viewportFit": True, "layerIsolation": True, "presetScope": True,
+            "viewportFit": True, "projectedVisibleValues": 4, "layerIsolation": True, "presetScope": True,
         }, indent=2))
         page.locator(".layer-settings").screenshot(path=str(args.output / "layer-colours.png"))
         browser.close()
