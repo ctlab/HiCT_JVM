@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Verify hardware-rasterized navigation across edited joins with all three map layers and four tracks.
+
 - Show edited joins on generated overlays and open the existing generation dialog with the captured scope and settings.
 
 - Reattach compatible overlays after cuts within a bin and check map, ruler and track alignment across assembly edits.

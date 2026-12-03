@@ -13,9 +13,22 @@ from sequence_browser_harness import BrowserCheck, configure_test_api
 
 
 @contextmanager
-def geometry_probe(url, api, data, evidence):
+def geometry_probe(url, api, data, evidence, gpu=False):
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(channel="chromium", args=[
+            "--enable-gpu-rasterization", "--ignore-gpu-blocklist", "--enable-gpu",
+            "--use-gl=angle", "--use-angle=vulkan",
+        ]) if gpu else playwright.chromium.launch()
+        if gpu:
+            gpu_page = browser.new_page()
+            gpu_page.goto("chrome://gpu")
+            gpu_page.wait_for_function("""() => [...document.querySelector('info-view')
+                ?.shadowRoot?.querySelectorAll('li') ?? []].some(item =>
+                    item.innerText.includes('Rasterization: Hardware accelerated'))""", timeout=15000)
+            info = browser.new_browser_cdp_session().send("SystemInfo.getInfo")["gpu"]
+            assert info["devices"][0]["vendorId"] in {0x10de, 0x1002, 0x8086}, info
+            (evidence / "gpu-device.json").write_text(json.dumps(info, indent=2), encoding="utf8")
+            gpu_page.close()
         page = browser.new_page(viewport={"width": 1480, "height": 980})
         page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
         configure_test_api(page, api)
@@ -25,17 +38,49 @@ def geometry_probe(url, api, data, evidence):
         check.menu("File", "Join running session")
         check.settle()
         try:
-            yield GeometryProbe(page, check, data, evidence)
+            yield GeometryProbe(page, check, data, evidence, gpu)
         finally:
             browser.close()
 
 
 class GeometryProbe:
-    def __init__(self, page, check, data, evidence):
+    def __init__(self, page, check, data, evidence, gpu):
         self.page, self.check, self.evidence = page, check, evidence
+        self.gpu = gpu
         fasta = (data / "zero-bin.fa").read_text(encoding="ascii").split(">")
         self.sequences = {entry.splitlines()[0]: "".join(entry.splitlines()[1:]) for entry in fasta if entry}
         self.records = []
+        self.pan_samples = {}
+
+    def measure_pan(self, label):
+        frames = self.page.evaluate("""() => new Promise(resolve => {
+            const map = window.__hictBenchmark.manager().getMap();
+            const view = map.getView(), center = view.getCenter().slice(), pixel = view.getResolution();
+            const frames = [];
+            let previous;
+            function pan(now) {
+                if (previous !== undefined) frames.push(now - previous);
+                previous = now;
+                if (frames.length < 90) {
+                    const angle = frames.length / 10;
+                    view.setCenter([center[0] + 34 * pixel * Math.sin(angle),
+                                    center[1] + 22 * pixel * Math.cos(angle)]);
+                    requestAnimationFrame(pan);
+                } else {
+                    view.setCenter(center);
+                    resolve(frames);
+                }
+            }
+            requestAnimationFrame(pan);
+        })""")
+        from check_fine_layer_reversal_browser import percentile
+        self.pan_samples[label] = {"frameP95Ms": percentile(frames), "samples": frames}
+        if label != "baseline":
+            baseline = self.pan_samples["baseline"]["frameP95Ms"]
+            self.pan_samples[label]["ratio"] = self.pan_samples[label]["frameP95Ms"] / baseline
+        (self.evidence / "letter-pan.json").write_text(json.dumps(self.pan_samples, indent=2), encoding="utf8")
+        assert self.pan_samples[label]["frameP95Ms"] <= 50, self.pan_samples[label]
+        assert self.pan_samples[label].get("ratio", 1) <= 1.3, self.pan_samples[label]
 
     def check_regenerate(self):
         page = self.page
@@ -116,6 +161,8 @@ class GeometryProbe:
         (self.evidence / "browser-coordinates.json").write_text(json.dumps(self.records, indent=2), encoding="utf8")
         if label == "split-in-fine-bin":
             self.check_regenerate()
+        if self.gpu and label in {"baseline", "reverse-scaffold", "split-in-fine-bin"}:
+            self.measure_pan(label)
         assert sample["grid"] == "SEQUENCE_BP" and abs(sample["center"][0] - compact) <= .5, sample
         assert abs(sample["center"][1] + compact) <= .5, sample
         assert sample.get("bases"), sample

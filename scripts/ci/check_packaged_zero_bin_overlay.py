@@ -61,7 +61,7 @@ def run(package, evidence):
             verify_session(port, data, evidence, browser_url=f"http://127.0.0.1:{port}")
 
 
-def verify_session(port, data, evidence, browser_url=None):
+def verify_session(port, data, evidence, browser_url=None, gpu=False):
     api(port, "/open", {"filename": "zero-bin.hict.hdf5"})
     api(port, "/link_fasta", {"fastaFilename": "zero-bin.fa"})
     moved = api(port, "/move_selection_range", dict(startBP=80007, endBP=102320, targetStartBP=25000,
@@ -100,7 +100,7 @@ def verify_session(port, data, evidence, browser_url=None):
     (evidence / "generation-states.json").write_text(json.dumps(generation_states, indent=2), encoding="utf8")
     if browser_url:
         from check_zero_bin_browser_geometry import geometry_probe
-        with geometry_probe(browser_url, f"http://127.0.0.1:{port}", data, evidence) as probe:
+        with geometry_probe(browser_url, f"http://127.0.0.1:{port}", data, evidence, gpu=gpu) as probe:
             run_edit_matrix(port, data, evidence, baseline, observe=probe.observe)
             restore(port, "undo")  # Scaffold used by the edit matrix.
             restore(port, "undo")  # Split used by the edit matrix.
