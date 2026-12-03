@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Validate the axis-dependent FASTA menu title in the Chromium selector check.
+
 - Check projected ModDotPlot histogram counts and ruler label spacing at collapsed contigs.
 
 - Add FASTA selection actions for strand-aware copying and opening sequence search with the selected bases.

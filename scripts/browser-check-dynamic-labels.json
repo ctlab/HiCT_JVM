@@ -17,6 +17,12 @@
   "Color for Renamed annotations": {
     "check_tracks_workspace_browser.py": "Color picker label includes the renamed track."
   },
+  "FASTA · Columns": {
+    "check_fasta_measurement_browser.py": {
+      "source": "app/ui/components/tracks/SequenceAxisTrack.vue",
+      "template": "FASTA · ${props.axis === \"horizontal\" ? \"Columns\" : \"Rows\"}"
+    }
+  },
   "Console-only diagnostic": {
     "check_failure_reporting_browser.py": "Synthetic diagnostic submitted by the test."
   },
