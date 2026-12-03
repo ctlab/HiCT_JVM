@@ -2,6 +2,7 @@ package ru.itmo.ctlab.hict.hict_server.handlers.conversion;
 
 import ru.itmo.ctlab.hict.hict_library.assembly.*;
 import ru.itmo.ctlab.hict.hict_server.tracks.SequenceSearchMetadata;
+import ru.itmo.ctlab.hict.hict_server.tracks.SequenceSearchGeneration;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -24,6 +25,13 @@ public final class BlastSearchRunner {
   public SequenceSearchRunner.Result run(Path executable, Path directory, Path subjects, AssemblySequenceSnapshot snapshot,
       List<SequenceSearchQueries.Query> queries, Options options, String fingerprint,
       Consumer<String> log, Consumer<Process> processStarted, BooleanSupplier cancelled) throws Exception {
+    return run(executable, directory, subjects, snapshot, queries, options, fingerprint, log, processStarted, cancelled, null);
+  }
+
+  public SequenceSearchRunner.Result run(Path executable, Path directory, Path subjects, AssemblySequenceSnapshot snapshot,
+      List<SequenceSearchQueries.Query> queries, Options options, String fingerprint,
+      Consumer<String> log, Consumer<Process> processStarted, BooleanSupplier cancelled,
+      SequenceSearchGeneration generation) throws Exception {
     long start = System.nanoTime();
     Path queryFile = directory.resolve("queries.fasta"), raw = directory.resolve("blast-hits.tsv");
     try (var out = Files.newBufferedWriter(queryFile, StandardOpenOption.CREATE_NEW)) {
@@ -50,7 +58,7 @@ public final class BlastSearchRunner {
       if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) throw new CancellationException();
     } finally { if (process.isAlive()) process.destroyForcibly(); processStarted.accept(null); }
     var bed = directory.resolve("sequence-search.bed");
-    long[] counts = anchorHits(raw, bed, snapshot, queries, fingerprint, options.forwardColor(), options.reverseColor());
+    long[] counts = anchorHits(raw, bed, snapshot, queries, fingerprint, options.forwardColor(), options.reverseColor(), generation);
     log.accept("BLAST complete: " + counts[0] + " local alignments, " + counts[1] + " source fragments. Raw HSP scores: " + raw.getFileName());
     return new SequenceSearchRunner.Result(bed, counts[0], counts[1], System.nanoTime()-start);
   }
@@ -60,11 +68,18 @@ public final class BlastSearchRunner {
   }
   static long[] anchorHits(Path raw, Path bed, AssemblySequenceSnapshot snapshot,
       List<SequenceSearchQueries.Query> queries, String fingerprint, String forwardColor, String reverseColor) throws IOException {
+    return anchorHits(raw, bed, snapshot, queries, fingerprint, forwardColor, reverseColor, null);
+  }
+
+  private static long[] anchorHits(Path raw, Path bed, AssemblySequenceSnapshot snapshot,
+      List<SequenceSearchQueries.Query> queries, String fingerprint, String forwardColor, String reverseColor,
+      SequenceSearchGeneration generation) throws IOException {
     var byId = new HashMap<String, SequenceSearchQueries.Query>(); queries.forEach(q -> byId.put(q.id(),q));
     String run = UUID.randomUUID().toString(); long hits = 0, fragments = 0;
     try (var input = Files.newBufferedReader(raw); var output = Files.newBufferedWriter(bed, StandardOpenOption.CREATE_NEW)) {
       output.write("# HiCT local BLAST alignments; BED12+1; coordinates are subject spans including alignment gaps;"
         + " forwardColor=" + forwardColor + "; reverseColor=" + reverseColor + "\n");
+      if (generation != null) output.write(generation.encodeHeader() + "\n");
       for (String line; (line = input.readLine()) != null;) {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("BLAST result conversion cancelled");
         if (line.isBlank() || line.startsWith("#")) continue;

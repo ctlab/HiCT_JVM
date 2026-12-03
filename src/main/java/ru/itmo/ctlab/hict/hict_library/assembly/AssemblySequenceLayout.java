@@ -24,23 +24,43 @@ public final class AssemblySequenceLayout {
     Math.addExact(sequence.length(), prefix[positions.length]);
   }
   public static AssemblySequenceLayout capture(ChunkedFile map, long separator) {
+    return captureReference(map).layout(separator);
+  }
+
+  /** A file or search baseline can materialize the same layout with any separator. */
+  public record Reference(AssemblySequenceSnapshot sequence, List<Gap> gaps, List<Long> scaffoldBoundaries) {
+    public Reference {
+      gaps = List.copyOf(gaps);
+      scaffoldBoundaries = List.copyOf(scaffoldBoundaries);
+    }
+
+    public AssemblySequenceLayout layout(long separator) {
+      AssemblyExportSettings.requireGapLength(separator);
+      if (separator == 0 || scaffoldBoundaries.isEmpty()) return new AssemblySequenceLayout(sequence, gaps);
+      var padded = new ArrayList<>(gaps);
+      for (long position : scaffoldBoundaries) padded.add(new Gap(position, separator));
+      return new AssemblySequenceLayout(sequence, padded);
+    }
+  }
+
+  public static Reference captureReference(ChunkedFile map) {
     map.getContigTree().getRootLock().readLock().lock();
     map.getScaffoldTree().getRootLock().readLock().lock();
-    try { return captureLocked(map, separator); }
+    try { return captureLocked(map); }
     finally { map.getScaffoldTree().getRootLock().readLock().unlock(); map.getContigTree().getRootLock().readLock().unlock(); }
   }
-  private static AssemblySequenceLayout captureLocked(ChunkedFile map, long separator) {
-    AssemblyExportSettings.requireGapLength(separator);
+  private static Reference captureLocked(ChunkedFile map) {
+    var boundaries = new ArrayList<Long>();
     var gaps = new ArrayList<Gap>(); String object = null; long position = 0;
     for (var record : map.getAgpProcessor().getAssemblyAGPRecords()) {
-      if (object != null && !object.equals(record.getScaffoldName()) && separator > 0) gaps.add(new Gap(position, separator));
+      if (object != null && !object.equals(record.getScaffoldName())) boundaries.add(position);
       object = record.getScaffoldName();
       if (record instanceof AGPProcessor.GapAGPRecord gap) gaps.add(new Gap(position, gap.getGapLength()));
       else if (record instanceof AGPProcessor.ContigAGPRecord c) position = Math.addExact(position, c.getIntraContigEndBpIncl() - c.getIntraContigStartBpIncl() + 1);
     }
     var sequence = AssemblySequenceSnapshot.capture(map);
     if (sequence.length() != position) throw new IllegalStateException("AGP and active sequence lengths differ");
-    return new AssemblySequenceLayout(sequence, gaps);
+    return new Reference(sequence, gaps, boundaries);
   }
   public AssemblySequenceSnapshot sequence() { return sequence; }
   public List<Gap> gaps() { return gaps; }

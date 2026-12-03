@@ -46,6 +46,8 @@ import org.jetbrains.annotations.Nullable;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.assembly.SequenceDisplayAxis;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyBinGrid;
+import ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceLayout;
+import ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.hdf5.HDF5LibraryInitializer;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.ATUDirection;
@@ -2683,13 +2685,11 @@ public class Track1DManager implements AutoCloseable {
       attributes.put("analysisSnapshot", metadata.snapshotFingerprint());
       attributes.put("itemRgb", "+".equals(strand) ? metadata.forwardColor() : metadata.reverseColor());
       label = metadata.description();
-      if (sourceMap.changedSince(metadata)) {
+      var warning = searchHitWarning(metadata, projection, sourceMap.editedSince(metadata).joins());
+      if (warning != null) {
         label = "⚠ " + label;
-        attributes.put("analysisWarning", "New matches might have formed. This track contains results from the previous assembly sequence. Edits can create new sequence at joins or remove old matches; existing hits are repositioned, but no new search runs automatically. Rerun the search to refresh all matches.");
-      }
-      if (projection.status() != ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot.FeatureStatus.INTACT) {
-        label += " [part of match: " + projection.status().name().toLowerCase(Locale.ROOT) + "]";
-        attributes.put("disruptedMatch", "true");
+        attributes.put("analysisWarning", warning);
+        if (!projection.sequencePreserved()) attributes.put("disruptedMatch", "true");
       }
     }
     return Optional.of(new ProjectedFeature(
@@ -3771,9 +3771,22 @@ public class Track1DManager implements AutoCloseable {
       try (final BufferedReader reader = openMaybeGzipReader(filePath)) {
         String line;
         String trackRgb = null;
+        SequenceSearchGeneration searchGeneration = null;
+        String generationFingerprint = null;
         long lineNo = 0L;
         while ((line = reader.readLine()) != null) {
           lineNo++;
+          if (line.startsWith(SequenceSearchGeneration.HEADER)) {
+            try {
+              searchGeneration = SequenceSearchGeneration.decodeHeader(line);
+              generationFingerprint = searchGeneration.fingerprint();
+            } catch (RuntimeException invalid) {
+              searchGeneration = null;
+              generationFingerprint = null;
+              report.correct(lineNo, "invalid HiCT search generation header ignored");
+            }
+            continue;
+          }
           if (line.startsWith("track ")) {
             trackRgb = null;
             final var settings = BED_TRACK_SETTING.matcher(line);
@@ -3881,8 +3894,11 @@ public class Track1DManager implements AutoCloseable {
           }
           annotationRows |= fields.length != 4 || col4Numeric == null;
           final var blocks = fields.length >= 12 ? parseBedBlocks(fields, start, end, thickStart, thickEnd, report, lineNo) : List.<FeatureBlock>of();
+          var metadata = attributes.get("field13");
+          var search = metadata != null && metadata.startsWith(SequenceSearchMetadata.PREFIX)
+            ? SequenceSearchMetadata.decode(metadata, searchGeneration, generationFingerprint) : null;
           features.computeIfAbsent(sourceName, ignored -> new ArrayList<>())
-            .add(new FeatureRange(start, end, value, label, strand, thickStart, thickEnd, featureType, blocks, attributes));
+            .add(new FeatureRange(start, end, value, label, strand, thickStart, thickEnd, featureType, blocks, attributes, search));
           if (Math.abs(value - 1.0d) > 1e-9) {
             hasSignalValues = true;
           }
@@ -4907,43 +4923,89 @@ public class Track1DManager implements AutoCloseable {
     SUM
   }
 
+  static @Nullable String searchHitWarning(SequenceSearchMetadata metadata,
+                                           AssemblySequenceSnapshot.Projection projection, long @Nullable [] editedJoins) {
+    if (!projection.sequencePreserved()) return "Part of this match was moved by an edit";
+    if (editedJoins == null || editedJoins.length == 0) return null;
+    long start = projection.pieces().getFirst().assemblyStart();
+    long end = projection.pieces().getFirst().assemblyEnd();
+    for (var piece : projection.pieces()) {
+      start = Math.min(start, piece.assemblyStart());
+      end = Math.max(end, piece.assemblyEnd());
+    }
+    Integer recordedLength = metadata.generation() == null ? null : metadata.generation().queryLengths().get(metadata.queryId());
+    long queryLength = recordedLength == null ? metadata.path().length() : recordedLength;
+    return SequenceSearchGeneration.nearJoin(editedJoins, start, end, queryLength)
+      ? "Next to an edited join: rerun the search to check for new matches" : null;
+  }
+
+  private record SearchEdits(boolean changed, long @Nullable [] joins) {}
+
   /** Lazily builds the canonical sequence index only for source-anchored search tracks. */
   private static final class SourceSegmentMap extends HashMap<String, List<AssemblySegment>> {
+    private static final Pattern LAYOUT_FINGERPRINT = Pattern.compile("layout-v1:([0-9]+):[a-f0-9]{64}");
     private final List<ContigTree.ContigTuple> contigs;
-    private ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot snapshot;
-    private final Map<String, ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot.Projection> projections = new HashMap<>();
+    private AssemblySequenceSnapshot snapshot;
+    private final Map<String, AssemblySequenceSnapshot.Projection> projections = new HashMap<>();
     private final ChunkedFile map;
-    private final Map<Long, ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceLayout> layouts = new HashMap<>();
-    private final Map<Long, String> layoutFingerprints = new HashMap<>();
+    private final Map<Long, AssemblySequenceLayout> layouts = new HashMap<>();
+    private final Map<String, SearchEdits> searchEdits = new HashMap<>();
     SourceSegmentMap(List<ContigTree.ContigTuple> contigs, ChunkedFile map) { this.contigs = contigs; this.map = map; }
-    private ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceLayout currentLayout(long separator) {
-      return layouts.computeIfAbsent(separator, gap -> ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceLayout.capture(map,gap));
+    private AssemblySequenceLayout currentLayout(long separator) {
+      return layouts.computeIfAbsent(separator, gap -> AssemblySequenceLayout.capture(map, gap));
     }
-    synchronized boolean changedSince(SequenceSearchMetadata metadata) {
-      String recorded = metadata.snapshotFingerprint();
-      if (recorded != null && recorded.matches("layout-v1:[0-9]+:[a-f0-9]{64}")) {
-        long separator = Long.parseLong(recorded.split(":")[1]);
-        String current = layoutFingerprints.computeIfAbsent(separator, gap ->
-          currentLayout(gap).fingerprint(gap));
-        return !current.equals(recorded);
+    synchronized SearchEdits editedSince(SequenceSearchMetadata metadata) {
+      return searchEdits.computeIfAbsent(metadata.snapshotFingerprint(), recorded -> {
+        var separator = separator(recorded);
+        var fileBaseline = map.getInitialSequenceLayout();
+        if (separator == null) {
+          if (sequence().fingerprint().equals(recorded)) return new SearchEdits(false, new long[0]);
+          if (fileBaseline != null && fileBaseline.sequence().fingerprint().equals(recorded)) {
+            var joins = SequenceSearchGeneration.editedJoins(
+              new AssemblySequenceLayout(fileBaseline.sequence(), List.of()),
+              new AssemblySequenceLayout(sequence(), List.of()));
+            return new SearchEdits(joins.length > 0, joins);
+          }
+          return new SearchEdits(true, null);
+        }
+        var current = currentLayout(separator);
+        if (current.fingerprint(separator).equals(recorded)) return new SearchEdits(false, new long[0]);
+        var original = metadata.generation() != null ? metadata.generation().layout()
+          : fileBaseline == null ? null : fileBaseline.layout(separator);
+        if (original == null || metadata.generation() == null && !original.fingerprint(separator).equals(recorded))
+          return new SearchEdits(true, null);
+        var joins = SequenceSearchGeneration.editedJoins(original, current);
+        return new SearchEdits(joins.length > 0, joins);
+      });
+    }
+    private static @Nullable Long separator(@Nullable String fingerprint) {
+      if (fingerprint == null) return null;
+      var match = LAYOUT_FINGERPRINT.matcher(fingerprint);
+      if (!match.matches()) return null;
+      try {
+        return Long.valueOf(match.group(1));
+      } catch (NumberFormatException invalid) {
+        return null;
       }
-      return !snapshot.fingerprint().equals(recorded); // Backward-compatible saved search tracks.
     }
-    synchronized ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot.Projection project(SequenceSearchMetadata metadata, String key) {
-      if (snapshot == null) snapshot = new ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot(contigs.stream().map(tuple -> {
+    private AssemblySequenceSnapshot sequence() {
+      if (snapshot == null) snapshot = new AssemblySequenceSnapshot(contigs.stream().map(tuple -> {
         var d = tuple.descriptor();
-        return new ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot.Fragment(d.getContigNameInSourceFASTA(),
+        return new AssemblySequenceSnapshot.Fragment(d.getContigNameInSourceFASTA(),
           d.getOffsetInSourceFASTA(), d.getOffsetInSourceFASTA() + d.getLengthBp(), tuple.direction() == ContigDirection.REVERSED);
       }).toList());
+      return snapshot;
+    }
+    synchronized AssemblySequenceSnapshot.Projection project(SequenceSearchMetadata metadata, String key) {
       return projections.computeIfAbsent(key, ignored -> {
-        var result = snapshot.project(metadata.path());
-        var recorded = metadata.snapshotFingerprint();
-        if (result.sequencePreserved() && recorded != null && recorded.matches("layout-v1:[0-9]+:[a-f0-9]{64}")) {
-          var layout = currentLayout(Long.parseLong(recorded.split(":")[1]));
+        var result = sequence().project(metadata.path());
+        var separator = separator(metadata.snapshotFingerprint());
+        if (result.sequencePreserved() && separator != null && result.pieces().size() > 1) {
+          var layout = currentLayout(separator);
           long start = result.pieces().stream().mapToLong(p -> p.assemblyStart()).min().orElse(0);
           long end = result.pieces().stream().mapToLong(p -> p.assemblyEnd()).max().orElse(0);
-          if (layout.hasGapBetween(start,end)) return new ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot.Projection(
-            result.pieces(), ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot.FeatureStatus.FRAGMENTED, false);
+          if (layout.hasGapBetween(start,end)) return new AssemblySequenceSnapshot.Projection(
+            result.pieces(), AssemblySequenceSnapshot.FeatureStatus.FRAGMENTED, false);
         }
         return result;
       });
@@ -5474,6 +5536,8 @@ public class Track1DManager implements AutoCloseable {
     private String statusMessage;
     private String analysisWarning;
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Integer editedJoinCount;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long samplingBpResolution;
   }
 
@@ -5740,9 +5804,14 @@ public class Track1DManager implements AutoCloseable {
         var first = memory.featuresBySource().values().stream().filter(v -> !v.isEmpty()).findFirst().orElse(List.of());
         var metadata = first.isEmpty() ? null : first.getFirst().searchMetadata();
         if (metadata != null) {
-          sourceMap.project(metadata, metadata.hitId());
-          if (sourceMap.changedSince(metadata))
-            rendered.analysisWarning = "New matches might have formed. The assembly has changed since this search. Existing hits are repositioned and disrupted hits marked, but new joins may create matches that are absent from this track. Rerun the search to refresh results.";
+          var edits = sourceMap.editedSince(metadata);
+          if (edits.changed()) {
+            var joins = edits.joins();
+            if (joins != null) rendered.editedJoinCount = joins.length;
+            rendered.analysisWarning = joins != null
+              ? "Hits are repositioned. Matches across new joins may be missing; hits next to a join are marked."
+              : "Hits are repositioned. The original search assembly is unavailable, so only disrupted hits are marked.";
+          }
         }
       }
       return rendered;

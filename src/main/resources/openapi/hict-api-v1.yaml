@@ -2117,7 +2117,7 @@ paths:
           description: Queried tracks values and ranges
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/GenericMap' }
+              schema: { $ref: '#/components/schemas/TrackQueryResult' }
   /tracks/search_features:
     post:
       tags: [Tracks]
@@ -4013,6 +4013,32 @@ components:
       properties:
         trackId: { type: string, description: Optional; all tracks if omitted }
         force: { type: boolean, default: false }
+    TrackQueryResult:
+      type: object
+      required: [tracks]
+      properties:
+        tracks:
+          type: array
+          items:
+            type: object
+            properties:
+              analysisWarning:
+                type: string
+                nullable: true
+                description: Search track notice when edits may affect match completeness.
+              editedJoinCount:
+                type: integer
+                minimum: 1
+                description: Number of changed joins since the search. Omitted when the count is unavailable or no warning applies.
+              bins:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    attributes:
+                      type: object
+                      additionalProperties: { type: string }
+                      description: An analysisWarning attribute explains a disrupted hit or one within one query length of an edited join.
     TrackQueryRequest:
       type: object
       properties:

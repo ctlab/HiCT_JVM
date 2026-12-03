@@ -2,6 +2,7 @@ package ru.itmo.ctlab.hict.hict_server.handlers.conversion;
 
 import ru.itmo.ctlab.hict.hict_library.assembly.*;
 import ru.itmo.ctlab.hict.hict_server.tracks.SequenceSearchMetadata;
+import ru.itmo.ctlab.hict.hict_server.tracks.SequenceSearchGeneration;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -41,6 +42,13 @@ public final class SequenceSearchRunner {
   public Result run(Path executable, Path directory, Path chunkFasta, AssemblySequenceSnapshot snapshot,
                     List<SequenceSearchQueries.Query> queries, Options options,
                     Consumer<String> log, Consumer<Process> processStarted, BooleanSupplier cancelled, String fingerprint) throws Exception {
+    return run(executable, directory, chunkFasta, snapshot, queries, options, log, processStarted, cancelled, fingerprint, null);
+  }
+
+  public Result run(Path executable, Path directory, Path chunkFasta, AssemblySequenceSnapshot snapshot,
+                    List<SequenceSearchQueries.Query> queries, Options options, Consumer<String> log,
+                    Consumer<Process> processStarted, BooleanSupplier cancelled, String fingerprint,
+                    SequenceSearchGeneration generation) throws Exception {
     long startNs = System.nanoTime();
     for (var query : queries) {
       if (options.mismatches() >= query.sequence().length())
@@ -78,7 +86,7 @@ public final class SequenceSearchRunner {
     }
     Path bed = directory.resolve("sequence-search.bed");
     long[] counts = anchorHits(raw, bed, snapshot, queries, fingerprint,
-      options.forwardColor(), options.reverseColor());
+      options.forwardColor(), options.reverseColor(), generation);
     log.accept("Search complete: " + counts[0] + " matches, " + counts[1] + " source fragments");
     return new Result(bed, counts[0], counts[1], System.nanoTime() - startNs);
   }
@@ -94,6 +102,13 @@ public final class SequenceSearchRunner {
   static long[] anchorHits(Path raw, Path bed, AssemblySequenceSnapshot snapshot,
                            List<SequenceSearchQueries.Query> queries, String fingerprint,
                            String forwardColor, String reverseColor) throws IOException {
+    return anchorHits(raw, bed, snapshot, queries, fingerprint, forwardColor, reverseColor, null);
+  }
+
+  private static long[] anchorHits(Path raw, Path bed, AssemblySequenceSnapshot snapshot,
+                                   List<SequenceSearchQueries.Query> queries, String fingerprint,
+                                   String forwardColor, String reverseColor,
+                                   SequenceSearchGeneration generation) throws IOException {
     var byId = new HashMap<String, SequenceSearchQueries.Query>();
     queries.forEach(q -> byId.put(q.id(), q));
     String runId = UUID.randomUUID().toString();
@@ -102,6 +117,7 @@ public final class SequenceSearchRunner {
          var writer = Files.newBufferedWriter(bed, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW)) {
       writer.write("# HiCT source-anchored sequence search; BED12+1; zero-based half-open coordinates;"
         + " forwardColor=" + forwardColor + "; reverseColor=" + reverseColor + "\n");
+      if (generation != null) writer.write(generation.encodeHeader() + "\n");
       String line;
       while ((line = reader.readLine()) != null) {
         if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("Search cancelled");

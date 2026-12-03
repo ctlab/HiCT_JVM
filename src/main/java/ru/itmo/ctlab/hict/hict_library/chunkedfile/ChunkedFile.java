@@ -104,6 +104,7 @@ public class ChunkedFile implements AutoCloseable {
   private final @NotNull ScaffoldingOperations scaffoldingOperations;
   private final @NotNull List<ObjectPool<HDF5FileDatasetsBundle>> datasetBundlePools;
   private final @NotNull AGPProcessor agpProcessor;
+  private final @org.jetbrains.annotations.Nullable ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceLayout.Reference initialSequenceLayout;
   private final @NotNull Map<String, ContigDescriptor> originalDescriptors;
   private final @NotNull ru.itmo.ctlab.hict.hict_library.history.VersionedMap<Integer, String> contigNameOverrides = new ru.itmo.ctlab.hict.hict_library.history.VersionedMap<>();
   private final @NotNull ru.itmo.ctlab.hict.hict_library.history.VersionedMap<Long, String> scaffoldNameOverrides = new ru.itmo.ctlab.hict.hict_library.history.VersionedMap<>();
@@ -230,6 +231,7 @@ public class ChunkedFile implements AutoCloseable {
     this.tileVisualizationProcessor = new TileVisualizationProcessor(this);
     this.fastaProcessor = new FASTAProcessor(this);
     this.loadNameOverrides();
+    this.initialSequenceLayout = captureInitialSequenceLayout();
 
     this.resolutionScalingCoefficient = new double[this.resolutions.length];
     this.resolutionLinearScalingCoefficient = new double[this.resolutions.length];
@@ -245,6 +247,15 @@ public class ChunkedFile implements AutoCloseable {
     log.info("Opened {}: {} resolutions, {} contigs in {} ms", this.hdfFilePath.getFileName(),
       this.resolutions.length - 1, this.contigTree.getContigDescriptors().size(),
       (System.nanoTime() - openingStarted) / 1_000_000);
+  }
+
+  private @org.jetbrains.annotations.Nullable ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceLayout.Reference captureInitialSequenceLayout() {
+    try {
+      return ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceLayout.captureReference(this);
+    } catch (IllegalArgumentException | IllegalStateException unsuitable) {
+      log.debug("File has no usable sequence-search baseline: {}", unsuitable.getMessage());
+      return null;
+    }
   }
 
   /** Native split coordinates are relative to the parent in its orientation at the time of the edit. */

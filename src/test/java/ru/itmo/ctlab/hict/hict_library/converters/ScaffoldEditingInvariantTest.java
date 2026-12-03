@@ -353,7 +353,7 @@ class ScaffoldEditingInvariantTest {
       assertNull(result.getTracks().getFirst().getAnalysisWarning());
       f.scaffoldingOperations().scaffoldRegion(0, 12000, ResolutionDescriptor.fromResolutionOrder(0), QueryLengthUnit.BASE_PAIRS, null);
       result = tracks.queryVisibleTracks(f, 14000, 18000, 4, 1000, QueryLengthUnit.BASE_PAIRS);
-      assertTrue(result.getTracks().getFirst().getAnalysisWarning().contains("New matches might have formed"), "A changed gap invalidates search completeness even outside the hits' viewport");
+      assertTrue(result.getTracks().getFirst().getEditedJoinCount() > 0, "A changed gap affects search completeness even outside the hits' viewport");
       result = tracks.queryVisibleTracks(f, 0, 18000, 18, 1000, QueryLengthUnit.BASE_PAIRS);
       assertEquals("fragmented", result.getTracks().getFirst().getBins().getFirst().getAttributes().get("matchStatus"));
       f.restoreAssembly(initial);
@@ -370,7 +370,8 @@ class ScaffoldEditingInvariantTest {
       result = tracks.queryVisibleTracks(f, 0, 18000, 18, 1000, QueryLengthUnit.BASE_PAIRS);
       for (var hit : result.getTracks().getFirst().getBins()) {
         assertEquals("rearranged", hit.getAttributes().get("matchStatus"));
-        assertTrue(hit.getLabel().contains("part of match"));
+        assertTrue(hit.getLabel().startsWith("⚠ "));
+        assertEquals("Part of this match was moved by an edit", hit.getAttributes().get("analysisWarning"));
         assertEquals("220,38,38", hit.getAttributes().get("itemRgb"), "Disrupted hits retain strand color");
         assertEquals("true", hit.getAttributes().get("disruptedMatch"));
       }

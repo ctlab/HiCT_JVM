@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Mark disrupted sequence search hits and hits near edited joins with an explanation on hover.
+
 - Validate the axis-dependent FASTA menu title in the Chromium selector check.
 
 - Check projected ModDotPlot histogram counts and ruler label spacing at collapsed contigs.

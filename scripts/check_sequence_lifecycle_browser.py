@@ -583,7 +583,7 @@ class OverlayFixture { public static void main(String[] a) {
         def search_warning():
             check.reverse(); check.settle()
             warnings = page.evaluate("() => Array.from(window.__hictBenchmark.manager().linearTrackManager.analysisWarnings.values())")
-            assert any('New matches might have formed' in w for w in warnings), warnings
+            assert any(w.get('joinCount', 0) > 0 and 'Hits are repositioned' in w['detail'] for w in warnings), warnings
             (out/'search-warnings.json').write_text(json.dumps(warnings,indent=2))
         def minimap_clipping():
             state = page.evaluate("""() => {

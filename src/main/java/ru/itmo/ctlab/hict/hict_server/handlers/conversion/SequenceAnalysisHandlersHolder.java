@@ -510,9 +510,13 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     if (fastaWrapper == null && !secondary) fastaWrapper = (ShareableWrappers.PathWrapper) shared.get("linkedFastaPath");
     if (mapWrapper == null || fastaWrapper == null) throw new HttpException(409, "Link the FASTA file for the active map before searching. Use Assembly → Link FASTA, or open the map and FASTA together in the Open Wizard.");
     request = request.copy().put("gapLengthBp", gapLength(request));
-    var layout = AssemblySequenceLayout.capture(mapWrapper.getChunkedFile(), gapLength(request));
+    long separator = gapLength(request);
+    var layout = AssemblySequenceLayout.capture(mapWrapper.getChunkedFile(), separator);
     var snapshot = layout.sequence();
-    request = request.copy().put("assemblyFingerprint", layout.fingerprint(gapLength(request)));
+    var queryLengths = new java.util.HashMap<String, Integer>();
+    for (var query : queries) queryLengths.put(query.id(), query.sequence().length());
+    var generation = new ru.itmo.ctlab.hict.hict_server.tracks.SequenceSearchGeneration(layout, separator, queryLengths);
+    request = request.copy().put("assemblyFingerprint", generation.fingerprint());
     String scope = request.getString("scope");
     if ("selection".equals(scope)) {
       Long start = request.getLong("startBp"), end = request.getLong("endBp");
@@ -537,7 +541,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     var processor = mapWrapper.getChunkedFile().getFastaProcessor();
     jobs.put(id, job);
     try {
-      workers.execute(() -> runSearch(job, processor, fasta, sourceStamp, executable, queries, options, finalSnapshot, finalLayout));
+      workers.execute(() -> runSearch(job, processor, fasta, sourceStamp, executable, queries, options, finalSnapshot, finalLayout, generation));
     } catch (RejectedExecutionException busy) {
       jobs.remove(id);
       throw new HttpException(429, "The sequence analysis queue is full; wait for a job to finish");
@@ -633,7 +637,8 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
 
   private void runSearch(Job job, FASTAProcessor processor, Path fasta, Stamp stamp, Path executable,
                          List<SequenceSearchQueries.Query> queries, SequenceSearchRunner.Options options,
-                         AssemblySequenceSnapshot snapshot, AssemblySequenceLayout layout) {
+                         AssemblySequenceSnapshot snapshot, AssemblySequenceLayout layout,
+                         ru.itmo.ctlab.hict.hict_server.tracks.SequenceSearchGeneration generation) {
     job.thread = Thread.currentThread();
     String terminalState = "finished";
     try (var log = Files.newBufferedWriter(job.directory.resolve("job.log"), StandardOpenOption.CREATE_NEW)) {
@@ -665,9 +670,9 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       };
       var result = blast
         ? new BlastSearchRunner().run(executable, job.directory, input, snapshot, queries, blastOptions,
-            job.request.getString("assemblyFingerprint"), job::log, monitor, job.cancelled::get)
+            job.request.getString("assemblyFingerprint"), job::log, monitor, job.cancelled::get, generation)
         : new SequenceSearchRunner().run(executable, job.directory, input, snapshot, queries, options,
-            job::log, monitor, job.cancelled::get, job.request.getString("assemblyFingerprint"));
+            job::log, monitor, job.cancelled::get, job.request.getString("assemblyFingerprint"), generation);
       stamp.check(fasta); job.checkCancelled();
       var delivered = publishRequestedOutput(result.bed(), job, ".bed");
       job.output = job.data.relativize(delivered).toString().replace('\\', '/');
