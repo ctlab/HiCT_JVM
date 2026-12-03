@@ -2748,7 +2748,7 @@ public final class HictLauncherGui {
 
     private static String resolveJavaExecutable() {
       final var javaHome = Path.of(System.getProperty("java.home"));
-      final var executableName = isWindows() ? "java.exe" : "java";
+      final var executableName = isWindows() ? "javaw.exe" : "java";
       final var candidate = javaHome.resolve("bin").resolve(executableName);
       if (Files.isRegularFile(candidate)) {
         return candidate.toString();

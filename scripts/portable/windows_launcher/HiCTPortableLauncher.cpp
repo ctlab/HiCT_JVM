@@ -22,6 +22,7 @@
 #endif
 
 #include <windows.h>
+#include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
@@ -32,17 +33,78 @@
 #include <cstring>
 #include <cwchar>
 #include <cctype>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
+
+#include "LauncherConsole.h"
 
 namespace {
 
 constexpr const char *kFooterMagic = "HICT-PORTABLE-LAUNCHER-V1";
 constexpr std::size_t kBufferSize = 1024 * 1024;
+
+class ExtractionProgress {
+public:
+  explicit ExtractionProgress(bool visible) {
+    if (!visible) return;
+    std::promise<DWORD> ready;
+    auto started = ready.get_future();
+    worker = std::thread([signal = std::move(ready)]() mutable {
+      constexpr DWORD style = WS_POPUP | WS_CAPTION;
+      constexpr DWORD extended = WS_EX_DLGMODALFRAME;
+      RECT place{0, 0, 330, 78};
+      AdjustWindowRectEx(&place, style, FALSE, extended);
+      const int width = place.right - place.left;
+      const int height = place.bottom - place.top;
+      POINT cursor{};
+      GetCursorPos(&cursor);
+      MONITORINFO monitor{sizeof(MONITORINFO)};
+      GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), &monitor);
+      const auto &area = monitor.rcWork;
+      const HINSTANCE module = GetModuleHandleW(nullptr);
+      const HWND window = CreateWindowExW(extended, L"STATIC", L"HiCT", style,
+          area.left + (area.right - area.left - width) / 2,
+          area.top + (area.bottom - area.top - height) / 2, width, height, nullptr, nullptr, module, nullptr);
+      if (window != nullptr) {
+        const HWND label = CreateWindowExW(0, L"STATIC", L"Preparing HiCT portable files\u2026", WS_CHILD | WS_VISIBLE,
+                                          18, 16, 294, 20, window, nullptr, module, nullptr);
+        SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        const INITCOMMONCONTROLSEX common{sizeof(INITCOMMONCONTROLSEX), ICC_PROGRESS_CLASS};
+        InitCommonControlsEx(&common);
+        const HWND bar = CreateWindowExW(0, PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE | PBS_MARQUEE,
+                                        18, 46, 294, 12, window, nullptr, module, nullptr);
+        SendMessageW(bar, PBM_SETMARQUEE, TRUE, 40);
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        UpdateWindow(window);
+      }
+      MSG message{};
+      PeekMessageW(&message, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+      signal.set_value(GetCurrentThreadId());
+      while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+      }
+      if (window != nullptr) DestroyWindow(window);
+    });
+    threadId = started.get();
+  }
+
+  ~ExtractionProgress() {
+    if (!worker.joinable()) return;
+    PostThreadMessageW(threadId, WM_QUIT, 0, 0);
+    worker.join();
+  }
+
+private:
+  std::thread worker;
+  DWORD threadId = 0;
+};
 
 struct Manifest {
   std::string appDirName;
@@ -528,16 +590,7 @@ int runProcess(const std::wstring &commandLine, const std::wstring &workingDirec
 
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
-  HANDLE sink = INVALID_HANDLE_VALUE;
-  if (quiet) {
-    SECURITY_ATTRIBUTES inherited{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    sink = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                       &inherited, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (sink != INVALID_HANDLE_VALUE) {
-      startup.dwFlags = STARTF_USESTDHANDLES;
-      startup.hStdInput = startup.hStdOutput = startup.hStdError = sink;
-    }
-  }
+  const hict_windows::ChildStreams streams(startup, quiet);
   PROCESS_INFORMATION process{};
   const BOOL ok = CreateProcessW(
       nullptr,
@@ -545,13 +598,12 @@ int runProcess(const std::wstring &commandLine, const std::wstring &workingDirec
       nullptr,
       nullptr,
       TRUE,
-      quiet ? CREATE_NO_WINDOW : 0,
+      quiet || !hict_windows::hasConsole() ? CREATE_NO_WINDOW : 0,
       nullptr,
       workingDirectory.empty() ? nullptr : workingDirectory.c_str(),
       &startup,
       &process);
   const auto error = ok ? ERROR_SUCCESS : GetLastError();
-  if (sink != INVALID_HANDLE_VALUE) CloseHandle(sink);
   if (!ok) {
     std::wcerr << L"Failed to start process (Windows error " << error << L"): " << commandLine << L"\n";
     return 1;
@@ -775,21 +827,6 @@ std::wstring javaJarWithArguments(const std::wstring &jar, const std::vector<std
   return L" -Dhict.windows.launcher.argv=true -jar " + quoteArg(jar);
 }
 
-bool isConsoleOwnedByThisProcess() {
-  DWORD processes[4]{};
-  const DWORD count = GetConsoleProcessList(processes, 4);
-  return count <= 1;
-}
-
-void pauseOnFailureIfNeeded(int exitCode) {
-  if (exitCode == 0 || !isConsoleOwnedByThisProcess()) {
-    return;
-  }
-  std::wcerr << L"\nHiCT exited with code " << exitCode << L". Press Enter to close this window...";
-  std::wstring line;
-  std::getline(std::wcin, line);
-}
-
 void printUsage() {
   std::wcout
       << L"HiCT portable Windows launcher\n\n"
@@ -857,6 +894,8 @@ int extractPayload(const std::wstring &selfPath,
   const auto extractorPath = joinPath(targetRoot, L"7zr.exe");
   const auto archivePath = joinPath(targetRoot, L"payload.7z");
   const auto markerPath = joinPath(targetRoot, L".payload.sha256");
+  const ExtractionProgress progress(!hict_windows::hasConsole()
+      && !hict_windows::validHandle(GetStdHandle(STD_OUTPUT_HANDLE)) && readArguments().empty());
   std::wcout << L"Preparing HiCT portable files in " << targetRoot << L"\n";
   copySegmentToFile(selfPath, manifest.extractorOffset, manifest.extractorSize, extractorPath);
   copySegmentToFile(selfPath, manifest.payloadOffset, manifest.payloadSize, archivePath);
@@ -888,13 +927,14 @@ bool startsLauncher(const std::vector<std::wstring> &args) {
 
 int startJava(const std::wstring &appHome, const std::wstring &dataDir,
               const std::vector<std::wstring> &args, bool chooseFallback) {
-  const auto java = joinPath(appHome, L"runtime\\bin\\java.exe");
+  const bool launcher = startsLauncher(args);
+  const auto java = joinPath(appHome, launcher ? L"runtime\\bin\\javaw.exe" : L"runtime\\bin\\java.exe");
   const auto jar = joinPath(appHome, L"lib\\hict.jar");
   const auto configuredOptions = getEnvironmentVariableValue(L"HICT_JAVA_OPTS");
   const auto command = quoteArg(java) + L" -XX:MaxRAMPercentage=50.0";
   SetEnvironmentVariableW(L"HICT_APP_HOME", appHome.c_str());
   SetEnvironmentVariableW(L"HICT_JAR_PATH", jar.c_str());
-  if (managesInstallation(args) || startsLauncher(args)) {
+  if (managesInstallation(args) || launcher) {
     return runProcess(command + L" " + configuredOptions + javaJarWithArguments(jar, args), L"");
   }
   if (args.size() == 1 && args.front() == L"--version") {
@@ -907,7 +947,7 @@ int startJava(const std::wstring &appHome, const std::wstring &dataDir,
     tempDir = selectRuntimeTempDir(candidate, appHome, command, jar, configuredOptions, preflight);
     if (!tempDir.empty()) break;
   }
-  if (tempDir.empty() && chooseFallback && args.empty() && isConsoleOwnedByThisProcess()) {
+  if (tempDir.empty() && chooseFallback && args.empty() && !hict_windows::hasConsole()) {
     const auto chosen = chooseWorkingFolder(L"HiCT could not prepare its temporary files. Choose a writable working folder to retry.");
     if (!chosen.empty()) {
       tempDir = selectRuntimeTempDir(joinPath(chosen, L"HiCT\\runtime"), appHome, command, jar, configuredOptions, preflight);
@@ -927,9 +967,8 @@ int startJava(const std::wstring &appHome, const std::wstring &dataDir,
                     + javaJarWithArguments(jar, args), dataDir);
 }
 
-int run() {
+int run(const std::vector<std::wstring> &args) {
   const auto selfPath = getSelfPath();
-  const auto args = readArguments();
 #ifdef HICT_EXTRACTED_LAUNCHER
   const auto appHome = dirnameOf(dirnameOf(selfPath));
   const auto configuredData = getEnvironmentVariableValue(L"DATA_DIR");
@@ -961,7 +1000,7 @@ int run() {
     if (extractExit == 0 && canLaunchBundledJava(cacheRoot, manifest)) break;
     if (extractExit == 0) extractExit = 1;
   }
-  if (extractExit != 0 && args.empty() && isConsoleOwnedByThisProcess()) {
+  if (extractExit != 0 && args.empty() && !hict_windows::hasConsole()) {
     const auto chosen = chooseWorkingFolder(L"HiCT could not prepare its portable files. Choose a writable folder to retry.");
     if (!chosen.empty()) {
       cacheRoot = joinPath(joinPath(chosen, L"HiCT\\payloads"), cacheKey);
@@ -970,7 +1009,6 @@ int run() {
     }
   }
   if (extractExit != 0) {
-    pauseOnFailureIfNeeded(extractExit);
     return extractExit;
   }
 
@@ -995,20 +1033,20 @@ int run() {
   SetEnvironmentVariableW(L"HICT_PORTABLE_DATA_DIR", dataDir.c_str());
   SetEnvironmentVariableW(L"HICT_PORTABLE_EXE_PATH", selfPath.c_str());
   SetEnvironmentVariableW(L"HICT_PORTABLE_CACHE_DIR", cacheRoot.c_str());
-  const int exitCode = startJava(appHome, dataDir, args, true);
-  pauseOnFailureIfNeeded(exitCode);
-  return exitCode;
+  return startJava(appHome, dataDir, args, true);
 #endif
 }
 
 } // namespace
 
-int wmain() {
+int wmain(int argc, wchar_t **) {
+  const bool desktop = !hict_windows::attachParentConsole() && argc == 1;
   try {
-    return run();
+    const int code = run(readArguments());
+    if (code != 0 && desktop) hict_windows::reportError(L"HiCT exited with code " + std::to_wstring(code) + L".", true);
+    return code;
   } catch (const std::exception &e) {
-    std::cerr << "HiCT portable launcher failed: " << e.what() << "\n";
-    pauseOnFailureIfNeeded(1);
+    hict_windows::reportError(hict_windows::errorText(e.what()), desktop);
     return 1;
   }
 }

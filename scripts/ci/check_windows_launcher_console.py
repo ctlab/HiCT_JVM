@@ -1,0 +1,130 @@
+"""Exercise the GUI and redirected CLI entry points from the real Windows package."""
+
+import argparse
+import ctypes as ct
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+import time
+from ctypes import wintypes as wt
+
+
+def pe_subsystem(path: Path) -> int:
+    with path.open("rb") as stream:
+        assert stream.read(2) == b"MZ", path
+        stream.seek(0x3C)
+        offset, = struct.unpack("<I", stream.read(4))
+        stream.seek(offset)
+        assert stream.read(4) == b"PE\0\0", path
+        stream.seek(offset + 24 + 68)
+        return struct.unpack("<H", stream.read(2))[0]
+
+
+def windows() -> list[dict]:
+    result = []
+    user = ct.windll.user32
+    callback_type = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+    @callback_type
+    def collect(handle, _):
+        if user.IsWindowVisible(wt.HWND(handle)):
+            pid = wt.DWORD()
+            title = ct.create_unicode_buffer(256)
+            class_name = ct.create_unicode_buffer(256)
+            user.GetWindowThreadProcessId(wt.HWND(handle), ct.byref(pid))
+            user.GetWindowTextW(wt.HWND(handle), title, len(title))
+            user.GetClassNameW(wt.HWND(handle), class_name, len(class_name))
+            result.append(dict(handle=handle, pid=pid.value, title=title.value, class_name=class_name.value))
+        return True
+
+    user.EnumWindows(collect, 0)
+    return result
+
+
+def desktop_launch(executable: Path, env: dict, *, cold=False) -> dict:
+    kernel = ct.windll.kernel32
+    # Launch as Explorer would, from a GUI parent without a console or redirection.
+    kernel.FreeConsole()
+    before = {item["handle"] for item in windows()}
+    child = subprocess.Popen([str(executable)], env=env)
+    seen = {}
+    try:
+        cutoff = time.monotonic() + (150 if cold else 45)
+        while time.monotonic() < cutoff:
+            assert child.poll() is None, f"{executable} exited before opening its Swing window"
+            current = [item for item in windows() if item["handle"] not in before]
+            for item in current:
+                seen[item["handle"]] = item
+                assert item["class_name"] != "ConsoleWindowClass", current
+                if item["pid"] == child.pid and item["title"] == "HiCT" and item["class_name"] == "#32770":
+                    raise AssertionError(f"{executable} displayed a startup error: {current}")
+            launcher = next((item for item in current if item["title"] == "HiCT Launcher"
+                             and item["class_name"] == "SunAwtFrame"), None)
+            if launcher:
+                for pid in {child.pid, launcher["pid"]}:
+                    if kernel.AttachConsole(pid):
+                        kernel.FreeConsole()
+                        raise AssertionError(f"HiCT process {pid} received a console")
+                if cold:
+                    assert any(item["pid"] == child.pid and item["title"] == "HiCT"
+                               and item["class_name"].casefold() == "static" for item in seen.values()), seen
+                return {"launcher": launcher, "observed_windows": list(seen.values())}
+            time.sleep(0.05)
+        raise AssertionError(f"No HiCT Swing window appeared for {executable}: {list(seen.values())}")
+    finally:
+        if child.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], check=True,
+                           capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        child.wait(timeout=15)
+
+
+def redirected_command(executable: Path, env: dict, arguments: list[str], expected: str) -> str:
+    completed = subprocess.run([str(executable), *arguments], env=env, capture_output=True,
+                               timeout=60, check=True)
+    output = completed.stdout.decode("utf-8", errors="replace")
+    assert expected in output, (executable, arguments, output, completed.stderr)
+    return output.strip()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", required=True, type=Path)
+    parser.add_argument("--exe", required=True, type=Path)
+    parser.add_argument("--version", required=True)
+    args = parser.parse_args()
+    package = args.package.resolve()
+    portable = args.exe.resolve()
+    extracted = package / "bin" / "hict-cli.exe"
+    starter = package / "bin" / "HiCT-starter.exe"
+    result = {"pe_subsystems": {item.name: pe_subsystem(item) for item in (portable, extracted, starter)}}
+    assert set(result["pe_subsystems"].values()) == {2}, result
+
+    with tempfile.TemporaryDirectory(prefix="hict-launcher-console-") as temporary:
+        work = Path(temporary)
+        env = os.environ | {"HICT_PORTABLE_CACHE_ROOT": str(work / "cache"),
+                            "LOCALAPPDATA": str(work / "local"), "APPDATA": str(work / "roaming"),
+                            "DATA_DIR": str(work / "data"), "HICT_LAUNCHER_CONFIG": str(work / "launcher.properties")}
+        Path(env["DATA_DIR"]).mkdir()
+        Path(env["HICT_LAUNCHER_CONFIG"]).write_text("updateCheckOnStart=false\n", encoding="ascii")
+        root = Path(env["LOCALAPPDATA"]) / "Programs" / "HiCT"
+        version_dir = root / "versions" / args.version
+        version_dir.parent.mkdir(parents=True)
+        (root / "current").write_text(args.version + "\n", encoding="ascii")
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(version_dir), str(package)],
+                       check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+
+        try:
+            result["redirected_help"] = redirected_command(portable, env, ["--hict-run-help"], "Usage:")
+            result["portable_desktop"] = desktop_launch(portable, env, cold=True)
+            result["installed_desktop"] = desktop_launch(starter, env)
+            result["redirected_version"] = redirected_command(starter, env, ["--version"], "HiCT " + args.version)
+        finally:
+            version_dir.rmdir()
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

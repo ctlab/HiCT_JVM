@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../update_rollback.h"
+#include "LauncherConsole.h"
 
 namespace fs = std::filesystem;
 
@@ -55,7 +56,7 @@ static std::wstring quote(const std::wstring& value) {
   return result;
 }
 
-static int launch(const fs::path& file, const std::vector<std::wstring>& arguments) {
+static int launch(const fs::path& file, const std::vector<std::wstring>& arguments, bool desktop) {
   std::wstring command = quote(file.native());
   for (const auto& argument : arguments) {
     command += L" ";
@@ -63,8 +64,12 @@ static int launch(const fs::path& file, const std::vector<std::wstring>& argumen
   }
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
+  const hict_windows::ChildStreams streams(startup);
   PROCESS_INFORMATION process{};
-  if (!CreateProcessW(file.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
+  const DWORD flags = hict_windows::hasConsole() ? 0 : CREATE_NO_WINDOW;
+  if (!CreateProcessW(file.c_str(), command.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &startup, &process)) {
+    const DWORD error = GetLastError();
+    hict_windows::reportError(L"HiCT could not start (Windows error " + std::to_wstring(error) + L").", desktop);
     return 4;
   }
   CloseHandle(process.hThread);
@@ -160,9 +165,13 @@ static void delete_temporary_helper() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+  const bool desktop = !hict_windows::attachParentConsole() && argc == 1;
   try {
     auto local = env(L"LOCALAPPDATA");
-    if (local.empty()) return 4;
+    if (local.empty()) {
+      hict_windows::reportError(L"LOCALAPPDATA is unavailable. HiCT could not find the installation.", desktop);
+      return 4;
+    }
     auto root = fs::path(local) / L"Programs" / L"HiCT";
     if (argc == 3 && std::wstring(argv[1]) == L"--finish-uninstall") {
       int result = finish_uninstall(root, static_cast<DWORD>(std::stoul(argv[2])));
@@ -172,7 +181,7 @@ int wmain(int argc, wchar_t** argv) {
     auto version = utf8_line(root / L"current");
     auto executable = root / L"versions" / version / L"bin" / L"hict-cli.exe";
     if (!valid_version(version) || !fs::is_regular_file(executable)) {
-      std::wcerr << L"HiCT is not installed. Run the downloaded file again.\n";
+      hict_windows::reportError(L"HiCT is not installed. Run the downloaded file again.", desktop);
       return 8;
     }
     if (argc > 1 && std::wstring(argv[1]) == L"--dry-run") {
@@ -201,23 +210,23 @@ int wmain(int argc, wchar_t** argv) {
     const auto pending = arguments.empty() || arguments.front() == L"launcher"
       ? hict_update::read(root, narrow_version) : std::nullopt;
     if (!pending || (arguments.size() > 1 && arguments[1] == L"--uninstall")) {
-      return launch(executable, arguments);
+      return launch(executable, arguments, desktop);
     }
     const auto fallback = std::wstring(pending->previous.begin(), pending->previous.end());
     const auto fallback_launcher = root / L"versions" / fallback / L"bin" / L"hict-cli.exe";
-    if (!fs::is_regular_file(fallback_launcher)) return launch(executable, arguments);
+    if (!fs::is_regular_file(fallback_launcher)) return launch(executable, arguments, desktop);
     SetEnvironmentVariableW(L"HICT_UPDATE_PENDING_VERSION", version.c_str());
     const auto started = std::chrono::steady_clock::now();
-    const int result = launch(executable, arguments);
+    const int result = launch(executable, arguments, desktop);
     SetEnvironmentVariableW(L"HICT_UPDATE_PENDING_VERSION", nullptr);
     if (!hict_update::rollback(root, *pending, result, started)) return result;
     if (env(L"HICT_LAUNCHER_DEFAULT_DATA_DIR") == L"1") {
       const auto data = utf8_line(root / L"data" / fallback);
       if (!data.empty()) SetEnvironmentVariableW(L"DATA_DIR", data.c_str());
     }
-    return launch(fallback_launcher, arguments);
+    return launch(fallback_launcher, arguments, desktop);
   } catch (const std::exception& error) {
-    std::cerr << error.what() << '\n';
+    hict_windows::reportError(hict_windows::errorText(error.what()), desktop);
     return 4;
   }
 }

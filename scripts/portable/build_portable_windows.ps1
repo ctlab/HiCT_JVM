@@ -208,7 +208,8 @@ function Build-WindowsLauncher {
     "/nologo", "/std:c++17", "/O2", "/MT", "/EHsc"
   ) + $defines + @(
     "/Fo:$Output.obj", "/Fe:$Output", $launcherSource,
-    "shell32.lib", "ole32.lib", "/link", "/SUBSYSTEM:CONSOLE,6.01"
+    "shell32.lib", "ole32.lib", "user32.lib", "gdi32.lib", "comctl32.lib",
+    "/link", "/SUBSYSTEM:WINDOWS,6.01", "/ENTRY:wmainCRTStartup"
   ))
   Remove-Item -LiteralPath "$Output.obj"
 }
@@ -256,6 +257,11 @@ function Build-CustomPortableExe {
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="HiCT.PortableLauncher" type="win32"/>
   <description>HiCT portable launcher</description>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
@@ -532,6 +538,9 @@ exact license text of the component used by the build runner.
   --compress=zip-6 `
   --output (Join-Path $appDir "runtime")
 if ($LASTEXITCODE -ne 0) { throw "jlink failed with exit code $LASTEXITCODE." }
+if (-not (Test-Path -LiteralPath (Join-Path $appDir "runtime\bin\javaw.exe") -PathType Leaf)) {
+  throw "The Windows runtime image is missing javaw.exe."
+}
 
 # Both HDF5 and its filter DLLs import this runtime. Keep that dependency
 # next to the bundled Java executable, where the Windows loader can find it.

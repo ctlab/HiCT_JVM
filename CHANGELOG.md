@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open the Windows Launcher without a console window, with visible portable extraction and CLI output in the calling terminal.
+
 - Verify the fresh Launcher fits within 90% of the work area at all four display scales.
 
 - Keep Map Info and automatic FASTA alignment visible without overlapping at high display scales.
