@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.440-ci1-d19b912 -->
 
+- Track tile request completion and cancellation inside Chromium for the live-colour regression.
+
 - Collect additional matched tile timings when a browser trial has too few observations in the p95 tail.
 
 - Make packaged live-colour regression checks wait for completed tile requests after every viewport change.

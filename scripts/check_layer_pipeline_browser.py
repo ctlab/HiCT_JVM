@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from PIL import Image
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect, sync_playwright
 
 from check_layers_after_reverse_browser import ONE, TWO, fixtures
@@ -63,6 +64,7 @@ def run(args):
         page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
         page.add_init_script("""(() => {
             const urls = new WeakMap();
+            const traffic = window.__hictLiveTiles = { pending: new Map(), lastActivity: 0, readyAt: 0 };
             const open = XMLHttpRequest.prototype.open;
             const send = XMLHttpRequest.prototype.send;
             XMLHttpRequest.prototype.open = function(method, url, ...options) {
@@ -70,13 +72,27 @@ def run(args):
                 return open.call(this, method, url, ...options);
             };
             XMLHttpRequest.prototype.send = function(...args) {
+                const url = new URL(urls.get(this), location.href);
+                if (url.pathname !== '/get_tile') return send.apply(this, args);
                 const timing = window.hictThresholdTiming;
-                if (timing?.released !== undefined && timing.firstTile === undefined) {
-                    const url = new URL(urls.get(this), location.href);
-                    if (url.pathname === '/get_tile' && url.searchParams.get('source') === timing.id)
-                        timing.firstTile = performance.now();
+                if (timing?.released !== undefined && timing.firstTile === undefined &&
+                    url.searchParams.get('source') === timing.id) {
+                    timing.firstTile = performance.now();
                 }
-                return send.apply(this, args);
+                const finish = () => {
+                    traffic.pending.delete(this);
+                    traffic.lastActivity = performance.now();
+                };
+                traffic.pending.set(this, url.href);
+                traffic.lastActivity = performance.now();
+                this.addEventListener('loadend', finish, { once: true });
+                try {
+                    return send.apply(this, args);
+                } catch (error) {
+                    this.removeEventListener('loadend', finish);
+                    finish();
+                    throw error;
+                }
             };
         })()""")
         configure_test_api(page, args.api)
@@ -115,43 +131,35 @@ def run(args):
 
         requests = []
         tile_urls = []
-        pending_tiles = {}
-        last_tile_activity = monotonic()
 
         def record_live(request):
-            nonlocal last_tile_activity
             url = urlsplit(request.url)
             if url.path == "/get_tile":
-                last_tile_activity = monotonic()
                 tile_urls.append(request.url)
-                pending_tiles[request] = request.url
             if url.path in ("/set_visualization_options", "/get_tile"):
                 requests.append((url.path, parse_qs(url.query).get("source", [None])[0], monotonic()))
 
-        def finish_tile(request):
-            nonlocal last_tile_activity
-            if pending_tiles.pop(request, None) is not None:
-                last_tile_activity = monotonic()
-
         page.on("request", record_live)
-        page.on("requestfinished", finish_tile)
-        page.on("requestfailed", finish_tile)
 
         def settle_tile_traffic():
-            # A superseded minimap tile can stay in the OpenLayers queue after
-            # its request has ended. The gesture checks measure live requests.
+            # Observe completions and aborts on the actual tile XHR. A replaced
+            # map can leave a stale queue entry or an unmatched Playwright event.
             page.locator(".open-progress-modal").wait_for(state="hidden")
             page.wait_for_function("""() => {
                 const map = window.__hictBenchmark.manager()?.getMap();
                 if (!map || map.getView().getAnimating()) return false;
                 map.renderSync();
+                window.__hictLiveTiles.readyAt = performance.now();
                 return true;
             }""")
-            started = monotonic()
-            deadline = started + 30
-            while pending_tiles or monotonic() - max(started, last_tile_activity) < 0.25:
-                assert monotonic() < deadline, ("Tile traffic did not settle", list(pending_tiles.values()))
-                page.wait_for_timeout(50)
+            try:
+                page.wait_for_function("""() => {
+                    const { pending, lastActivity, readyAt } = window.__hictLiveTiles;
+                    return pending.size === 0 && performance.now() - Math.max(readyAt, lastActivity) >= 250;
+                }""")
+            except PlaywrightTimeoutError as error:
+                pending = page.evaluate("Array.from(window.__hictLiveTiles.pending.values())")
+                raise AssertionError(f"Tile traffic did not settle. Pending page requests: {pending}") from error
 
         def join():
             page.goto(args.url)
