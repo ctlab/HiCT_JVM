@@ -105,14 +105,15 @@ class HictTestServer:
             self.artifact.unlink(missing_ok=True)
 
 
-def configure_test_api(target, address):
-    """Select the disposable API when a test serves the WebUI separately."""
+def configure_test_api(target, address, *, auto_attach=False):
+    """Select the disposable API and preserve explicit fixture setup unless testing auto-attach."""
     endpoint = json.dumps(address)
+    opt_out = "" if auto_attach else "if (!url.searchParams.has('attach')) url.searchParams.set('attach', '0');"
     target.add_init_script(f"""(() => {{
         if (window !== window.top || !/^https?:$/.test(location.protocol)) return;
-        if (location.origin === new URL({endpoint}).origin) return;
         const url = new URL(location.href);
-        url.searchParams.set('api', {endpoint});
+        if (location.origin !== new URL({endpoint}).origin) url.searchParams.set('api', {endpoint});
+        {opt_out}
         history.replaceState(history.state, '', url);
     }})();""")
 

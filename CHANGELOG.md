@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reopen HiCT in the running session automatically, with a Launcher setting and a manual retry if attaching fails.
+
 - Close Electron and Tauri windows with a session-aware prompt and let the Launcher save edits before stopping the server.
 
 - Run the packaged Windows gate against the current weighted Cooler import regression.

@@ -563,6 +563,9 @@ paths:
                   heapUsedBytes: { type: integer, format: int64 }
                   session: { type: string }
                   revision: { type: integer, format: int64, minimum: 0 }
+                  savedCurrentId: { type: integer, format: int64, minimum: 0 }
+                  savedPosition: { type: integer, minimum: 0 }
+                  unsavedFigures: { type: boolean }
                   clientState: { type: object, description: Current Saved Session client settings }
 
   /session/client-state:

@@ -189,6 +189,9 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
         if ("1".equals(ctx.request().getParam("saveDetails")) && journal != null) {
           var summary = journal.summary();
           status.put("session", summary.session()).put("revision", summary.revision());
+          var saved = savedJournals.get(summary.session());
+          status.put("savedCurrentId", saved == null ? 0L : saved.currentId())
+            .put("savedPosition", saved == null ? 0 : saved.position()).put("unsavedFigures", unsavedFigures);
           if (sessionClientState != null) status.put("clientState", sessionClientState.copy());
         }
         return status;

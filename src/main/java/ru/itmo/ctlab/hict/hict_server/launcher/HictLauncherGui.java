@@ -1064,7 +1064,8 @@ public final class HictLauncherGui {
         case "browserMode" -> selectedBrowserMode().wireName;
         case "logLevel" -> this.logLevel;
         case "nativeProcessingMode" -> this.settings.getProperty("nativeProcessingMode", "auto");
-        case "updateCheckOnStart", "verifyUpdateSignatures" -> Boolean.toString(getBooleanSetting(descriptor.key(), true));
+        case "updateCheckOnStart", "verifyUpdateSignatures", "joinRunningSessionOnOpen" ->
+          Boolean.toString(getBooleanSetting(descriptor.key(), true));
         case "updateChannel" -> this.settings.getProperty(descriptor.key(), defaultUpdateChannel());
         default -> getFieldValue(descriptor.key());
       };
@@ -1114,7 +1115,7 @@ public final class HictLauncherGui {
             this.settings.setProperty("nativeProcessingMode", value);
             this.nativeProcessingMode = resolveInitialNativeProcessingMode();
           }
-          case "updateCheckOnStart", "updateChannel", "verifyUpdateSignatures", "launcherSize" ->
+          case "updateCheckOnStart", "updateChannel", "verifyUpdateSignatures", "launcherSize", "joinRunningSessionOnOpen" ->
             this.settings.setProperty(key, value);
           default -> {
             if (descriptor.type() == SettingDescriptor.Kind.MEMORY && !value.isBlank()) {
@@ -2435,7 +2436,8 @@ public final class HictLauncherGui {
     }
 
     private String webUiLaunchUrl() {
-      return webUiUrl() + "?hict_launch=" + System.currentTimeMillis();
+      var query = getBooleanSetting("joinRunningSessionOnOpen", true) ? "" : "&attach=0";
+      return webUiUrl() + "?hict_launch=" + System.currentTimeMillis() + query;
     }
 
     private String clientHost() {

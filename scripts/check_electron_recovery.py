@@ -29,7 +29,7 @@ def main():
         subprocess.run(['java','--class-path',str(Path(args.jar).resolve()),str(Path(__file__).with_name('SequenceViewBrowserFixture.java')),str(data)],check=True,stdout=log,stderr=subprocess.STDOUT)
     digest=hashlib.sha256((data/'sequence.hict.hdf5').read_bytes()).hexdigest()
     reservation=socket.socket();reservation.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);reservation.bind(('127.0.0.1',0));port=reservation.getsockname()[1]
-    url=f'http://127.0.0.1:{port}/';fallback=None
+    origin=f'http://127.0.0.1:{port}';url=origin+'/?attach=0';fallback=None
     state={'status':503,'rootRequests':0};web=None;electron=xvfb=None;dialogs=[];errors=[]
     class Results(list):
         def append(self,value):
@@ -39,7 +39,7 @@ def main():
     class Handler(http.server.SimpleHTTPRequestHandler):
         def log_message(self,*_):pass
         def do_GET(self):
-            if self.path=='/':state['rootRequests']+=1
+            if urlsplit(self.path).path=='/':state['rootRequests']+=1
             if state['status']!=200:
                 self.send_response(state['status']);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(b'<h1>Starting</h1>');return
             super().do_GET()
@@ -79,7 +79,8 @@ def main():
                     return browser,context,page
                 browser,context,page=connect()
                 page.wait_for_url('**/index.html?api=*',wait_until='commit');fallback=page.url
-                assert parse_qs(urlsplit(fallback).query)["api"] == [url.rstrip("/")]
+                assert parse_qs(urlsplit(fallback).query)["api"] == [f'http://127.0.0.1:{port}']
+                assert parse_qs(urlsplit(fallback).query)["attach"] == ["0"]
                 try:page.get_by_role('button',name='Reconnect',exact=True).wait_for()
                 except Exception:
                     subprocess.run(['import','-display',env['DISPLAY'],'-window','root',str(out/'bootstrap-display.png')],env=env,check=True,timeout=10)
@@ -97,9 +98,9 @@ def main():
                     if route.request.is_navigation_request() or path.startswith('/assets/') or route.request.resource_type == 'font':
                         route.fallback()
                     else:
-                        route.continue_(url=api.url + route.request.url.removeprefix(url.rstrip("/")))
+                        route.continue_(url=api.url + route.request.url.removeprefix(origin))
 
-                page.route(url + "**", forward_api)
+                page.route(f'http://127.0.0.1:{port}/**', forward_api)
                 page.reload();page.get_by_role('button',name='Reconnect',exact=True).wait_for()
                 page.evaluate("localStorage.setItem('hict.recovery.probe','keep')")
                 def retry():
@@ -127,16 +128,12 @@ def main():
                 expect(close_prompt).to_be_hidden()
                 assert page.evaluate('window.__hictBenchmark.manager().networkManager.requestManager.hasUnsavedAssemblyEdits()')
                 rows.append('desktop close prompts for one edit and Cancel keeps the edits')
-                before=state['rootRequests'];page.get_by_role('button',name='Reconnect',exact=True).click()
-                prompt=page.get_by_role('alertdialog',name='Unsaved assembly edits',exact=True);prompt.wait_for();page.screenshot(path=str(out/'reconnect-edits.png'));prompt.get_by_role('button',name='Cancel',exact=True).click()
-                assert state['rootRequests']==before and page.url==fallback
-                assert page.evaluate('window.__hictBenchmark.manager().networkManager.requestManager.hasUnsavedAssemblyEdits()')
-                rows.append('bundled interface edits and cancelled reconnect preserve live work')
-                previous=page.evaluate('performance.timeOrigin');page.get_by_role('button',name='Reconnect',exact=True).click()
-                page.get_by_role('alertdialog',name='Unsaved assembly edits',exact=True).get_by_role('button',name='Discard edits',exact=True).click()
+                before=state['rootRequests'];previous=page.evaluate('performance.timeOrigin')
+                page.get_by_role('button',name='Reconnect',exact=True).click()
                 page.wait_for_function("before=>performance.timeOrigin!==before && location.pathname==='/index.html' && document.querySelector('.desktop-recovery')",arg=previous)
                 assert state['rootRequests']==before+1 and not dialogs,dialogs
-                rows.append('approved reconnect has no duplicate unload prompt')
+                assert json.loads(api.http('/launcher/session'))['pendingEdits']
+                rows.append('reconnect has no consent prompt and preserves the pending edit')
                 state['status']=200;page.get_by_role('button',name='Reconnect',exact=True).click();page.wait_for_url(url)
                 page.get_by_role('heading',name='No contact map open',exact=True).wait_for();assert not page.locator('.desktop-recovery').count()
                 before=state['rootRequests'];assert page.evaluate('window.hictDesktop.reconnect()')=={'connected':False};assert state['rootRequests']==before
