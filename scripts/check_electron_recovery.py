@@ -14,7 +14,7 @@ import threading
 import time
 from urllib.request import urlopen
 from urllib.parse import parse_qs,unquote,urlsplit
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 from sequence_browser_harness import BrowserCheck,HictTestServer
 
 
@@ -93,7 +93,8 @@ def main():
                 rows.append('packaged offline startup, native preload and public icons')
                 context.add_init_script('window.__HICT_BENCHMARK_ENABLED__=true')
                 def forward_api(route):
-                    if route.request.is_navigation_request():
+                    path = urlsplit(route.request.url).path
+                    if route.request.is_navigation_request() or path.startswith('/assets/') or route.request.resource_type == 'font':
                         route.fallback()
                     else:
                         route.continue_(url=api.url + route.request.url.removeprefix(url.rstrip("/")))
@@ -117,6 +118,15 @@ def main():
                 page.evaluate('window.__hictBenchmark.manager().viewAndLayersManager.selectEntityRangeByBp(0,4000)')
                 page.get_by_role('button',name='Reverse Selection',exact=True).click();check.settle()
                 assert page.evaluate('window.__hictBenchmark.manager().networkManager.requestManager.hasUnsavedAssemblyEdits()')
+                page.evaluate('void window.hictDesktop.quit()')
+                close_prompt = page.get_by_role('alertdialog', name='Close this HiCT window?', exact=True)
+                expect(close_prompt).to_be_visible()
+                expect(close_prompt.get_by_text('Your edit stays in the running HiCT session.', exact=False)).to_be_visible()
+                page.screenshot(path=str(out/'close-window-edits.png'))
+                close_prompt.get_by_role('button', name='Cancel', exact=True).click()
+                expect(close_prompt).to_be_hidden()
+                assert page.evaluate('window.__hictBenchmark.manager().networkManager.requestManager.hasUnsavedAssemblyEdits()')
+                rows.append('desktop close prompts for one edit and Cancel keeps the edits')
                 before=state['rootRequests'];page.get_by_role('button',name='Reconnect',exact=True).click()
                 prompt=page.get_by_role('alertdialog',name='Unsaved assembly edits',exact=True);prompt.wait_for();page.screenshot(path=str(out/'reconnect-edits.png'));prompt.get_by_role('button',name='Cancel',exact=True).click()
                 assert state['rootRequests']==before and page.url==fallback
@@ -132,7 +142,18 @@ def main():
                 before=state['rootRequests'];assert page.evaluate('window.hictDesktop.reconnect()')=={'connected':False};assert state['rootRequests']==before
                 page.evaluate("localStorage.setItem('hict.recovery.probe','online')")
                 page.screenshot(path=str(out/'reconnected.png'));rows.append('server recovery and recovery-only IPC ownership')
-                page.close();assert electron.wait(timeout=10)==0
+                check=BrowserCheck(page,out);check.menu('File','Join running session');check.settle()
+                page.evaluate('window.__hictBenchmark.manager().viewAndLayersManager.selectEntityRangeByBp(0,4000)')
+                page.get_by_role('button',name='Reverse Selection',exact=True).click();check.settle()
+                page.evaluate('void window.hictDesktop.quit()')
+                close_button = page.get_by_role('alertdialog', name='Close this HiCT window?', exact=True).get_by_role('button', name='Close window', exact=True)
+                expect(close_button).to_be_visible()
+                started = time.monotonic()
+                close_button.click(no_wait_after=True)
+                assert electron.wait(timeout=2)==0
+                assert time.monotonic() - started < 2
+                assert json.loads(api.http('/session/availability'))['filename'] == 'sequence.hict.hdf5'
+                rows.append('Close window completes within two seconds and leaves the server session open')
                 web.shutdown();web.server_close();web=None
                 reservation=socket.socket();reservation.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);reservation.bind(('127.0.0.1',port))
                 browser,context,page=connect()
@@ -141,7 +162,8 @@ def main():
                     print('restart state',page.url,page.locator('body').inner_text(),flush=True)
                     page.screenshot(path=str(out/'restart-failed.png'));raise
                 page.get_by_role('button',name='Reconnect',exact=True).wait_for();assert page.evaluate("localStorage.getItem('hict.recovery.probe')")=='keep'
-                page.close();assert electron.wait(timeout=10)==0;rows.append('bundled-origin preferences survive offline restart')
+                page.evaluate('void window.hictDesktop.quit()');assert electron.wait(timeout=2)==0
+                rows.append('clean desktop closes at once and bundled-origin preferences survive offline restart')
                 browser,context,page=connect(reset=True);page.wait_for_url(fallback)
                 page.get_by_role('button',name='Reconnect',exact=True).wait_for();assert page.evaluate("localStorage.getItem('hict.recovery.probe')") is None
                 assert (out/'electron.log').read_text().count('HICT_WEBUI_RESET_COMPLETE')==1

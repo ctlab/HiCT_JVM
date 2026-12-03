@@ -19,8 +19,13 @@ import java.util.function.Consumer;
 public final class ServerProcess {
   private ServerProcess() {}
 
-  public record SessionStatus(String filename, boolean pendingEdits, long heapUsedBytes) {
+  public record SessionStatus(String filename, boolean pendingEdits, long heapUsedBytes, int pendingEditCount,
+                              String session, long revision, JsonObject clientState) {
     public static final SessionStatus EMPTY = new SessionStatus(null, false, 0);
+
+    public SessionStatus(String filename, boolean pendingEdits, long heapUsedBytes) {
+      this(filename, pendingEdits, heapUsedBytes, pendingEdits ? 1 : 0, null, 0, null);
+    }
   }
 
   public static SessionStatus sessionStatus(HttpClient client, String address) {
@@ -29,8 +34,10 @@ public final class ServerProcess {
       var response = client.send(request, HttpResponse.BodyHandlers.ofString());
       if (response.statusCode() == 200) {
         var session = new JsonObject(response.body());
-        return new SessionStatus(session.getString("filename"), session.getBoolean("pendingEdits", false),
-          session.getLong("heapUsedBytes", 0L));
+        boolean pending = session.getBoolean("pendingEdits", false);
+        return new SessionStatus(session.getString("filename"), pending, session.getLong("heapUsedBytes", 0L),
+          session.getInteger("pendingEditCount", pending ? 1 : 0), session.getString("session"),
+          session.getLong("revision", 0L), session.getJsonObject("clientState"));
       }
     } catch (IOException | IllegalArgumentException | io.vertx.core.json.DecodeException ignored) {
       // Startup and shutdown can interrupt a status poll.

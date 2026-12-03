@@ -543,6 +543,11 @@ paths:
       tags: [Info]
       summary: Read the current session status for the Launcher
       operationId: getLauncherSessionStatus
+      parameters:
+        - in: query
+          name: saveDetails
+          description: Include the current journal revision and the client state needed by the Launcher save dialog.
+          schema: { type: integer, enum: [0, 1] }
       responses:
         '200':
           description: Active map filename, whether a journal contains pending edits, and JVM heap usage.
@@ -554,7 +559,56 @@ paths:
                 properties:
                   filename: { type: string, nullable: true }
                   pendingEdits: { type: boolean }
+                  pendingEditCount: { type: integer, minimum: 0 }
                   heapUsedBytes: { type: integer, format: int64 }
+                  session: { type: string }
+                  revision: { type: integer, format: int64, minimum: 0 }
+                  clientState: { type: object, description: Current Saved Session client settings }
+
+  /session/client-state:
+    post:
+      tags: [Files]
+      summary: Supply the current browser state for a Launcher session save
+      operationId: storeSessionClientState
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session, revision, state, unsavedFigures]
+              properties:
+                session: { type: string }
+                revision: { type: integer, format: int64, minimum: 0 }
+                state: { type: object, description: The client object from the portable session document }
+                unsavedFigures: { type: boolean }
+      responses:
+        '200':
+          description: Client state stored for this open session
+        '409':
+          description: The open session or journal changed
+
+  /session/saved:
+    post:
+      tags: [Files]
+      summary: Record the journal revision after a session file was written
+      operationId: acknowledgeSessionSave
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session, revision]
+              properties:
+                session: { type: string }
+                revision: { type: integer, format: int64, minimum: 0 }
+                figuresSaved: { type: boolean }
+      responses:
+        '200':
+          description: Save acknowledged for the current journal
+        '409':
+          description: The open session or journal changed, and newer edits remain unsaved
 
   /session/availability:
     get:

@@ -90,6 +90,33 @@ public final class LauncherUpdates {
     atomicallyWrite(resumeFile(), readLocal(local, request, MAX_SESSION));
   }
 
+  public void saveOpenSessionTo(HttpClient local, URI server,
+      ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess.SessionStatus status, Path destination)
+      throws IOException, InterruptedException {
+    var options = new JsonObject().put("verifyAssemblyRoundTrip", true).put("fingerprintFiles", true)
+      .put("verifyTrackDefinitions", true);
+    var request = HttpRequest.newBuilder(post(server, "/session/snapshot",
+      HttpRequest.BodyPublishers.ofString(options.encode())), (name, value) -> true);
+    if (status.session() != null) {
+      request.header("X-HiCT-History-Session", status.session())
+        .header("X-HiCT-History-Revision", Long.toString(status.revision()));
+    }
+    var snapshot = new JsonObject(new String(readLocal(local, request.build(), MAX_SESSION), StandardCharsets.UTF_8));
+    var client = status.clientState() == null ? new JsonObject() : status.clientState();
+    var figures = client.getJsonArray("figureSnapshots");
+    int version = figures != null && !figures.isEmpty() ? 5 : snapshot.getInteger("snapshotVersion") == 2 ? 4 : 3;
+    var document = new JsonObject().put("format", "hict-session").put("version", version)
+      .put("savedAt", java.time.Instant.now().toString()).put("snapshot", snapshot).put("client", client).encode()
+      .getBytes(StandardCharsets.UTF_8);
+    if (document.length > MAX_SESSION) throw new IOException("This session exceeds the 32 MiB limit.");
+    atomicallyWrite(destination, document);
+    if (status.session() != null) {
+      var saved = new JsonObject().put("session", status.session()).put("revision", status.revision())
+        .put("figuresSaved", true);
+      readLocal(local, post(server, "/session/saved", HttpRequest.BodyPublishers.ofString(saved.encode())), 8192);
+    }
+  }
+
   public boolean hasSavedSession() {
     Path path = resumeFile();
     return Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Close Electron and Tauri windows with a session-aware prompt and let the Launcher save edits before stopping the server.
+
 - Run the packaged Windows gate against the current weighted Cooler import regression.
 
 - Use the new HiCT app icons in all launchers and share one Windows taskbar identity.

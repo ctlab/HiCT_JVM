@@ -887,30 +887,64 @@ public final class HictLauncherGui {
       }
       Process process = this.serverProcess;
       this.backgroundExecutor.submit(() -> {
-        SessionStatus session = ServerProcess.sessionStatus(this.httpClient, apiUrl("/launcher/session"));
+        SessionStatus session = ServerProcess.sessionStatus(this.httpClient, apiUrl("/launcher/session?saveDetails=1"));
         SwingUtilities.invokeLater(() -> {
           if (this.serverProcess != process) {
             if (close && !isProcessAlive()) shutdownAndClose();
             return;
           }
-          boolean pendingEdits = (session == SessionStatus.EMPTY ? this.sessionStatus : session).pendingEdits();
-          if (pendingEdits && JOptionPane.showConfirmDialog(this.frame,
-            restart ? "Restart HiCT? Unsaved assembly edits are kept in the session history."
-                    : "Stop HiCT? Unsaved assembly edits are kept in the session history.",
-            restart ? "Restart HiCT" : "Stop HiCT", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return;
-          if (close) shutdownAndClose();
-          else {
-            this.stopRequested = true;
-            updateStatusLabels(this.runningReady);
-            if (restart) {
-              this.backgroundExecutor.submit(() -> {
-                stopHiCT();
-                if (!process.isAlive()) SwingUtilities.invokeLater(this::startHiCT);
-              });
-            } else stopHiCTInBackground(false);
+          var status = session == SessionStatus.EMPTY ? this.sessionStatus : session;
+          if (status.pendingEdits()) {
+            int count = status.pendingEditCount();
+            var actions = new String[]{"Save session…", "Cancel", "Stop HiCT"};
+            int answer = JOptionPane.showOptionDialog(this.frame,
+              "Stopping HiCT ends the session. Save a session to keep your edits.",
+              "Stop HiCT with " + count + (count == 1 ? " unsaved edit?" : " unsaved edits?"),
+              JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, actions, actions[1]);
+            if (answer == 0) saveSessionBeforeStop(process, status, close, restart);
+            if (answer != 2) return;
           }
+          stopConfirmedProcess(process, close, restart);
         });
       });
+    }
+
+    private void saveSessionBeforeStop(Process process, SessionStatus status, boolean close, boolean restart) {
+      var chooser = new JFileChooser();
+      chooser.setDialogTitle("Save session…");
+      chooser.setSelectedFile(new java.io.File("hict_session.json"));
+      if (chooser.showSaveDialog(this.frame) != JFileChooser.APPROVE_OPTION) return;
+      var destination = chooser.getSelectedFile().toPath().toAbsolutePath().normalize();
+      if (Files.exists(destination) && JOptionPane.showConfirmDialog(this.frame,
+          "Replace the existing session file?", "Save session…", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+      var sessionUrl = URI.create(apiUrl("/version"));
+      this.backgroundExecutor.submit(() -> {
+        try {
+          new LauncherUpdates(this.installation).saveOpenSessionTo(this.httpClient, sessionUrl, status, destination);
+          SwingUtilities.invokeLater(() -> stopConfirmedProcess(process, close, restart));
+        } catch (IOException failure) {
+          SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(this.frame,
+            failure.getMessage(), "Save session…", JOptionPane.ERROR_MESSAGE));
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+        }
+      });
+    }
+
+    private void stopConfirmedProcess(Process process, boolean close, boolean restart) {
+      if (this.serverProcess != process) return;
+      if (close) {
+        shutdownAndClose();
+        return;
+      }
+      this.stopRequested = true;
+      updateStatusLabels(this.runningReady);
+      if (restart) {
+        this.backgroundExecutor.submit(() -> {
+          stopHiCT();
+          if (!process.isAlive()) SwingUtilities.invokeLater(this::startHiCT);
+        });
+      } else stopHiCTInBackground(false);
     }
 
     void toggleConfiguration() {

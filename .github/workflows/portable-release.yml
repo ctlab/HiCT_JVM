@@ -1417,6 +1417,25 @@ jobs:
           python -m playwright install chromium --only-shell
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Check packaged Electron and Tauri window close on Windows
+        if: ${{ github.event_name == 'release' || github.event_name == 'push' || (inputs.bundle_tauri_browser == 'true' && inputs.bundle_electron_browser == 'true') }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
+          $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
+          python scripts/ci/check_packaged_desktop_close.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output desktop-close
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Preserve packaged Windows desktop close evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-close-windows-x86_64
+          path: desktop-close/
+          if-no-files-found: ignore
+          overwrite: ${{ github.run_attempt != '1' }}
+
       - name: Measure packaged Windows fine-layer reversal
         timeout-minutes: 18
         shell: pwsh
