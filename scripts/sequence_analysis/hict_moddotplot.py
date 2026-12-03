@@ -28,7 +28,7 @@ def run(plan_path):
     settings = dict(kind='moddotplot', upstream=UPSTREAM_COMMIT, parameters=plan['settings'],
                     sourceFasta=plan['sourceFastaIdentity'], windowPolicy='source-bin-current-sequence-v2', gapPolicy=plan.get('gapPolicy', 'legacy-gap-free'))
     resolutions = [level['resolution'] for level in plan['levels']]
-    source = PreparedFasta(plan['input'], plan['inputLength'])
+    source = PreparedFasta(plan)
     try:
         with OverlayWriter(plan['template'], plan['output'], resolutions, settings,
                            overviews=plan.get('overviewLevels', ()), previous=plan.get('previous'),
@@ -38,9 +38,9 @@ def run(plan_path):
                 if r.ndim != 2 or c.ndim != 2 or r.shape[1] not in (4, 6) or c.shape[1] != r.shape[1]:
                     raise ValueError('Each axis needs stripe, bin, sequence start and sequence end')
                 windows = list(dict.fromkeys([tuple(x) for x in r[:, 2:].tolist() + c[:, 2:].tolist()]))
-                sketches = prepare_windows(lambda a, b: source.read(a - plan['inputOffset'], b - plan['inputOffset']),
-                    plan['sequenceLength'], [w[:2] for w in windows], level['resolution'], options, log,
-                    context_bounds=[w[2:] for w in windows] if r.shape[1] == 6 else None)
+                sketches = prepare_windows(source.read, plan['sequenceLength'], [w[:2] for w in windows],
+                    level['resolution'], options, log, context_bounds=[w[2:] for w in windows] if r.shape[1] == 6 else None,
+                    segment_end=source.segment_end)
                 by_window = dict(zip(windows, sketches))
                 rows = [by_window[tuple(w)] for w in r[:, 2:]]
                 cols = [by_window[tuple(w)] for w in c[:, 2:]]

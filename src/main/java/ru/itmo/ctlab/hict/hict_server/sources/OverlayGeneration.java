@@ -4,9 +4,11 @@ import ch.systemsx.cisd.hdf5.HDF5Factory;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import lombok.extern.slf4j.Slf4j;
+import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyAnalysisPlan.Region;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblySequenceSnapshot.Fragment;
 import ru.itmo.ctlab.hict.hict_library.assembly.SequenceDisplayAxis;
+import ru.itmo.ctlab.hict.hict_server.dto.request.conversion.OverlayRegionScope;
 import ru.itmo.ctlab.hict.hict_server.util.AsciiJson;
 
 import java.nio.file.Path;
@@ -61,16 +63,19 @@ public final class OverlayGeneration {
       lastStatus = new JsonObject().put("editedJoins", changed.size());
       if (!changed.isEmpty()) {
         var prefill = options.copy();
-        var region = prefill.getJsonObject("region");
-        if (region == null) {
+        if (!prefill.containsKey("region") && !prefill.containsKey("regions")) {
           lastStatus.put("options", prefill);
         } else {
-          var rows = project(axis, current, region.getLong("rowStart"), region.getLong("rowEnd"));
-          var columns = project(axis, current, region.getLong("columnStart"), region.getLong("columnEnd"));
-          if (rows != null && columns != null) {
-            lastStatus.put("options", prefill.put("region", new JsonObject()
-              .put("rowStart", rows[0]).put("rowEnd", rows[1])
-              .put("columnStart", columns[0]).put("columnEnd", columns[1])));
+          var saved = OverlayRegionScope.read(prefill);
+          var rows = project(axis, sequence, saved.rows());
+          var columns = saved.rows().equals(saved.columns()) ? rows : project(axis, sequence, saved.columns());
+          if (!rows.isEmpty() && !columns.isEmpty()) {
+            var projected = new OverlayRegionScope(rows, columns);
+            projected.write(prefill);
+            if (projected.fragmented()) {
+              prefill.put("originalRegionSpan", new JsonObject().put("rowBp", saved.rowLength()).put("columnBp", saved.columnLength()));
+            }
+            lastStatus.put("options", prefill);
           }
         }
       }
@@ -79,14 +84,19 @@ public final class OverlayGeneration {
     return lastStatus.copy();
   }
 
-  private long[] project(SequenceDisplayAxis axis, AssemblySequenceSnapshot current, long start, long end) {
-    var pieces = current.project(sequence.slice(start, end)).pieces();
-    if (pieces.isEmpty()) return null;
-    long low = pieces.stream().mapToLong(AssemblySequenceSnapshot.ProjectedPiece::assemblyStart).min().orElseThrow();
-    long high = pieces.stream().mapToLong(AssemblySequenceSnapshot.ProjectedPiece::assemblyEnd).max().orElseThrow();
-    var first = axis.overlapping(low, low + 1).getFirst();
-    var last = axis.overlapping(high - 1, high).getFirst();
-    return new long[] { first.assemblyStart() + low - first.displayStart(), last.assemblyStart() + high - last.displayStart() };
+  static List<Region> project(SequenceDisplayAxis axis, AssemblySequenceSnapshot generated, List<Region> regions) {
+    var current = axis.sequence();
+    var pieces = regions.stream()
+      .flatMap(region -> current.project(generated.slice(region.start(), region.end())).pieces().stream())
+      .map(piece -> new Region(piece.assemblyStart(), piece.assemblyEnd())).toList();
+    // Omitted contigs collapse on this axis. Adjoining visible pieces keep the
+    // same contiguous selection semantics even if omitted bases sit between them.
+    return Region.union(pieces).stream().map(region -> {
+      var first = axis.overlapping(region.start(), region.start() + 1).getFirst();
+      var last = axis.overlapping(region.end() - 1, region.end()).getFirst();
+      return new Region(first.assemblyStart() + region.start() - first.displayStart(),
+        last.assemblyStart() + region.end() - last.displayStart());
+    }).toList();
   }
 
   // An endpoint includes its strand-side, so changing orientation changes the

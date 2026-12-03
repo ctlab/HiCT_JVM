@@ -14,6 +14,21 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
 
   public record Region(long start, long end) {
     public Region { if (start < 0 || end <= start) throw new IllegalArgumentException("Choose a nonempty sequence interval"); }
+    public long length() { return end - start; }
+
+    public static List<Region> union(List<Region> regions) {
+      var sorted = regions.stream().sorted(Comparator.comparingLong(Region::start)).toList();
+      var merged = new ArrayList<Region>();
+      for (var region : sorted) {
+        if (merged.isEmpty() || region.start > merged.getLast().end) {
+          merged.add(region);
+        } else {
+          var previous = merged.removeLast();
+          merged.add(new Region(previous.start, Math.max(previous.end, region.end)));
+        }
+      }
+      return List.copyOf(merged);
+    }
   }
   public record Window(int stripe, int bin, long start, long end, long ownedEnd) {
     public Window { if (stripe < 0 || bin < 0 || start < 0 || end <= start || ownedEnd <= start || ownedEnd > end) throw new IllegalArgumentException("Invalid analysis window"); }
@@ -66,9 +81,14 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
 
   public static ResourceEstimate estimate(ChunkedFile map, List<Long> resolutions, Region rows, Region columns,
       java.util.function.BiConsumer<Long, ResourceEstimate> levelEstimate) {
+    return estimate(map, resolutions, List.of(rows), List.of(columns), levelEstimate);
+  }
+
+  public static ResourceEstimate estimate(ChunkedFile map, List<Long> resolutions, List<Region> rows, List<Region> columns,
+      java.util.function.BiConsumer<Long, ResourceEstimate> levelEstimate) {
     final var tuples = map.getAssemblyInfo().contigs();
     final long length = tuples.stream().mapToLong(t -> t.descriptor().getLengthBp()).reduce(0, Math::addExact);
-    if (rows.end > length || columns.end > length) throw new IllegalArgumentException("Selection outside active assembly");
+    validateBounds(rows, columns, length);
     int contigCount = map.getOriginalDescriptors().size();
     var estimate = initialEstimate(contigCount);
     long syntheticStripes = 0;
@@ -86,10 +106,12 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
       } else {
         stripes = map.getStripeCount()[order];
       }
-      final long rowBins = estimateAxis(tuples, rows, order, bp);
-      final long colBins = rows.equals(columns) ? rowBins : estimateAxis(tuples, columns, order, bp);
-      final long rowStripes = Math.min(stripes, estimateStripes(tuples, rows, order, bp));
-      final long colStripes = rows.equals(columns) ? rowStripes : Math.min(stripes, estimateStripes(tuples, columns, order, bp));
+      final long rowBins = rows.stream().mapToLong(region -> estimateAxis(tuples, region, order, bp)).reduce(0, Math::addExact);
+      final long colBins = rows.equals(columns) ? rowBins
+        : columns.stream().mapToLong(region -> estimateAxis(tuples, region, order, bp)).reduce(0, Math::addExact);
+      final long rowStripes = Math.min(stripes, rows.stream().mapToLong(region -> estimateStripes(tuples, region, order, bp)).reduce(0, Math::addExact));
+      final long colStripes = rows.equals(columns) ? rowStripes
+        : Math.min(stripes, columns.stream().mapToLong(region -> estimateStripes(tuples, region, order, bp)).reduce(0, Math::addExact));
       estimate = addLevel(estimate, rowBins, colBins, rowStripes, colStripes, stripes, contigCount);
       levelEstimate.accept(bp, estimate);
     }
@@ -177,16 +199,19 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
 
   /** Caller holds the assembly scheduler/read lock; jobs retain no mutable map. */
   public static AssemblyAnalysisPlan capture(ChunkedFile map, List<Long> resolutions, Region rows, Region columns) {
+    return capture(map, resolutions, List.of(rows), List.of(columns));
+  }
+
+  public static AssemblyAnalysisPlan capture(ChunkedFile map, List<Long> resolutions, List<Region> rows, List<Region> columns) {
     var lock = map.getContigTree().getRootLock().readLock();
     lock.lock();
     try {
       var tuples = map.getAssemblyInfo().contigs();
       var display = map.sequenceDisplayAxis();
       var sequence = display.sequence();
-      if (rows.end > display.assemblyLength() || columns.end > display.assemblyLength())
-        throw new IllegalArgumentException("Selection outside active assembly");
-      if (display.displayBefore(rows.start()) == display.displayBefore(rows.end())
-          || display.displayBefore(columns.start()) == display.displayBefore(columns.end()))
+      validateBounds(rows, columns, display.assemblyLength());
+      if (rows.stream().noneMatch(region -> visible(display, region))
+          || columns.stream().noneMatch(region -> visible(display, region)))
         throw new IllegalArgumentException("Choose a region that contains visible contigs.");
       if (resolutions.isEmpty()) throw new IllegalArgumentException("Choose at least one resolution");
       var levels = new ArrayList<Level>();
@@ -196,18 +221,41 @@ public record AssemblyAnalysisPlan(AssemblySequenceSnapshot sequence, List<Level
         final List<Window> r, c;
         if (order == null) {
           var sourceBins = sequenceBins(map.getOriginalDescriptors().values(), resolution, null);
-          r = sequenceAxis(tuples, sourceBins, resolution, display, rows);
-          c = rows.equals(columns) ? r : sequenceAxis(tuples, sourceBins, resolution, display, columns);
+          r = collectWindows(rows, region -> sequenceAxis(tuples, sourceBins, resolution, display, region));
+          c = rows.equals(columns) ? r : collectWindows(columns, region -> sequenceAxis(tuples, sourceBins, resolution, display, region));
         } else {
           var owners = owners(map.getOriginalDescriptors().values(), order, resolution);
-          r = axis(tuples, owners, order, resolution, display, rows);
-          c = rows.equals(columns) ? r : axis(tuples, owners, order, resolution, display, columns);
+          r = collectWindows(rows, region -> axis(tuples, owners, order, resolution, display, region));
+          c = rows.equals(columns) ? r : collectWindows(columns, region -> axis(tuples, owners, order, resolution, display, region));
         }
         if (r.isEmpty() || c.isEmpty()) throw new IllegalArgumentException("Selection contains no owned contact bins at " + resolution + " bp; choose a larger region or finer resolution");
         levels.add(new Level(resolution, r, c));
       }
       return new AssemblyAnalysisPlan(sequence, levels);
     } finally { lock.unlock(); }
+  }
+
+  private static void validateBounds(List<Region> rows, List<Region> columns, long length) {
+    if (rows.isEmpty() || columns.isEmpty()) throw new IllegalArgumentException("Selection row and column bounds are required");
+    if (rows.stream().anyMatch(region -> region.end > length) || columns.stream().anyMatch(region -> region.end > length))
+      throw new IllegalArgumentException("Selection outside active assembly");
+  }
+
+  private static boolean visible(SequenceDisplayAxis display, Region region) {
+    return display.displayBefore(region.start) < display.displayBefore(region.end);
+  }
+
+  private static List<Window> collectWindows(List<Region> regions, java.util.function.Function<Region, List<Window>> capture) {
+    if (regions.size() == 1) return capture.apply(regions.getFirst());
+    var windows = new LinkedHashMap<Long, Window>();
+    for (var region : regions) {
+      for (var window : capture.apply(region)) {
+        // A cut can leave pieces of the same physical bin in two selected spans.
+        long key = ((long) window.stripe << 32) | Integer.toUnsignedLong(window.bin);
+        windows.merge(key, window, (left, right) -> left.ownedEnd - left.start >= right.ownedEnd - right.start ? left : right);
+      }
+    }
+    return windows.values().stream().sorted(Comparator.comparingLong(Window::start)).toList();
   }
 
   private record SourceBins(ContigDescriptor contig, long firstBin) { }

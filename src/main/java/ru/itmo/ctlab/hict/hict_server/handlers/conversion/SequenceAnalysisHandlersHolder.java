@@ -21,6 +21,7 @@ import ru.itmo.ctlab.hict.hict_server.dto.request.sequence.RepeatPeriodRequestDT
 import ru.itmo.ctlab.hict.hict_server.dto.request.sequence.SequenceAnalysisBudgetRequestDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.sequence.SequenceAnalysisEstimateResponseDTO;
 import ru.itmo.ctlab.hict.hict_server.sources.OverlayGeneration;
+import ru.itmo.ctlab.hict.hict_server.dto.request.conversion.OverlayRegionScope;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 import java.io.*;
 import java.nio.file.*;
@@ -837,16 +838,15 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     final long previousBytes;
     AssemblyAnalysisPlan analysis;
     try {
-      AssemblyAnalysisPlan.Region rows, columns;
-      if (request.getString("scope").equals("assembly")) { rows = new AssemblyAnalysisPlan.Region(0, length); columns = rows; }
-      else if (request.getString("scope").equals("selection")) {
-        var bounds = request.getJsonObject("region");
-        if (bounds == null) throw new IllegalArgumentException("Selection row and column bounds are required");
-        for (String key : List.of("rowStart", "rowEnd", "columnStart", "columnEnd"))
-          exactLong(bounds.getValue(key), key);
-        rows = new AssemblyAnalysisPlan.Region(bounds.getLong("rowStart"), bounds.getLong("rowEnd"));
-        columns = new AssemblyAnalysisPlan.Region(bounds.getLong("columnStart"), bounds.getLong("columnEnd"));
-      } else throw new IllegalArgumentException("Unknown analysis scope");
+      var selection = switch (request.getString("scope")) {
+        case "assembly" -> {
+          var whole = new AssemblyAnalysisPlan.Region(0, length);
+          yield OverlayRegionScope.rectangle(whole, whole);
+        }
+        case "selection" -> OverlayRegionScope.read(request);
+        default -> throw new IllegalArgumentException("Unknown analysis scope");
+      };
+      var visibleSelection = selection.displayCoordinates(axis);
       var primary = (ShareableWrappers.ChunkedFileWrapper) shared.get("chunkedFile");
       var pyramid = AssemblyAnalysisPlan.pyramidLevels(resolutions, primary.getChunkedFile().getResolutions());
       var overview = pyramid.stream().filter(bp -> !resolutions.contains(bp)).toList();
@@ -854,21 +854,19 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       var existing = existingOverlay(map, data, root, fasta, stamp, alignment, settings, gapLength(request));
       previousBytes = request.getBoolean("mergeCompatible") && existing.previous() != null
         ? Files.size(existing.previous().file()) : 0;
-      estimate = estimateOverlay(map, axis, layout, rows, columns, resolutions, overview, pyramid,
+      estimate = estimateOverlay(map, layout, selection, visibleSelection, resolutions, overview, pyramid,
         alignment, settings.getDouble("delta", 0.0), bytesPerWindow, freeDiskSpace.usableBytes(root), previousBytes);
       if (preview) return estimate.toJson().put("hasResultsOfKind", existing.sameKind())
         .put("hasCompatibleResults", existing.previous() != null);
       requireOverlayBudget(estimate, budgetRequest.acceptLargeOutput());
       request.put("overviewLevels", new JsonArray(overview));
-      analysis = AssemblyAnalysisPlan.capture(map, resolutions, rows, columns);
+      analysis = AssemblyAnalysisPlan.capture(map, resolutions, selection.rows(), selection.columns());
       var repeat = settings.copy().put("scope", request.getString("scope")).put("resolutions", new JsonArray(resolutions))
         .put("gapLengthBp", gapLength(request)).put("threads", request.getInteger("threads", -1))
         .put("displayMode", request.getString("displayMode")).put("mergeCompatible", false);
       if (!alignment) repeat.put("sketchSize", repeat.remove("sketch_size")).remove("ambiguous");
       if ("selection".equals(request.getString("scope"))) {
-        repeat.put("region", new JsonObject()
-          .put("rowStart", axis.displayBefore(rows.start())).put("rowEnd", axis.displayBefore(rows.end()))
-          .put("columnStart", axis.displayBefore(columns.start())).put("columnEnd", axis.displayBefore(columns.end())));
+        visibleSelection.write(repeat);
       }
       request.put("hictGenerationOptions", repeat);
     } catch (ArithmeticException overflow) {
@@ -907,32 +905,40 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
   }
 
   private static SequenceAnalysisEstimateResponseDTO estimateOverlay(
-      ChunkedFile map, SequenceDisplayAxis axis, AssemblySequenceLayout layout,
-      AssemblyAnalysisPlan.Region rows, AssemblyAnalysisPlan.Region columns,
+      ChunkedFile map, AssemblySequenceLayout layout, OverlayRegionScope selection, OverlayRegionScope visibleSelection,
       List<Long> requested, List<Long> overview, List<Long> pyramid,
       boolean alignment, double delta, long bytesPerWindow, long usableBytes, long previousBytes) {
-    if (rows.end() > axis.assemblyLength() || columns.end() > axis.assemblyLength())
-      throw new IllegalArgumentException("Selection outside active assembly");
-    long firstRow = axis.displayBefore(rows.start()), lastRow = axis.displayBefore(rows.end());
-    long firstColumn = axis.displayBefore(columns.start()), lastColumn = axis.displayBefore(columns.end());
-    if (firstRow == lastRow || firstColumn == lastColumn)
-      throw new IllegalArgumentException("Choose a region that contains visible contigs.");
     long flank = (long) Math.ceil(requested.getLast() * (1 + delta));
-    long left = Math.max(0, Math.min(firstRow, firstColumn) - flank);
-    long right = Math.max(lastRow, lastColumn);
-    right += Math.min(flank, axis.length() - right);
-    long bases = layout.padded(right, false) - layout.padded(left, true);
-    long fastaBytes = Math.addExact(16L, Math.addExact(bases, Math.ceilDiv(bases, 80L)));
+    long length = layout.sequence().length();
+    var inputs = new ArrayList<AssemblyAnalysisPlan.Region>();
+    inputs.addAll(visibleSelection.rows());
+    inputs.addAll(visibleSelection.columns());
+    if (!visibleSelection.fragmented()) {
+      var range = envelope(inputs);
+      inputs.clear();
+      inputs.add(range);
+    }
+    var paddedInputs = AssemblyAnalysisPlan.Region.union(inputs.stream().map(region -> new AssemblyAnalysisPlan.Region(
+      Math.max(0, region.start() - flank), region.end() + Math.min(flank, length - region.end()))).toList());
+    long fastaBytes = paddedInputs.stream().mapToLong(region -> {
+      long bases = layout.padded(region.end(), false) - layout.padded(region.start(), true);
+      return Math.addExact(visibleSelection.fragmented() ? 32L : 16L, Math.addExact(bases, Math.ceilDiv(bases, 80L)));
+    }).reduce(0, Math::addExact);
     var budget = new OverlayBudget(usableBytes, Runtime.getRuntime().maxMemory() / 4 / bytesPerWindow,
       alignment ? legacyScratchBytes(fastaBytes, true) : fastaBytes, previousBytes, alignment);
     try {
-      AssemblyAnalysisPlan.estimate(map, pyramid, rows, columns, budget::observe);
+      AssemblyAnalysisPlan.estimate(map, pyramid, selection.rows(), selection.columns(), budget::observe);
     } catch (AssemblyAnalysisPlan.ResourceLimitException limit) {
       budget.hardLimit(limit.resolution(), limit.getMessage());
     }
-    return new SequenceAnalysisEstimateResponseDTO(lastRow - firstRow, lastColumn - firstColumn,
+    return new SequenceAnalysisEstimateResponseDTO(visibleSelection.rowLength(), visibleSelection.columnLength(),
       requested, overview, budget.expectedBytes, budget.worstCaseBytes, budget.temporaryBytes, budget.diskBudgetBytes,
       budget.warningLevel, budget.limitingLevel, budget.hardLimitReason);
+  }
+
+  private static AssemblyAnalysisPlan.Region envelope(List<AssemblyAnalysisPlan.Region> regions) {
+    return new AssemblyAnalysisPlan.Region(regions.stream().mapToLong(AssemblyAnalysisPlan.Region::start).min().orElseThrow(),
+      regions.stream().mapToLong(AssemblyAnalysisPlan.Region::end).max().orElseThrow());
   }
 
   static void requireOverlayBudget(SequenceAnalysisEstimateResponseDTO estimate, boolean acceptLargeOutput) {
@@ -1079,8 +1085,9 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
         var axis = map.sequenceDisplayAxis();
         var layout = AssemblySequenceLayout.capture(map, 0L).visibleSequence(axis);
         var full = new AssemblyAnalysisPlan.Region(0, axis.assemblyLength());
+        var scope = OverlayRegionScope.rectangle(full, full);
         long bytesPerWindow = 256L + Long.BYTES * settings.getInteger("sketch_size");
-        var estimate = estimateOverlay(map, axis, layout, full, full, resolutions, List.of(), resolutions,
+        var estimate = estimateOverlay(map, layout, scope, scope.displayCoordinates(axis), resolutions, List.of(), resolutions,
           false, settings.getDouble("delta"), bytesPerWindow, freeDiskSpace.usableBytes(job.directory), 0);
         requireOverlayBudget(estimate, SequenceAnalysisBudgetRequestDTO.fromJson(job.request).acceptLargeOutput());
         var analysis = AssemblyAnalysisPlan.capture(map, resolutions, full, full);
@@ -1134,18 +1141,36 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       job.state = "preparing"; job.save();
       job.sourceFasta = fasta.toString(); job.sourceStamp = stamp.toString();
       job.toolCommand = executable.toString(); job.toolSha256 = sha256(executable);
-      long start = analysis.sequence().length(), end = 0;
       double delta = settings.getDouble("delta", 0.0);
-      for (var level : analysis.levels()) {
-        for (var axis : List.of(level.rows(), level.columns())) for (var w : axis) {
-          start = Math.min(start, Math.max(0L, (long) Math.floor(w.start() - level.resolution() * delta)));
-          end = Math.max(end, Math.min(analysis.sequence().length(), (long) Math.ceil((aligner == null ? w.end() : w.ownedEnd()) + level.resolution() * delta)));
+      var generation = job.request.getJsonObject("hictGenerationOptions");
+      final boolean fragmented = generation != null && generation.containsKey("regions");
+      List<AssemblyAnalysisPlan.Region> inputRanges;
+      List<AssemblyAnalysisPlan.Region> rowRanges = List.of(), columnRanges = List.of();
+      if (fragmented) {
+        rowRanges = overlaySequenceRanges(analysis, layout, true, aligner != null, delta);
+        columnRanges = analysis.levels().stream().allMatch(level -> level.rows().equals(level.columns()))
+          ? rowRanges : overlaySequenceRanges(analysis, layout, false, aligner != null, delta);
+        var ranges = new ArrayList<>(rowRanges);
+        ranges.addAll(columnRanges);
+        inputRanges = AssemblyAnalysisPlan.Region.union(ranges);
+      } else {
+        long start = analysis.sequence().length(), end = 0;
+        for (var level : analysis.levels()) {
+          for (var axis : List.of(level.rows(), level.columns())) for (var w : axis) {
+            start = Math.min(start, Math.max(0L, (long) Math.floor(w.start() - level.resolution() * delta)));
+            end = Math.max(end, Math.min(analysis.sequence().length(), (long) Math.ceil((aligner == null ? w.end() : w.ownedEnd()) + level.resolution() * delta)));
+          }
         }
+        inputRanges = List.of(new AssemblyAnalysisPlan.Region(start, end));
       }
       var input = job.directory.resolve("assembly.fasta");
       var digest = java.security.MessageDigest.getInstance("SHA-256");
       try (var out = new java.security.DigestOutputStream(new BufferedOutputStream(Files.newOutputStream(input, StandardOpenOption.CREATE_NEW)), digest)) {
-        processor.writeLayout(fasta, out, layout, start, end, "analysis");
+        for (int i = 0; i < inputRanges.size(); i++) {
+          var range = inputRanges.get(i);
+          job.checkCancelled();
+          processor.writeLayout(fasta, out, layout, range.start(), range.end(), fragmented ? "analysis-" + (i + 1) : "analysis");
+        }
       }
       job.inputSha256 = HexFormat.of().formatHex(digest.digest());
       job.checkCancelled(); stamp.check(fasta);
@@ -1211,11 +1236,21 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
         .put("templateName", standalone ? fasta.getFileName().toString() : template.getFileName().toString())
         .put("jobId", job.id)
         .put("gapPolicy", gapPolicy)
-        .put("input", input.toString()).put("inputOffset", layout.padded(start, true)).put("inputLength", layout.padded(end, false) - layout.padded(start, true))
+        .put("input", input.toString())
         .put("sequenceLength", layout.length()).put("sourceFastaIdentity", sourceIdentity)
         .put("inputSha256", job.inputSha256).put("snapshot", analysis.sequence().fingerprint())
         .put("sourceFragments", fragmentsJson(analysis.sequence())).put("levels", levels)
         .put("overviewLevels", job.request.getJsonArray("overviewLevels"));
+      if (fragmented) {
+        plan.put("inputSegments", paddedRanges(inputRanges, layout));
+        if (aligner != null) {
+          plan.put("rowSequences", paddedRanges(rowRanges, layout)).put("columnSequences", paddedRanges(columnRanges, layout));
+        }
+      } else {
+        var range = inputRanges.getFirst();
+        long offset = layout.padded(range.start(), true);
+        plan.put("inputOffset", offset).put("inputLength", layout.padded(range.end(), false) - offset);
+      }
       if (previous != null) plan.put("previous", previous.toString());
       var planFile = job.directory.resolve("analysis-plan.json");
       Files.writeString(planFile, AsciiJson.encode(plan, true), StandardOpenOption.CREATE_NEW);
@@ -1286,6 +1321,27 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       trimCompletedJobs();
       Thread.interrupted();
     }
+  }
+
+  private static List<AssemblyAnalysisPlan.Region> overlaySequenceRanges(AssemblyAnalysisPlan analysis,
+      AssemblySequenceLayout layout, boolean rows, boolean alignment, double delta) {
+    var ranges = new ArrayList<AssemblyAnalysisPlan.Region>();
+    for (var level : analysis.levels()) {
+      double flank = alignment ? 0 : level.resolution() * delta;
+      for (var window : rows ? level.rows() : level.columns()) {
+        long left = layout.segmentStart(window.start());
+        long right = layout.segmentEnd(window.start());
+        long start = Math.max(left, (long) Math.floor(window.start() - flank));
+        long end = Math.min(right, (long) Math.ceil((alignment ? window.ownedEnd() : window.end()) + flank));
+        ranges.add(new AssemblyAnalysisPlan.Region(start, end));
+      }
+    }
+    return AssemblyAnalysisPlan.Region.union(ranges);
+  }
+
+  private static JsonArray paddedRanges(List<AssemblyAnalysisPlan.Region> ranges, AssemblySequenceLayout layout) {
+    return new JsonArray(ranges.stream().map(region -> new JsonArray()
+      .add(layout.padded(region.start(), true)).add(layout.padded(region.end(), false))).toList());
   }
 
   void checkOverlayDisk(Job job) throws IOException {

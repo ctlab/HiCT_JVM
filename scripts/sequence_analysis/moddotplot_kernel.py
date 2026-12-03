@@ -6,6 +6,7 @@ reverse-complement sequence windows comparable in either orientation.
 """
 from __future__ import annotations
 import math
+from bisect import bisect_right
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -46,25 +47,51 @@ class WindowSketch(NamedTuple):
 
 
 class PreparedFasta:
-    """Random access to HiCT's own single-record, 80-column UTF-8/ASCII export."""
-    def __init__(self, path, length):
-        self.stream = open(path, 'rb')
-        self.length = int(length)
-        header = self.stream.readline()
-        if not header.startswith(b'>') or self.length < 0:
+    """Random access to HiCT's 80-column records by frozen assembly coordinate."""
+    def __init__(self, plan):
+        self.stream = open(plan['input'], 'rb')
+        self.records = []
+        ranges = plan.get('inputSegments')
+        if ranges is None:
+            start = plan['inputOffset']
+            ranges = [(start, start + plan['inputLength'])]
+        previous = -1
+        offset = 0
+        try:
+            for start, end in ranges:
+                if not previous <= start < end <= plan['sequenceLength']:
+                    raise ValueError('Invalid prepared FASTA interval')
+                self.stream.seek(offset)
+                if not self.stream.readline().startswith(b'>'):
+                    raise ValueError('Expected a prepared FASTA record')
+                payload = self.stream.tell()
+                length = end - start
+                if len(self.stream.readline().rstrip(b'\n')) != min(80, length):
+                    raise ValueError('Prepared FASTA must use 80-column wrapping')
+                self.records.append((start, end, payload))
+                offset = payload + length + (length + 79) // 80
+                previous = end
+            self.starts = [start for start, _, _ in self.records]
+        except BaseException:
             self.stream.close()
-            raise ValueError('Expected a prepared single-record FASTA')
-        self.offset = self.stream.tell()
-        first = self.stream.readline()
-        if len(first.rstrip(b'\n')) != min(80, self.length):
-            self.stream.close()
-            raise ValueError('Prepared FASTA must use 80-column wrapping')
+            raise
+
+    def record(self, start):
+        index = bisect_right(self.starts, start) - 1
+        if index < 0 or start >= self.records[index][1]:
+            raise ValueError('Sequence window outside prepared assembly intervals')
+        return self.records[index]
+
+    def segment_end(self, start):
+        return self.record(start)[1]
 
     def read(self, start, end):
-        if not 0 <= start <= end <= self.length:
-            raise ValueError('Sequence window outside frozen assembly')
+        first, last, offset = self.record(start)
+        if not start <= end <= last:
+            raise ValueError('Sequence window crosses a gap between prepared assembly intervals')
+        start, end = start - first, end - first
         a, b = start + start // 80, end + end // 80
-        self.stream.seek(self.offset + a)
+        self.stream.seek(offset + a)
         data = self.stream.read(b - a).replace(b'\n', b'')
         if len(data) != end - start:
             raise ValueError('Prepared FASTA is truncated or malformed')
@@ -74,7 +101,8 @@ class PreparedFasta:
         self.stream.close()
 
 
-def prepare_windows(read_sequence, sequence_length, windows, resolution, settings, log=lambda _: None, context_bounds=None):
+def prepare_windows(read_sequence, sequence_length, windows, resolution, settings, log=lambda _: None,
+                    context_bounds=None, segment_end=None):
     """Read/hash at most 8 MiB or 1024 windows per batch (plus one long window)."""
     windows = [tuple(map(int, w)) for w in windows]
     if resolution <= 0 or any(not 0 <= a < b <= sequence_length or b - a > resolution for a, b in windows):
@@ -94,9 +122,10 @@ def prepare_windows(read_sequence, sequence_length, windows, resolution, setting
     while cursor < len(order):
         stop = cursor + 1
         start_bp, end_bp = expanded[order[cursor]]
+        batch_limit = min(start_bp + 8 * 1024 * 1024, segment_end(start_bp) if segment_end else sequence_length)
         while stop < len(order) and stop - cursor < 1024:
             _, next_end = expanded[order[stop]]
-            if max(end_bp, next_end) - start_bp > 8 * 1024 * 1024:
+            if max(end_bp, next_end) > batch_limit:
                 break
             end_bp = max(end_bp, next_end)
             stop += 1

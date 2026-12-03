@@ -2735,6 +2735,8 @@ paths:
                     rowEnd: {type: integer, format: int64, minimum: 1}
                     columnStart: {type: integer, format: int64, minimum: 0}
                     columnEnd: {type: integer, format: int64, minimum: 1}
+                regions:
+                  $ref: '#/components/schemas/FragmentedOverlayRegion'
       responses:
         '202': {description: Analysis queued; poll sequence/jobs/list for progress and outputFile}
         '400': {description: Invalid parameters or selection}
@@ -2777,6 +2779,8 @@ paths:
                     rowEnd: {type: integer, format: int64, minimum: 1}
                     columnStart: {type: integer, format: int64, minimum: 0}
                     columnEnd: {type: integer, format: int64, minimum: 1}
+                regions:
+                  $ref: '#/components/schemas/FragmentedOverlayRegion'
       responses:
         '202': {description: Analysis queued; poll sequence/jobs/list for progress and outputFile}
         '400': {description: Invalid parameters or selection}
@@ -3073,6 +3077,15 @@ components:
             editedJoins: { type: integer, minimum: 0, description: Current joins absent from the captured assembly. }
             options:
               description: Settings for a new generation job with the original scope projected to the current assembly, when that scope is still available.
+              type: object
+              properties:
+                originalRegionSpan:
+                  type: object
+                  description: Original selection dimensions before projection into multiple assembly intervals.
+                  required: [rowBp, columnBp]
+                  properties:
+                    rowBp: {type: integer, format: int64, minimum: 1}
+                    columnBp: {type: integer, format: int64, minimum: 1}
               anyOf:
                 - $ref: '#/paths/~1sequence~1moddotplot~1jobs/post/requestBody/content/application~1json/schema'
                 - $ref: '#/paths/~1sequence~1dotplot~1jobs/post/requestBody/content/application~1json/schema'
@@ -4342,6 +4355,26 @@ components:
           type: boolean
           default: true
       required: [files]
+    FragmentedOverlayRegion:
+      type: object
+      description: Disjoint selection intervals in current assembly coordinates. Omit region when using regions. A job computes the Cartesian product of the row and column unions.
+      required: [rows, columns]
+      properties:
+        rows:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/OverlayRegionInterval' }
+        columns:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/OverlayRegionInterval' }
+    OverlayRegionInterval:
+      type: object
+      description: Zero-based half-open base-pair interval with start less than end.
+      required: [start, end]
+      properties:
+        start: {type: integer, format: int64, minimum: 0}
+        end: {type: integer, format: int64, minimum: 1}
     SequenceAnalysisEstimate:
       type: object
       required: [rowBp, columnBp, requestedLevels, overviewLevels, expectedBytes, worstCaseBytes, estimatedBytes, temporaryBytes, diskBudgetBytes]

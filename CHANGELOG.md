@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Regenerate Dotplot and ModDotPlot only in the original selected pieces after assembly edits.
+
 - Keep Reverse Selection help available without a delayed popover during assembly edits.
 
 - Verify signed Development updates on Linux, Windows and Apple Silicon for the Part K release.

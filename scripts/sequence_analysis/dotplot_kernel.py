@@ -15,15 +15,38 @@ from moddotplot_kernel import PreparedFasta
 from overlay_store import OverlayWriter
 
 
-def write_region(source, path, start, end, offset, name):
+def write_regions(source, path, ranges, axis):
+    records = {}
     with open(path, 'xb') as out:
-        out.write(('>' + name + '\n').encode())
-        for left in range(start, end, 80 * 8192):
-            sequence = source.read(left - offset, min(end, left + 80 * 8192) - offset)
-            out.write(b''.join(sequence[i:i+80] + b'\n' for i in range(0, len(sequence), 80)))
+        for index, (start, end) in enumerate(ranges, 1):
+            name = axis if len(ranges) == 1 else f'{axis}-{index}'
+            records[name] = (start, end - start)
+            out.write(('>' + name + '\n').encode())
+            for left in range(start, end, 80 * 8192):
+                sequence = source.read(left, min(end, left + 80 * 8192))
+                out.write(b''.join(sequence[i:i+80] + b'\n' for i in range(0, len(sequence), 80)))
+    return records
 
 
-def sample_paf(path, rows, columns, row_offset, col_offset, step_bp, min_length, emit):
+def sample_self_match(rows, columns, start, end, interval, emit):
+    """Keep exact self-match samples fixed within each owned source bin."""
+    ri = np.flatnonzero((rows[:, 2] < end) & (rows[:, 3] > start))
+    ci = np.searchsorted(columns[:, 2], rows[ri, 2], side='left')
+    valid = ci < len(columns)
+    ri, ci = ri[valid], ci[valid]
+    same_bin = np.all(rows[ri, :3] == columns[ci, :3], axis=1)
+    ri, ci = ri[same_bin], ci[same_bin]
+    # A centred within-bin grid has the same number of samples when the
+    # aligner emits the diagonal as one record or several clipped records.
+    anchor = rows[ri, 2] + interval // 2
+    first = np.maximum(start, rows[ri, 2]) - anchor
+    last = np.minimum(end, np.minimum(rows[ri, 3], columns[ci, 3])) - anchor
+    counts = np.maximum(0, -((-last) // interval) + (-first // interval))
+    nonzero = counts > 0
+    emit(ri[nonzero], ci[nonzero], counts[nonzero])
+
+
+def sample_paf(path, rows, columns, row_records, col_records, step_bp, min_length, emit):
     """Emit canonical physical-bin pairs; reject points in unowned bin gaps."""
     if step_bp < 1 or min_length < 1:
         raise ValueError('Sample interval and minimum alignment length must be positive')
@@ -33,16 +56,21 @@ def sample_paf(path, rows, columns, row_offset, col_offset, step_bp, min_length,
             if len(fields) < 12:
                 raise ValueError('Malformed PAF record')
             qlen, qs, qe, tlen, ts, te, length = map(int, (fields[1], fields[2], fields[3], fields[6], fields[7], fields[8], fields[10]))
-            if fields[0] != 'rows' or fields[5] != 'columns' or fields[4] not in ('+', '-') or not (0 <= qs < qe <= qlen and 0 <= ts < te <= tlen):
+            query, target = row_records.get(fields[0]), col_records.get(fields[5])
+            if (query is None or target is None or qlen != query[1] or tlen != target[1]
+                    or fields[4] not in ('+', '-') or not (0 <= qs < qe <= qlen and 0 <= ts < te <= tlen)):
                 raise ValueError('PAF coordinates do not match prepared axes')
             if length < min_length:
+                continue
+            if fields[4] == '+' and (query[0] + qs, query[0] + qe) == (target[0] + ts, target[0] + te):
+                sample_self_match(rows, columns, query[0] + qs, query[0] + qe, step_bp, emit)
                 continue
             steps = max(1, length // step_bp)
             for start in range(0, steps + 1, 8192):
                 fraction = np.arange(start, min(steps + 1, start + 8192), dtype=np.float64) / steps
-                q = qs + np.floor(fraction * (qe - qs - 1) + 0.5).astype(np.int64) + row_offset
+                q = qs + np.floor(fraction * (qe - qs - 1) + 0.5).astype(np.int64) + query[0]
                 t = np.floor(fraction * (te - ts - 1) + 0.5).astype(np.int64)
-                t = (ts + t if fields[4] == '+' else te - 1 - t) + col_offset
+                t = (ts + t if fields[4] == '+' else te - 1 - t) + target[0]
                 ri = np.searchsorted(rows[:, 2], q, side='right') - 1
                 ci = np.searchsorted(columns[:, 2], t, side='right') - 1
                 valid = (ri >= 0) & (ci >= 0)
@@ -58,21 +86,24 @@ def run(plan, log=print):
     if options['k'] > 28 or options['threads'] > 256:
         raise ValueError('Aligner k must be <=28 and threads <=256')
     root = Path(plan['output']).parent
-    row_start = min(w[2] for level in plan['levels'] for w in level['rows'])
-    row_end = max(w[3] for level in plan['levels'] for w in level['rows'])
-    col_start = min(w[2] for level in plan['levels'] for w in level['columns'])
-    col_end = max(w[3] for level in plan['levels'] for w in level['columns'])
-    source = PreparedFasta(plan['input'], plan['inputLength'])
+    def axis_ranges(axis, field):
+        if field in plan:
+            return plan[field]
+        start = min(w[2] for level in plan['levels'] for w in level[axis])
+        end = max(w[3] for level in plan['levels'] for w in level[axis])
+        return [(start, end)]
+
+    source = PreparedFasta(plan)
     try:
-        write_region(source, root / 'rows.fasta', row_start, row_end, plan['inputOffset'], 'rows')
-        write_region(source, root / 'columns.fasta', col_start, col_end, plan['inputOffset'], 'columns')
+        row_records = write_regions(source, root / 'rows.fasta', axis_ranges('rows', 'rowSequences'), 'rows')
+        col_records = write_regions(source, root / 'columns.fasta', axis_ranges('columns', 'columnSequences'), 'columns')
     finally:
         source.close()
     with open(plan['aligner'], 'rb') as stream:
         aligner_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
     settings = dict(kind='alignment-dotplot',
                     parameters={key: value for key, value in options.items() if key != 'threads'}, alignerSha256=aligner_sha,
-                    sourceFasta=plan['sourceFastaIdentity'], sampling='paf-linear-endpoints-v1', gapPolicy=plan.get('gapPolicy', 'legacy-gap-free'))
+                    sourceFasta=plan['sourceFastaIdentity'], sampling='paf-source-bin-self-matches-v2', gapPolicy=plan.get('gapPolicy', 'legacy-gap-free'))
     threads = plan.get('execution', {}).get('threads', options.get('threads', 1))
     command = [plan['aligner'], '-t', str(threads), '-k', str(options['k']), '-w', str(options['window']),
                '-m', str(options['chainScore']), '-P', '--no-long-join', str(root / 'columns.fasta'), str(root / 'rows.fasta')]
@@ -101,12 +132,14 @@ def run(plan, log=print):
             try:
                 db.execute('CREATE TABLE samples(a INTEGER, b INTEGER, n INTEGER, PRIMARY KEY(a,b)) WITHOUT ROWID')
                 db.execute('PRAGMA cache_size=-8192')
-                def accept(ri, ci):
+                def accept(ri, ci, counts=None):
                     a, b = rkeys[ri], ckeys[ci]
-                    keys, counts = np.unique(np.column_stack((np.minimum(a, b), np.maximum(a, b))), axis=0, return_counts=True)
+                    keys = np.column_stack((np.minimum(a, b), np.maximum(a, b)))
+                    if counts is None:
+                        keys, counts = np.unique(keys, axis=0, return_counts=True)
                     db.executemany('INSERT INTO samples VALUES (?,?,?) ON CONFLICT(a,b) DO UPDATE SET n=n+excluded.n',
                                    [(int(a), int(b), int(n)) for (a,b),n in zip(keys,counts)])
-                sample_paf(root / 'alignment.paf', rows, cols, row_start, col_start,
+                sample_paf(root / 'alignment.paf', rows, cols, row_records, col_records,
                            options['sampleBp'], options['minAlignmentLength'], accept)
                 db.commit()
                 writer.record_coverage(resolution, rows[:, :2], cols[:, :2], dict(snapshot=plan['snapshot'],
