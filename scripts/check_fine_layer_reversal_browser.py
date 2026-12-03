@@ -19,6 +19,7 @@ from sequence_browser_harness import BrowserCheck, configure_test_api
 
 FINE_LEVELS = (15, 60, 240, 960)
 ZOOM_LEVELS = (2000, 1000, 960, 480, 240, 77.9415067, 60, 29, 15, 2, 1 / 24, 15, 1000)
+SPARSE_ZOOM_PROBES = 96
 CLIENT_PROFILES = {
     "normal": (1, 1, 1536, 864),
     "software-compositing": (4, 1.5, 1536, 864),
@@ -423,8 +424,8 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
 
         def sample_sparse_zoom():
             # A coarse layer can request only one new tile while the finer
-            # dotplot zooms. Sample those same tiles on both sides of the edit
-            # so a single request cannot stand in for the 95th percentile.
+            # dotplot zooms. Probe the same addresses on both sides of the
+            # edit with enough observations to measure a within-trial tail.
             if phase == "before":
                 for (edit, label, kind), samples in group_timings().items():
                     if edit == phase and label == zoom and len(samples) < 32:
@@ -433,7 +434,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             for (label, kind), requests in sparse_tile_requests.items():
                 if label != zoom:
                     continue
-                for index in range(32):
+                for index in range(SPARSE_ZOOM_PROBES):
                     params = {**requests[index % len(requests)], "qaSample": f"{phase}-{kind}-{label}-{index}"}
                     began = time.monotonic()
                     response = page.request.get(api + "/get_tile?" + urlencode(params))

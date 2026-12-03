@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Collect more matched tile timings when a zoom draws few new tiles while keeping the existing reversal latency limits.
+
 - Wait for session attachment before testing the detail viewport for layer colours and sequence letters.
 
 - Render the requested letter viewport before sampling glyphs and verify that the intended threshold control captures each timed soak drag.
