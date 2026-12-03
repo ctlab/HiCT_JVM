@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -22,7 +23,7 @@ def unused_port() -> int:
         return reservation.getsockname()[1]
 
 
-def check_window(chromium, base, payload, work, output, engine, filename, *, edit):
+def check_window(chromium, base, payload, work, output, engine, *, edit):
     manifest = json.loads((payload / "manifest.json").read_text(encoding="utf8"))
     debug = unused_port()
     endpoint = f"http://127.0.0.1:{debug}"
@@ -48,25 +49,12 @@ def check_window(chromium, base, payload, work, output, engine, filename, *, edi
             browser = chromium.connect_over_cdp(endpoint)
             context = browser.contexts[0]
             page = context.pages[0] if context.pages else context.wait_for_event("page", timeout=15000)
-            page.wait_for_function("typeof window.hictConfirmDesktopClose === 'function'")
-            if edit:
-                # The wrapper owns its initial navigation. Reload its loaded page only after startup.
-                page.add_init_script("window.__HICT_BENCHMARK_ENABLED__ = true")
-                page.reload(wait_until="domcontentloaded")
-                page.wait_for_function("typeof window.hictConfirmDesktopClose === 'function'")
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
+            page.wait_for_function("typeof window.hictConfirmDesktopClose === 'function'")
+            expect(page.get_by_text("Continued your session", exact=True)).to_be_visible(timeout=15000)
             quit_app = "void window.hictDesktop.quit()" if engine == "electron" else "void window.__TAURI__.core.invoke('quit_app')"
             if edit:
-                page.evaluate("""async ([filename, address]) => {
-                    if (!window.__hictBenchmark.manager()) await window.__hictBenchmark.open(filename, address);
-                }""", [filename, base.rstrip("/")])
-                page.wait_for_function("Boolean(window.__hictBenchmark?.manager())")
-                page.evaluate("window.__hictBenchmark.manager().viewAndLayersManager.selectEntityRangeByBp(0, 4000)")
-                with page.expect_response("**/reverse_selection_range") as response:
-                    page.get_by_role("button", name="Reverse Selection", exact=True).click()
-                assert response.value.ok
-                page.wait_for_function("window.__hictBenchmark.manager().networkManager.requestManager.hasUnsavedAssemblyEdits()")
                 page.evaluate(quit_app)
                 prompt = page.get_by_role("alertdialog", name="Close this HiCT window?", exact=True)
                 expect(prompt).to_be_visible()
@@ -88,8 +76,30 @@ def check_window(chromium, base, payload, work, output, engine, filename, *, edi
             return time.monotonic() - started
         finally:
             if process.poll() is None:
-                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
+                else:
+                    process.terminate()
                 process.wait(timeout=10)
+
+
+def exercise_sessions(chromium, port, payload, work, output, engine, filename):
+    results = {}
+    for edit in (False, True):
+        if api(port, "/session/availability")["available"]:
+            api(port, "/close", {"discardAutosave": True})
+        api(port, "/open", {"filename": filename})
+        # The wrapper must adopt a real server session through its own initial navigation.
+        if edit:
+            api(port, "/reverse_selection_range", {"startBP": 0, "endBP": 268000})
+        before = api(port, "/launcher/session?saveDetails=1")
+        assert before["pendingEditCount"] == int(edit), before
+        elapsed = check_window(chromium, f"http://127.0.0.1:{port}/", payload, work, output, engine, edit=edit)
+        after = api(port, "/launcher/session?saveDetails=1")
+        for field in ("filename", "session", "revision", "pendingEditCount"):
+            assert after[field] == before[field], (field, before, after)
+        results[f"{engine}-{edit}"] = elapsed
+    return results
 
 
 def main():
@@ -109,11 +119,9 @@ def main():
             filename = job(port, output, "desktop-import", source.name, "desktop.hict.hdf5")
             for engine in ("electron", "tauri"):
                 payload = app / "browsers/windows_x86_64" / engine
-                for edit in (False, True):
-                    elapsed = check_window(playwright.chromium, f"http://127.0.0.1:{port}/", payload,
-                                           work, output, engine, filename, edit=edit)
-                    results[f"{engine}-{edit}"] = elapsed
-                assert api(port, "/session/availability")["filename"] == filename
+                engine_file = f"{engine}.hict.hdf5"
+                shutil.copyfile(work / "data" / filename, work / "data" / engine_file)
+                results.update(exercise_sessions(playwright.chromium, port, payload, work, output, engine, engine_file))
     (output / "results.json").write_text(json.dumps(results, indent=2), encoding="utf8")
 
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Test clean and edited desktop window close through the wrapper's own startup and verify that both leave the exact live session open.
+
 - Qualify installed and portable updates and rollback from the previous Development release alongside the Windows fixes and autosave recovery.
 
 - Keep long Windows install paths and the OneDrive warning readable in the installer.
