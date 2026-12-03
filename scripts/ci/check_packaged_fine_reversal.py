@@ -183,9 +183,20 @@ def main():
                     assert_timing_limits(summary, browser_timings)
                 for profile in args.client_profile or []:
                     for scenario in CLIENT_SCENARIOS:
-                        run(web, address, out / profile / scenario, snapshot, START, BORDER,
-                            synthetic=True, client_profile=profile, scenario=scenario,
-                            enforce_client_limits=not args.measure_only)
+                        options = dict(synthetic=True, client_profile=profile, scenario=scenario,
+                                       enforce_client_limits=not args.measure_only)
+                        if profile != "software-compositing" or args.measure_only:
+                            run(web, address, out / profile / scenario, snapshot, START, BORDER, **options)
+                            continue
+                        # The CPU sampler adds work to the same throttled renderer
+                        # whose frame and long-task budgets measure user input.
+                        # Keep its bottom-up diagnostics in an independent trial.
+                        try:
+                            run(web, address, out / profile / scenario, snapshot, START, BORDER,
+                                sample_cpu=False, **options)
+                        finally:
+                            run(web, address, out / "cpu-profile" / profile / scenario,
+                                snapshot, START, BORDER, **(options | {"enforce_client_limits": False}))
 
 
 if __name__ == "__main__":
