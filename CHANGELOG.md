@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify signed Development updates on Linux, Windows and Apple Silicon for the Part K release.
+
 - Include the reference BAM depth and log-scale guidance in the track settings row.
 
 - Measure software-rendered reversal against unchanged budgets and capture CPU profiles in a separate trial.
@@ -24,6 +26,7 @@
 - Add FASTA selection actions for strand-aware copying and opening sequence search with the selected bases.
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.440-ci1-d19b912 -->
+<!-- R8 updater R7 baseline: jvm-sfx-native-3.0.483-ci1-0f8d0f3 -->
 
 - Poll tile request counters directly so headless rendering cannot stall the live-colour regression wait.
 

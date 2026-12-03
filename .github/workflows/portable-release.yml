@@ -2809,10 +2809,14 @@ jobs:
           overwrite_files: false
 
   windows-published-updater:
-    name: Published Windows updater round trip
+    name: Published Windows updater round trip (${{ matrix.baseline }})
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling' || github.event.head_commit.message == 'Publish Launcher v2 and live visualization' || github.event.head_commit.message == 'Qualify Part J Development release') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling' || github.event.head_commit.message == 'Publish Launcher v2 and live visualization' || github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release') }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part K Development release' && '["stronghold", "R7"]' || '["stronghold"]') }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -2831,6 +2835,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HICT_NEXT_TAG: ${{ needs.prepare-release.outputs.release_tag }}
           HICT_PROOF_COMMIT: ${{ github.event.head_commit.message }}
+          HICT_PROOF_BASELINE: ${{ matrix.baseline }}
         run: |
           if ($env:HICT_PROOF_COMMIT -eq 'Qualify Windows updater round trip') {
             $files = @(git diff-tree --no-commit-id --name-only -r HEAD)
@@ -2839,14 +2844,61 @@ jobs:
             }
           }
           $notes = git show HEAD:CHANGELOG.md | Out-String
-          $marker = [regex]::Match($notes, '(?m)^<!-- Windows updater proof baseline: (jvm-sfx-native-3\.0\.[0-9]+-ci1-[0-9a-f]{7}) -->\s*$')
+          $label = if ($env:HICT_PROOF_BASELINE -eq 'R7') { 'R8 updater R7 baseline' } else { 'Windows updater proof baseline' }
+          $pattern = '(?m)^<!-- ' + $label + ': (jvm-sfx-native-3\.0\.[0-9]+-ci1-[0-9a-f]{7}) -->\s*$'
+          $marker = [regex]::Match($notes, $pattern)
           if (-not $marker.Success) { throw 'Missing signed predecessor release in the changelog.' }
           .\scripts\ci\check_published_windows_update.ps1 -PreviousTag $marker.Groups[1].Value -NextTag $env:HICT_NEXT_TAG -Workspace (Join-Path $env:RUNNER_TEMP 'hict-published-updater')
+
+  linux-published-updater:
+    name: Published Linux updater round trip (${{ matrix.baseline }})
+    needs: [prepare-release, publish-release-assets]
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && github.event.head_commit.message == 'Qualify Part K Development release' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: [stronghold, R7]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Prepare a private display for the Launcher
+        run: |
+          if ! command -v xvfb-run || ! command -v xauth; then
+            sudo apt-get update
+            sudo apt-get install -y xvfb xauth
+          fi
+      - name: Verify installed and portable updates and Go back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HICT_NEXT_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+          HICT_PROOF_BASELINE: ${{ matrix.baseline }}
+        run: |
+          if [[ "$HICT_PROOF_BASELINE" == R7 ]]; then
+            marker='R8 updater R7 baseline'
+          else
+            marker='Windows updater proof baseline'
+          fi
+          previous_tag=$(sed -n "s/^<!-- $marker: \([^ ]*\) -->$/\1/p" CHANGELOG.md)
+          bash scripts/ci/check_published_linux_update.sh "$previous_tag" "$HICT_NEXT_TAG"
+      - name: Upload Linux updater logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: linux-published-updater-${{ matrix.baseline }}
+          path: |
+            ${{ runner.temp }}/hict-linux-published-updater.*/*.log
+            ${{ runner.temp }}/hict-linux-published-updater.*/share/hict/last-update.json
+          if-no-files-found: ignore
 
   macos-published-updater:
     name: Published Apple Silicon updater check
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && github.event.head_commit.message == 'Qualify Part J Development release' }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release') }}
     runs-on: macos-latest
     timeout-minutes: 20
     permissions:
