@@ -126,9 +126,16 @@ try {
     throw "The Windows Apps entry does not identify the installed package."
   }
   $shell = New-Object -ComObject WScript.Shell
+  $explorer = New-Object -ComObject Shell.Application
   foreach ($shortcut in @($desktop, $startMenu)) {
     if (!(Test-Path -LiteralPath $shortcut -PathType Leaf) -or $shell.CreateShortcut($shortcut).TargetPath -ne $starter) {
       throw "The expected shortcut does not resolve to the installed starter at $shortcut."
+    }
+    $icon = $shell.CreateShortcut($shortcut).IconLocation
+    if ($icon -ne "$starter,0" -and $icon -ne "$starter, 0") { throw "Unexpected shortcut icon at ${shortcut}: $icon" }
+    $item = $explorer.Namespace((Split-Path -Parent $shortcut)).ParseName((Split-Path -Leaf $shortcut))
+    if ($item.ExtendedProperty("System.AppUserModel.ID") -cne "ru.itmo.ctlab.HiCT") {
+      throw "The expected HiCT taskbar identity is missing from $shortcut."
     }
   }
   $resolved = & $starter --dry-run

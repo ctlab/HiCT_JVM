@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Use the new HiCT app icons in all launchers and share one Windows taskbar identity.
+
+- Skip contact-weight coverage on identity and alignment maps.
+
 - Open the Windows Launcher without a console window, with visible portable extraction and CLI output in the calling terminal.
 
 - Verify the fresh Launcher fits within 90% of the work area at all four display scales.

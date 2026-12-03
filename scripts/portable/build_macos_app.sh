@@ -3,7 +3,7 @@ set -euo pipefail
 app=$1
 arch=$2
 version=$3
-icon=$4
+icons=$4
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 contents=$app/Contents
 mkdir -p "$contents/MacOS" "$contents/Resources"
@@ -29,9 +29,13 @@ trap 'rm -rf "$scratch"' EXIT
 iconset=$scratch/hict.iconset
 mkdir "$iconset"
 for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$icon" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  cp "$icons/hict-app-$size.png" "$iconset/icon_${size}x${size}.png"
   doubled=$((2 * size))
-  sips -z "$doubled" "$doubled" "$icon" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  if [[ -f "$icons/hict-app-$doubled.png" ]]; then
+    cp "$icons/hict-app-$doubled.png" "$iconset/icon_${size}x${size}@2x.png"
+  else
+    sips -z "$doubled" "$doubled" "$icons/hict-app-512.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  fi
 done
 iconutil -c icns "$iconset" -o "$contents/Resources/hict.icns"
 plutil -lint "$contents/Info.plist"

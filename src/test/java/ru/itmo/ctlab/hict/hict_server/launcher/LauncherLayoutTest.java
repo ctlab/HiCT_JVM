@@ -131,6 +131,9 @@ final class LauncherLayoutTest {
       try {
         LauncherSizing.apply(size.factor());
         frame.setContentPane(launcher.createMainPanel());
+        launcher.applyWindowIcons(frame);
+        assertEquals(java.util.List.of(16, 20, 24, 32, 40, 48, 64, 256),
+          frame.getIconImages().stream().map(icon -> icon.getWidth(null)).toList());
         var workArea = LauncherSizing.workArea(frame);
         LauncherSizing.fitMainWindow(frame, size.factor(), true);
         assertEquals(Math.min(LauncherSizing.em(62), workArea.width * 9 / 10), frame.getWidth());

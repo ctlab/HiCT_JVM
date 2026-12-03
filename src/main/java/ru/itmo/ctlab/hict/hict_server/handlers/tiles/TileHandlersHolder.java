@@ -621,7 +621,10 @@ public class TileHandlersHolder extends HandlersHolder {
       final var bounds = RequestJson.requireObject(ctx).mapTo(WeightCoverageRequest.class);
       scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.TILE,
         RequestTaskScheduler.CancellationDomain.TILE, () -> weightCoverage(bounds),
-        result -> ctx.json(result), () -> ctx.response().setStatusCode(204).end());
+        result -> {
+          if (result == null) ctx.response().setStatusCode(204).end();
+          else ctx.json(result);
+        }, () -> ctx.response().setStatusCode(204).end());
     });
 
     router.post("/matrix/query").handler(ctx -> {
@@ -662,7 +665,7 @@ public class TileHandlersHolder extends HandlersHolder {
     final var registry = SourceRegistry.get(map);
     try (var lease = registry.acquire(bounds.source())) {
       final var source = lease.source();
-      if (source.kind() != SourceRegistry.Kind.HIC) throw new IllegalArgumentException("Select a Hi-C layer");
+      if (source.kind() != SourceRegistry.Kind.HIC) return null;
       final var file = source.file();
       final var resolution = ResolutionDescriptor.fromBpResolution(bounds.bpResolution(), file);
       final var row = axisWeightCoverage(file, resolution, bounds.rowStartBp(), bounds.rowEndBp(), bounds.maskMissing());

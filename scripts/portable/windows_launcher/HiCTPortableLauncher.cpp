@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "LauncherConsole.h"
+#include "LauncherIdentity.h"
 
 namespace {
 
@@ -1040,6 +1041,7 @@ int run(const std::vector<std::wstring> &args) {
 } // namespace
 
 int wmain(int argc, wchar_t **) {
+  hict_windows::setAppUserModelId();
   const bool desktop = !hict_windows::attachParentConsole() && argc == 1;
   try {
     const int code = run(readArguments());

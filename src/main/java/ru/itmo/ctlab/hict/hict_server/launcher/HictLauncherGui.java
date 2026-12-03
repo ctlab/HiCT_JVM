@@ -35,6 +35,7 @@ import ru.itmo.ctlab.hict.hict_server.launcher.core.LauncherSettingsStore;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.LauncherDpi;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.NativeBackends;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.WindowsShell;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess.SessionStatus;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdates;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdateUi;
@@ -326,6 +327,7 @@ public final class HictLauncherGui {
     }
 
     void showWindow() {
+      WindowsShell.identifyLauncher(this.appHome);
       Theme.fromSetting(this.settings.getProperty("theme")).apply();
       LauncherSizing.initializeDesktopScale();
       LauncherSizing.apply(preferredLauncherSize());
@@ -1783,7 +1785,7 @@ public final class HictLauncherGui {
       }
     }
 
-    private void applyWindowIcons(final JFrame targetFrame) {
+    void applyWindowIcons(final JFrame targetFrame) {
       final var icons = loadApplicationIcons();
       if (icons.isEmpty()) {
         return;
@@ -1800,13 +1802,8 @@ public final class HictLauncherGui {
 
     private List<Image> loadApplicationIcons() {
       final var icons = new ArrayList<Image>();
-      for (final var resource : List.of(
-        "/icons/hict-icon-16.png",
-        "/icons/hict-icon-32.png",
-        "/icons/hict-icon-64.png",
-        "/icons/hict-icon-128.png",
-        "/icons/hict-icon-256.png"
-      )) {
+      for (int size : new int[]{16, 20, 24, 32, 40, 48, 64, 256}) {
+        final var resource = "/icons/hict-app-" + size + ".png";
         try (var stream = HictLauncherGui.class.getResourceAsStream(resource)) {
           if (stream == null) {
             continue;

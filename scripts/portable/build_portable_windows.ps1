@@ -194,6 +194,7 @@ function Build-WindowsLauncher {
     [switch]$InstalledStarter
   )
   $clExe = Get-Command "cl.exe" -ErrorAction SilentlyContinue
+  $rcExe = Get-Command "rc.exe" -ErrorAction Stop
   if (-not $clExe) {
     throw "cl.exe is required for Windows portable packaging. Run from a Visual Studio Developer shell or configure MSVC in CI."
   }
@@ -204,14 +205,34 @@ function Build-WindowsLauncher {
   if ($Extracted) {
     $defines += "/DHICT_EXTRACTED_LAUNCHER"
   }
+  $resourceFile = "$Output.res"
+  Push-Location (Split-Path -Parent $launcherSource)
+  try {
+    Invoke-Native -FilePath $rcExe.Source -Arguments @("/nologo", "/fo", $resourceFile, "HiCTLauncher.rc")
+  } finally {
+    Pop-Location
+  }
   Invoke-Native -FilePath $clExe.Source -Arguments (@(
     "/nologo", "/std:c++17", "/O2", "/MT", "/EHsc"
   ) + $defines + @(
-    "/Fo:$Output.obj", "/Fe:$Output", $launcherSource,
+    "/Fo:$Output.obj", "/Fe:$Output", $launcherSource, $resourceFile,
     "shell32.lib", "ole32.lib", "user32.lib", "gdi32.lib", "comctl32.lib",
     "/link", "/SUBSYSTEM:WINDOWS,6.01", "/ENTRY:wmainCRTStartup"
   ))
-  Remove-Item -LiteralPath "$Output.obj"
+  Remove-Item -LiteralPath "$Output.obj", $resourceFile
+}
+
+function Build-WindowsLauncherShell([string]$Output, [string]$JdkBin) {
+  $clExe = Get-Command "cl.exe" -ErrorAction Stop
+  $include = Join-Path (Split-Path -Parent $JdkBin) "include"
+  $source = Join-Path $PSScriptRoot "windows_launcher\HiCTLauncherShell.cpp"
+  Invoke-Native -FilePath $clExe.Source -Arguments @(
+    "/nologo", "/std:c++17", "/O2", "/MT", "/EHsc", "/LD", "/DUNICODE", "/D_UNICODE",
+    "/I$include", "/I$(Join-Path $include 'win32')", "/Fo:$Output.obj", "/Fe:$Output", $source,
+    "shell32.lib", "ole32.lib", "propsys.lib", "shlwapi.lib", "uuid.lib",
+    "/link", "/IMPLIB:$Output.lib", "/PDB:$Output.pdb"
+  )
+  Remove-Item -LiteralPath "$Output.obj", "$Output.lib", "$Output.exp", "$Output.pdb" -ErrorAction SilentlyContinue
 }
 
 function Build-CustomPortableExe {
@@ -556,6 +577,7 @@ if (-not (Test-Path -LiteralPath $crt)) {
 
 Build-WindowsLauncher -Output (Join-Path $appDir "bin\hict-cli.exe") -Extracted
 Build-WindowsLauncher -Output (Join-Path $appDir "bin\HiCT-starter.exe") -InstalledStarter
+Build-WindowsLauncherShell -Output (Join-Path $appDir "bin\hict-launcher-shell.dll") -JdkBin (Split-Path -Parent $jlink)
 
 @'
 @echo off

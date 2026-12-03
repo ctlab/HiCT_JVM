@@ -23,6 +23,41 @@ def pe_subsystem(path: Path) -> int:
         return struct.unpack("<H", stream.read(2))[0]
 
 
+def icon_sizes(path: Path) -> list[int]:
+    kernel = ct.windll.kernel32
+    kernel.LoadLibraryExW.argtypes = (wt.LPCWSTR, wt.HANDLE, wt.DWORD)
+    kernel.LoadLibraryExW.restype = wt.HMODULE
+    kernel.FindResourceW.argtypes = (wt.HMODULE, ct.c_void_p, ct.c_void_p)
+    kernel.FindResourceW.restype = wt.HRSRC
+    kernel.SizeofResource.argtypes = (wt.HMODULE, wt.HRSRC)
+    kernel.SizeofResource.restype = wt.DWORD
+    kernel.LoadResource.argtypes = (wt.HMODULE, wt.HRSRC)
+    kernel.LoadResource.restype = wt.HGLOBAL
+    kernel.LockResource.argtypes = (wt.HGLOBAL,)
+    kernel.LockResource.restype = ct.c_void_p
+    kernel.FreeLibrary.argtypes = (wt.HMODULE,)
+
+    module = kernel.LoadLibraryExW(str(path), None, 0x22)  # AS_DATAFILE | AS_IMAGE_RESOURCE
+    assert module, path
+    try:
+        group = kernel.FindResourceW(module, 1, 14)  # Resource ID 1, RT_GROUP_ICON
+        assert group, path
+        resource = kernel.LoadResource(module, group)
+        address = kernel.LockResource(resource)
+        assert address, path
+        data = ct.string_at(address, kernel.SizeofResource(module, group))
+        reserved, image_type, count = struct.unpack_from("<HHH", data)
+        assert (reserved, image_type, len(data)) == (0, 1, 6 + 14 * count), path
+        sizes = []
+        for index in range(count):
+            width, height = struct.unpack_from("<BB", data, 6 + 14 * index)
+            assert width == height, (path, width, height)
+            sizes.append(width or 256)
+        return sorted(sizes)
+    finally:
+        kernel.FreeLibrary(module)
+
+
 def windows() -> list[dict]:
     result = []
     user = ct.windll.user32
@@ -101,6 +136,10 @@ def main() -> None:
     starter = package / "bin" / "HiCT-starter.exe"
     result = {"pe_subsystems": {item.name: pe_subsystem(item) for item in (portable, extracted, starter)}}
     assert set(result["pe_subsystems"].values()) == {2}, result
+    for item in (portable, extracted, starter):
+        sizes = icon_sizes(item)
+        assert sizes == [16, 20, 24, 30, 32, 36, 40, 48, 64, 96, 128, 256], (item, sizes)
+        result.setdefault("icon_sizes", {})[item.name] = sizes
 
     with tempfile.TemporaryDirectory(prefix="hict-launcher-console-") as temporary:
         work = Path(temporary)

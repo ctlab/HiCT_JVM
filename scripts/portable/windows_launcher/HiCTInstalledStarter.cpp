@@ -9,6 +9,7 @@
 
 #include "../update_rollback.h"
 #include "LauncherConsole.h"
+#include "LauncherIdentity.h"
 
 namespace fs = std::filesystem;
 
@@ -165,6 +166,7 @@ static void delete_temporary_helper() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+  hict_windows::setAppUserModelId();
   const bool desktop = !hict_windows::attachParentConsole() && argc == 1;
   try {
     auto local = env(L"LOCALAPPDATA");

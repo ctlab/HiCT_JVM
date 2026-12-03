@@ -453,14 +453,8 @@ cat > "${APPDIR}/usr/share/metainfo/${DESKTOP_ID}.appdata.xml" <<EOF
 </component>
 EOF
 
-cat > "${APPDIR}/usr/share/icons/hicolor/scalable/apps/hict.svg" <<'EOF'
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="24" fill="#101820"/>
-  <path d="M23 104 104 23" stroke="#18b6f6" stroke-width="10" stroke-linecap="round"/>
-  <path d="M31 31h22v66H31zM60 31h22v66H60zM89 31h8v66h-8z" fill="#f4f8fb" opacity=".9"/>
-  <path d="M24 104h80" stroke="#f03a47" stroke-width="8" stroke-linecap="round"/>
-</svg>
-EOF
+cp "${PROJECT_DIR}/src/main/resources/icons/hict-icon.svg" \
+  "${APPDIR}/usr/share/icons/hicolor/scalable/apps/hict.svg"
 cp "${APPDIR}/usr/share/icons/hicolor/scalable/apps/hict.svg" "${APPDIR}/hict.svg"
 cp "${APPDIR}/usr/share/icons/hicolor/scalable/apps/hict.svg" "${APPDIR}/.DirIcon"
 

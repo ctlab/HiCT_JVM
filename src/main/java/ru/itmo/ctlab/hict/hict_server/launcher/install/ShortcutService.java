@@ -2,6 +2,7 @@ package ru.itmo.ctlab.hict.hict_server.launcher.install;
 
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
+import ru.itmo.ctlab.hict.hict_server.launcher.core.WindowsShell;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -87,8 +88,7 @@ final class ShortcutService {
   }
 
   private Path writeIcon(int size, boolean scalable, Path data) throws IOException {
-    String resource = scalable ? "/icons/hict-icon.svg" : size == 512
-      ? "/webui/hict-logo-512.png" : "/icons/hict-icon-256.png";
+    String resource = scalable ? "/icons/hict-icon.svg" : "/icons/hict-app-" + size + ".png";
     try (var source = ShortcutService.class.getResourceAsStream(resource)) {
       if (source == null) return null;
       Path directory = paths.icons().resolve(scalable ? "scalable/apps" : size + "x" + size + "/apps");
@@ -172,8 +172,8 @@ final class ShortcutService {
       return launcher;
     });
     if (Files.isRegularFile(launcher)) {
-      if (options.menu()) createWindowsLink("Start menu shortcut", "Programs", paths.menu(), launcher, data, recorded, progress);
-      if (options.desktop()) createWindowsLink("Desktop shortcut", "DesktopDirectory", paths.desktop(), launcher, data, recorded, progress);
+      if (options.menu()) createWindowsLink("Start menu shortcut", "Programs", paths.menu(), launcher, versionDir, data, recorded, progress);
+      if (options.desktop()) createWindowsLink("Desktop shortcut", "DesktopDirectory", paths.desktop(), launcher, versionDir, data, recorded, progress);
       if (!core) return;
       Path marker = root.resolve(".windows-uninstall");
       attempt("Windows Apps entry", recorded, progress, () -> {
@@ -199,8 +199,8 @@ final class ShortcutService {
     }
   }
 
-  private void createWindowsLink(String label, String folder, Path fallback, Path launcher, Path data, List<String> recorded,
-                                 Consumer<InstallManager.StepResult> progress) {
+  private void createWindowsLink(String label, String folder, Path fallback, Path launcher, Path versionDir,
+                                 Path data, List<String> recorded, Consumer<InstallManager.StepResult> progress) {
     attempt(label, recorded, progress, () -> {
       var command = List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
         "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
@@ -214,15 +214,25 @@ final class ShortcutService {
           + "$file=Join-Path $dir 'HiCT.lnk';"
           + "$shell=New-Object -ComObject WScript.Shell;"
           + "$link=$shell.CreateShortcut($file); $link.TargetPath=$env:HICT_SHORTCUT_TARGET;"
+          + "$link.IconLocation=$env:HICT_SHORTCUT_TARGET + ',0';"
           + "$link.WorkingDirectory=(Split-Path -LiteralPath $env:HICT_SHORTCUT_TARGET); $link.Save(); $file");
       var environment = Map.of("HICT_SHORTCUT_FOLDER", folder, "HICT_SHORTCUT_TARGET", launcher.toString(),
         "HICT_SHORTCUT_FALLBACK", fallback.toString(), "HICT_SHORTCUT_DATA", data.toString());
+      Path link;
       try {
-        return runWindowsLink(command, environment);
+        link = runWindowsLink(command, environment);
       } catch (IOException firstFailure) {
         if (Thread.currentThread().isInterrupted()) throw firstFailure;
-        return runWindowsLink(command, environment);
+        link = runWindowsLink(command, environment);
       }
+      if (link != null) {
+        try {
+          WindowsShell.identifyShortcut(versionDir, link);
+        } catch (IOException failure) {
+          progress.accept(new InstallManager.StepResult(State.FAILED, label + ": " + failure.getMessage()));
+        }
+      }
+      return link;
     });
   }
 

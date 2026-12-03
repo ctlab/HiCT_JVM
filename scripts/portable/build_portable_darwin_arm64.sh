@@ -532,7 +532,7 @@ SHA_PATH="${ARTIFACT_DIR}/${APP_NAME}-${VERSION}-${PLATFORM}.sha256"
 PAYLOAD_PATH="${DIST_ROOT}/${APP_NAME}-${VERSION}-${PLATFORM}.payload.tar.xz"
 
 bash "${SCRIPT_DIR}/build_macos_app.sh" "${APP_DIR}/HiCT.app" "${DARWIN_ARCH}" "${VERSION}" \
-  "${APP_DIR}/webui/hict-logo-512.png"
+  "${PROJECT_DIR}/src/main/resources/icons"
 
 # Audit the staged runtime, Tauri, tools, and JNI/HDF5 inside JARs/sidecars.
 # Never advertise an older OS by just rewriting a binary's deployment header.

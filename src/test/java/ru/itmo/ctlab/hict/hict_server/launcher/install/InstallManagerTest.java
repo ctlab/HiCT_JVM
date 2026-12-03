@@ -55,6 +55,19 @@ class InstallManagerTest {
   }
 
   @Test
+  void installedLinuxIconMatchesTheScalableProductAsset() throws Exception {
+    var paths = paths();
+    var manager = new InstallManager(paths);
+    manager.install(fixture("3.0.1", "first package"),
+      new InstallManager.Options(scratch.resolve("maps"), false, false, true, true), ignored -> {});
+    var installed = paths.icons().resolve("scalable/apps/hict.svg");
+    try (var resource = InstallManagerTest.class.getResourceAsStream("/icons/hict-icon.svg")) {
+      assertNotNull(resource);
+      assertArrayEquals(resource.readAllBytes(), Files.readAllBytes(installed));
+    }
+  }
+
+  @Test
   void copyFailureAndDamagedPackageLeaveCurrentUntouched() throws Exception {
     var paths = paths();
     var first = fixture("3.0.1", "build one");

@@ -1271,7 +1271,7 @@ paths:
                   bins: { type: integer, format: int64, minimum: 0 }
                   maskedBins: { type: integer, format: int64, minimum: 0 }
         '204':
-          description: Coverage became obsolete before the request completed
+          description: Coverage became obsolete or the requested layer has no contact weights
 
   /matrix/query:
     post:
