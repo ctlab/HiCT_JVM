@@ -13,6 +13,8 @@ import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
 import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsPanel;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdateUi;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.UpdateClient;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.UpdateProgressPanel;
+import ru.itmo.ctlab.hict.hict_server.launcher.update.UpdateProgressPanel.Step;
 import java.awt.Color;
 import javax.swing.JPanel;
 import javax.swing.UIManager;
@@ -392,6 +394,7 @@ final class LauncherLayoutTest {
               }
               LauncherSizing.apply(size.factor());
               checkSettings(Path.of(args[0]), theme, size, workArea, Double.parseDouble(args[1]));
+              checkUpdateProgress(Path.of(args[0]), theme, size, workArea, Double.parseDouble(args[1]));
             }
           }
         }
@@ -418,6 +421,74 @@ final class LauncherLayoutTest {
       error.printStackTrace();
       System.exit(1);
     }
+  }
+
+  private static void checkUpdateProgress(Path report, Theme theme, LauncherSizing.Size size, int[] workArea,
+                                          double scale) {
+    LauncherSizing.apply(size.factor());
+    var panel = new UpdateProgressPanel("3.0.494-ci1-7399666");
+    var fingerprint = "HiCT release key hict3-development-2026-p256 · fingerprint "
+      + "4F2A 91C0 3B7E D512 8A06 C4F9 2E71 7D13 E382 468B D280 47AB EBE9 4580 BB23 14BF";
+    int width = Math.min(LauncherSizing.em(34), (int) (workArea[0] * .9 / scale) - 24);
+    panel.start(Step.SIGNING, "Verifying update information");
+    panel.complete(Step.SIGNING, "Update information is signed", fingerprint);
+    panel.start(Step.DOWNLOAD, "Downloading");
+    panel.advance(Step.DOWNLOAD, "Downloading 188 MB of 412 MB", "10.8 MB/s from github.com", 188, 412);
+    panel.fail("Download stopped at 188 of 412 MB", "The connection was lost. HiCT 3.0.494-ci1-7399666 is unchanged.");
+    layoutUpdateProgress(panel, width);
+    assertTrue(hasUpdateState(panel, "Downloading · Failed"));
+    assertTrue(hasUpdateState(panel, "Size and SHA-256 · Waiting"));
+    var capture = size == LauncherSizing.Size.LARGE && workArea[0] == 1920 && (scale == 1 || scale == 1.5);
+    String name = theme.name().toLowerCase(java.util.Locale.ROOT) + "-" + (int) (scale * 100);
+    if (capture) capture(panel, report.resolve("update-D2-" + name + ".png"));
+    panel.start(Step.DOWNLOAD, "Downloading");
+    panel.complete(Step.DOWNLOAD, "Downloaded 412 MB", "10.8 MB/s from github.com");
+    panel.start(Step.VERIFY, "Size and SHA-256");
+    panel.complete(Step.VERIFY, "Size and SHA-256 match", "");
+    panel.start(Step.UNPACK, "Unpacking beside 3.0.494");
+    panel.advance(Step.UNPACK, "Unpacking beside 3.0.494",
+      "1,844 of 3,920 files · 128 files/s\n3.0.494 stays until the new version starts", 1844, 3920);
+    layoutUpdateProgress(panel, width);
+    assertTrue(hasUpdateState(panel, "Unpacking · Running"));
+    assertTrue(hasUpdateState(panel, "Size and SHA-256 · Done"));
+    assertTrue(components(panel, javax.swing.JProgressBar.class).stream().anyMatch(bar -> bar.isVisible()
+      && "Unpacking".equals(bar.getAccessibleContext().getAccessibleName()) && bar.getHeight() > 0));
+    assertTrue(components(panel, WrappedText.class).stream().anyMatch(text -> fingerprint.equals(text.getText())));
+    if (capture) capture(panel, report.resolve("update-D1-" + name + ".png"));
+    panel.complete(Step.UNPACK, "Unpacking beside 3.0.494", "");
+    panel.start(Step.RESTART, "Restart HiCT");
+    panel.complete(Step.RESTART, "Restart HiCT", "");
+    panel.start(Step.STARTUP, "Check that the new version starts");
+    assertTrue(hasUpdateState(panel, "Check that the new version starts · Running"));
+    panel.complete(Step.STARTUP, "Check that the new version starts", "");
+    assertTrue(hasUpdateState(panel, "Check that the new version starts · Done"));
+    layoutUpdateProgress(panel, width);
+  }
+
+  private static boolean hasUpdateState(JPanel panel, String state) {
+    return components(panel, JPanel.class).stream()
+      .anyMatch(row -> state.equals(row.getAccessibleContext().getAccessibleName()));
+  }
+
+  private static void layoutUpdateProgress(JPanel panel, int width) {
+    panel.setSize(width, panel.getPreferredSize().height);
+    layOut(panel);
+    panel.setSize(panel.getWidth(), panel.getPreferredSize().height);
+    layOut(panel);
+    for (var text : components(panel, WrappedText.class)) {
+      if (!text.isVisible() || text.getText().isBlank()) continue;
+      var parent = text.getParent();
+      var part = text.getBounds();
+      assertTrue(part.y >= 0 && part.y + part.height <= parent.getHeight(), text.getText());
+      for (var adjacent : parent.getComponents()) {
+        assertTrue(adjacent == text || !adjacent.isVisible() || !part.intersects(adjacent.getBounds()), text.getText());
+      }
+    }
+    verify(panel);
+    assertTrue(components(panel, JLabel.class).stream().map(JLabel::getText)
+      .noneMatch(text -> text != null && (text.contains("…") || text.contains("..."))));
+    assertTrue(components(panel, WrappedText.class).stream().map(WrappedText::getText)
+      .noneMatch(text -> text.contains("…") || text.contains("...")));
   }
 
   private static void checkSettings(Path report, Theme theme, LauncherSizing.Size size, int[] workArea, double scale) {

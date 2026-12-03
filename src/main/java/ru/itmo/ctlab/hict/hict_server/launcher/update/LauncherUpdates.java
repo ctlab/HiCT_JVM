@@ -49,17 +49,28 @@ public final class LauncherUpdates {
 
   public InstallManager.Status install(UpdateClient.Download download, Consumer<InstallManager.StepResult> progress)
     throws IOException {
+    return install(download, progress, new InstallManager.ExtractionProgress() {});
+  }
+
+  InstallManager.Status install(UpdateClient.Download download, Consumer<InstallManager.StepResult> progress,
+                                InstallManager.ExtractionProgress extraction) throws IOException {
     var offer = download.offer();
     return installation.manager().installUpdate(download.file(), offer.version(), offer.installedVersion(),
-      offer.channelId(), offer.keyId(), download.keys(), progress);
+      offer.channelId(), offer.keyId(), download.keys(), progress, extraction);
   }
 
   public InstallManager.Status installForUser(UpdateClient.Download download, Path currentData,
                                              Consumer<InstallManager.StepResult> progress) throws IOException {
+    return installForUser(download, currentData, progress, new InstallManager.ExtractionProgress() {});
+  }
+
+  InstallManager.Status installForUser(UpdateClient.Download download, Path currentData,
+                                       Consumer<InstallManager.StepResult> progress,
+                                       InstallManager.ExtractionProgress extraction) throws IOException {
     var offer = download.offer();
     var data = installation.defaultData(currentData, portablePackage().getParent(), true);
     return installation.manager().installVerifiedForUser(download.file(), offer.version(), offer.channelId(),
-      offer.keyId(), download.keys(), InstallManager.Options.defaults(data, false), progress);
+      offer.keyId(), download.keys(), InstallManager.Options.defaults(data, false), progress, extraction);
   }
 
   public boolean pendingLaunch(String version) throws IOException {
@@ -71,9 +82,7 @@ public final class LauncherUpdates {
 
   public boolean healthy(HttpClient local, URI versionUrl, String expected)
     throws IOException, InterruptedException {
-    var request = HttpRequest.newBuilder(localEndpoint(versionUrl, "/version")).timeout(Duration.ofSeconds(2)).GET();
-    byte[] response = readLocal(local, request.build(), 8192);
-    if (!expected.equals(new JsonObject(new String(response, StandardCharsets.UTF_8)).getString("version"))) return false;
+    if (!serverMatchesVersion(local, versionUrl, expected)) return false;
     if (!installation.manager().markUpdateHealthy(expected)) return false;
     try {
       installation.manager().keepThreeVersions();
@@ -81,6 +90,18 @@ public final class LauncherUpdates {
       java.util.logging.Logger.getLogger(getClass().getName()).warning("Could not prune older HiCT versions: " + cleanup.getMessage());
     }
     return true;
+  }
+
+  public boolean healthyPortable(HttpClient local, URI versionUrl, String expected)
+    throws IOException, InterruptedException {
+    return serverMatchesVersion(local, versionUrl, expected) && installation.announcePortableUpdateReady(expected);
+  }
+
+  private static boolean serverMatchesVersion(HttpClient local, URI versionUrl, String expected)
+    throws IOException, InterruptedException {
+    var request = HttpRequest.newBuilder(localEndpoint(versionUrl, "/version")).timeout(Duration.ofSeconds(2)).GET();
+    byte[] response = readLocal(local, request.build(), 8192);
+    return expected.equals(new JsonObject(new String(response, StandardCharsets.UTF_8)).getString("version"));
   }
 
   public void saveOpenSession(HttpClient local, URI server) throws IOException, InterruptedException {

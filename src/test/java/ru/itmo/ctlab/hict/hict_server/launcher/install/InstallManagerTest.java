@@ -273,6 +273,26 @@ class InstallManagerTest {
   }
 
   @Test
+  void portableUpdateRequiresConfirmationAndKeepsBothPackages() throws Exception {
+    assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+    var paths = paths();
+    var install = new LauncherInstallation(new InstallManager(paths), fixture("3.0.1", "previous"));
+    var current = Files.writeString(scratch.resolve("HiCT-3.0.1-linux-x86_64.run"), "previous portable");
+    var candidate = Files.writeString(scratch.resolve("HiCT-3.0.2-linux-x86_64.run"), """
+      test "$HICT_PORTABLE_UPDATE_VERSION" = 3.0.2 || exit 1
+      test "$HICT_EXPLICIT_PORTABLE" = 1 || exit 1
+      printf '%s\\n' ready > "$HICT_PORTABLE_UPDATE_READY"
+      """);
+    install.restartPortablePackage(candidate, scratch, "3.0.2");
+    Files.writeString(candidate, "exit 1\n");
+    var failure = assertThrows(IOException.class, () -> install.restartPortablePackage(candidate, scratch, "3.0.2"));
+    assertTrue(failure.getMessage().contains("previous version is still available"));
+    assertEquals("previous portable", Files.readString(current));
+    assertEquals("exit 1\n", Files.readString(candidate));
+    assertFalse(Files.exists(paths.root()));
+  }
+
+  @Test
   void verifiesUpdateAndRestoresPreviousVersionWhenStarterExitsQuickly() throws Exception {
     assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
     var paths = paths();
@@ -301,6 +321,22 @@ class InstallManagerTest {
     signer.initSign(pair.getPrivate());
     signer.update(Files.readAllBytes(archive));
     Files.write(signature, signer.sign());
+    var completed = new java.util.ArrayList<Long>();
+    var interrupted = assertThrows(IOException.class, () -> manager.installUpdate(archive, "3.0.2", "3.0.1",
+      "stable", key.id(), trusted, ignored -> {}, new InstallManager.ExtractionProgress() {
+        @Override public void files(long count, long total) {
+          assertTrue(count <= total);
+          completed.add(count);
+        }
+
+        @Override public void extracted() throws IOException {
+          assertEquals(List.of(1L, 2L, 3L), completed.subList(0, 3));
+          throw new java.io.InterruptedIOException("Cancelled before switching versions");
+        }
+      }));
+    assertEquals("Cancelled before switching versions", interrupted.getMessage());
+    assertEquals("3.0.1", manager.status().current());
+    assertFalse(Files.exists(paths.root().resolve("pending.json")));
     assertEquals("3.0.2", manager.installUpdate(archive, "3.0.2", "3.0.1", "stable", key.id(), trusted,
       ignored -> {}).current());
     var updates = new ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdates(

@@ -26,24 +26,29 @@ final class PackageExtraction {
   private PackageExtraction() {}
 
   static Path unpack(Path file, Path destination, InstallPaths.Platform platform) throws IOException {
+    return unpack(file, destination, platform, InstallManager.NO_EXTRACTION_PROGRESS);
+  }
+
+  static Path unpack(Path file, Path destination, InstallPaths.Platform platform,
+                     InstallManager.ExtractionProgress progress) throws IOException {
     String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
     try {
       if (name.endsWith(".zip")) {
-        extractZip(file, destination, platform);
+        extractZip(file, destination, platform, progress);
         Path portable = destination.resolve("HiCT.app/Contents/Resources/portable-payload.tar.gz");
         if (Files.isRegularFile(portable, LinkOption.NOFOLLOW_LINKS)) {
           Path payload = Files.createDirectory(destination.resolve("portable-package"));
-          extractTar(portable, payload);
+          extractTar(portable, payload, progress);
           return locateRoot(payload);
         }
-      } else if (name.endsWith(".tar.gz")) extractTar(file, destination);
+      } else if (name.endsWith(".tar.gz")) extractTar(file, destination, progress);
       else if (name.endsWith(".run") && platform != InstallPaths.Platform.WINDOWS) {
-        run(List.of("sh", file.toString(), "--hict-extract-only", destination.toString()));
+        run(List.of("sh", file.toString(), "--hict-extract-only", destination.toString()), null, destination, progress);
       } else if (name.endsWith(".exe") && platform == InstallPaths.Platform.WINDOWS) {
-        run(List.of(file.toString(), "--hict-extract-only", destination.toString()));
+        run(List.of(file.toString(), "--hict-extract-only", destination.toString()), null, destination, progress);
       } else if (name.endsWith(".appimage") && platform == InstallPaths.Platform.LINUX) {
         if (!file.toFile().setExecutable(true, true)) throw new IOException("Could not run the AppImage extractor");
-        run(List.of(file.toString(), "--appimage-extract"), destination);
+        run(List.of(file.toString(), "--appimage-extract"), destination, destination.resolve("squashfs-root"), progress);
         return locateRoot(destination.resolve("squashfs-root/usr/lib/hict"));
       } else {
         throw new InstallManager.Failure(6, "This HiCT package is for another platform.");
@@ -56,12 +61,21 @@ final class PackageExtraction {
     }
   }
 
-  private static void extractZip(Path file, Path destination, InstallPaths.Platform platform) throws IOException {
+  private static void extractZip(Path file, Path destination, InstallPaths.Platform platform,
+                                 InstallManager.ExtractionProgress progress) throws IOException {
     var pendingLinks = new ArrayList<Link>();
     try (var zip = ZipFile.builder().setPath(file).get()) {
       long bytes = 0;
       int entries = 0;
+      int files = 0;
+      int total = 0;
+      if (progress != InstallManager.NO_EXTRACTION_PROGRESS) {
+        for (var archive = zip.getEntries(); archive.hasMoreElements();) {
+          if (!archive.nextElement().isDirectory()) total++;
+        }
+      }
       for (var archive = zip.getEntries(); archive.hasMoreElements();) {
+        checkInterrupted();
         var entry = archive.nextElement();
         if (++entries > MAX_ENTRIES) throw new IOException("Too many package files");
         if (platform == InstallPaths.Platform.WINDOWS) requireWindowsZipPath(entry.getName());
@@ -78,6 +92,7 @@ final class PackageExtraction {
             setMode(path, entry.getUnixMode());
           }
         }
+        progress.files(++files, total);
       }
     }
     createLinks(destination, pendingLinks);
@@ -93,12 +108,15 @@ final class PackageExtraction {
     }
   }
 
-  private static void extractTar(Path file, Path destination) throws IOException {
+  private static void extractTar(Path file, Path destination, InstallManager.ExtractionProgress progress)
+    throws IOException {
     var pendingLinks = new ArrayList<Link>();
     try (var tar = new TarArchiveInputStream(new GZIPInputStream(Files.newInputStream(file)))) {
       long bytes = 0;
       int entries = 0;
+      int files = 0;
       for (var entry = tar.getNextEntry(); entry != null; entry = tar.getNextEntry()) {
+        checkInterrupted();
         if (++entries > MAX_ENTRIES) throw new IOException("Too many package files");
         Path path = createPath(destination, entry.getName(), entry.isDirectory());
         if (entry.isSymbolicLink()) {
@@ -109,6 +127,7 @@ final class PackageExtraction {
         } else if (!entry.isDirectory()) {
           throw new IOException("Unsupported archive entry: " + entry.getName());
         }
+        if (!entry.isDirectory()) progress.files(++files, 0);
       }
     }
     createLinks(destination, pendingLinks);
@@ -126,6 +145,7 @@ final class PackageExtraction {
     try (var output = Files.newOutputStream(path, java.nio.file.StandardOpenOption.CREATE_NEW)) {
       byte[] buffer = new byte[65536];
       for (int count; (count = input.read(buffer)) != -1;) {
+        checkInterrupted();
         if (count > available - written) throw new IOException("Expanded package exceeds the size limit");
         output.write(buffer, 0, count);
         written += count;
@@ -160,17 +180,29 @@ final class PackageExtraction {
     Files.setPosixFilePermissions(path, permissions);
   }
 
-  private static void run(List<String> command) throws IOException {
-    run(command, null);
+  private static void checkInterrupted() throws IOException {
+    if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("Update unpacking cancelled");
   }
 
-  private static void run(List<String> command, Path workingDirectory) throws IOException {
+  private static void run(List<String> command, Path workingDirectory, Path destination,
+                          InstallManager.ExtractionProgress progress) throws IOException {
     var builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
     if (workingDirectory != null) builder.directory(workingDirectory.toFile());
     var process = builder.start();
     try {
-      if (!process.waitFor(180, TimeUnit.SECONDS)) throw new IOException("Package extraction did not finish in three minutes");
+      long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
+      while (!process.waitFor(1, TimeUnit.SECONDS)) {
+        if (System.nanoTime() >= deadline) throw new IOException("Package extraction did not finish in three minutes");
+        if (progress != InstallManager.NO_EXTRACTION_PROGRESS) {
+          Path staging = destination.resolveSibling(destination.getFileName() + ".partial");
+          progress.files(Math.max(countExtractedFiles(staging), countExtractedFiles(destination)), 0);
+        }
+      }
       if (process.exitValue() != 0) throw new IOException("Package extractor returned " + process.exitValue());
+      if (progress != InstallManager.NO_EXTRACTION_PROGRESS) {
+        long extracted = countExtractedFiles(destination);
+        progress.files(extracted, extracted);
+      }
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       throw new IOException("Package extraction was interrupted", interrupted);
@@ -179,6 +211,15 @@ final class PackageExtraction {
         process.descendants().forEach(ProcessHandle::destroyForcibly);
         process.destroyForcibly();
       }
+    }
+  }
+
+  private static long countExtractedFiles(Path directory) {
+    // The extractor can rename its staging directory while we sample it.
+    try (var paths = Files.walk(directory)) {
+      return paths.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).count();
+    } catch (IOException | java.io.UncheckedIOException moving) {
+      return 0;
     }
   }
 

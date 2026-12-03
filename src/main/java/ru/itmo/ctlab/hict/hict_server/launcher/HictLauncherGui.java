@@ -289,6 +289,7 @@ public final class HictLauncherGui {
     private Timer statusTimer;
     private Timer updateStartupDeadline;
     private volatile boolean pendingUpdateStart;
+    private boolean pendingPortableUpdate;
     private LauncherUpdateUi updateUi;
     private volatile boolean resumePromptShown;
     private volatile boolean restartServerAfterUpdateFailure;
@@ -460,12 +461,14 @@ public final class HictLauncherGui {
     private void beginPendingUpdateStart() {
       var updates = new LauncherUpdates(this.installation);
       try {
-        if (!updates.pendingLaunch(this.launcherVersion)) return;
+        this.pendingPortableUpdate = this.installation.isPortableUpdate(this.launcherVersion);
+        if (!this.pendingPortableUpdate && !updates.pendingLaunch(this.launcherVersion)) return;
       } catch (IOException | RuntimeException invalid) {
         appendLauncherLog("Could not read the pending update: " + invalid.getMessage());
         return;
       }
       this.pendingUpdateStart = true;
+      if (this.updateUi != null) this.updateUi.updateStarting();
       this.updateStartupDeadline = new Timer(105_000, ignored -> failPendingUpdateStart());
       this.updateStartupDeadline.setRepeats(false);
       this.updateStartupDeadline.start();
@@ -484,10 +487,12 @@ public final class HictLauncherGui {
       this.updateStartupDeadline.stop();
       appendLauncherLog("HiCT did not start after the update.");
       String log = this.logArea == null ? "" : this.logArea.getText();
-      try {
-        new LauncherUpdates(this.installation).recordStartupLog(this.launcherVersion, log);
-      } catch (IOException failure) {
-        appendLogEarly("Could not save the update startup log: " + failure.getMessage());
+      if (!this.pendingPortableUpdate) {
+        try {
+          new LauncherUpdates(this.installation).recordStartupLog(this.launcherVersion, log);
+        } catch (IOException failure) {
+          appendLogEarly("Could not save the update startup log: " + failure.getMessage());
+        }
       }
       Process process = this.serverProcess;
       if (process != null && process.isAlive()) {
@@ -2243,13 +2248,17 @@ public final class HictLauncherGui {
 
     private void acknowledgePendingUpdate() {
       try {
-        if (new LauncherUpdates(this.installation).healthy(this.httpClient, URI.create(apiUrl("/version")),
-            this.launcherVersion)) {
+        var update = new LauncherUpdates(this.installation);
+        var origin = URI.create(apiUrl("/version"));
+        boolean healthy = this.pendingPortableUpdate
+          ? update.healthyPortable(this.httpClient, origin, this.launcherVersion)
+          : update.healthy(this.httpClient, origin, this.launcherVersion);
+        if (healthy) {
           this.pendingUpdateStart = false;
           SwingUtilities.invokeLater(() -> {
             this.updateStartupDeadline.stop();
             appendLauncherLog("HiCT " + this.launcherVersion + " passed its update startup check.");
-            if (this.updateUi != null) this.updateUi.updateStarted();
+            if (this.updateUi != null) this.updateUi.updateStarted(this.pendingPortableUpdate);
           });
         }
       } catch (IOException | RuntimeException failure) {

@@ -35,6 +35,13 @@ public final class InstallManager {
 
   public record StepResult(State state, String message) {}
 
+  public interface ExtractionProgress {
+    default void files(long completed, long total) {}
+    default void extracted() throws IOException {}
+  }
+
+  static final ExtractionProgress NO_EXTRACTION_PROGRESS = new ExtractionProgress() {};
+
   public record Options(Path dataDirectory, boolean dock, boolean desktop, boolean menu, boolean confirmed) {
     public static Options defaults(Path data, boolean confirmed) {
       return new Options(data, true, true, true, confirmed);
@@ -181,6 +188,12 @@ public final class InstallManager {
 
   public Status installUpdate(Path source, String version, String current, String channel, String keyId,
                               KeyringVerifier.Keyring keys, Consumer<StepResult> progress) throws IOException {
+    return installUpdate(source, version, current, channel, keyId, keys, progress, NO_EXTRACTION_PROGRESS);
+  }
+
+  public Status installUpdate(Path source, String version, String current, String channel, String keyId,
+                              KeyringVerifier.Keyring keys, Consumer<StepResult> progress,
+                              ExtractionProgress extraction) throws IOException {
     requireVersion(version);
     requireVersion(current);
     Details details = details();
@@ -190,18 +203,24 @@ public final class InstallManager {
     Path data = dataDirectory(options.dataDirectory());
     validateDataLocation(data, absoluteThroughExistingParents(paths.root()));
     return installArchive(source, data, options, null, new UpdateActivation(version, current, channel, keyId, keys),
-      progress);
+      progress, extraction);
   }
 
   public Status installVerifiedForUser(Path source, String version, String channel, String keyId,
                                        KeyringVerifier.Keyring keys, Options options, Consumer<StepResult> progress)
     throws IOException {
+    return installVerifiedForUser(source, version, channel, keyId, keys, options, progress, NO_EXTRACTION_PROGRESS);
+  }
+
+  public Status installVerifiedForUser(Path source, String version, String channel, String keyId,
+                                       KeyringVerifier.Keyring keys, Options options, Consumer<StepResult> progress,
+                                       ExtractionProgress extraction) throws IOException {
     requireVersion(version);
     var status = status();
     Path data = dataDirectory(options.dataDirectory());
     validateDataLocation(data, absoluteThroughExistingParents(paths.root()));
     return installArchive(source, data, options, null,
-      new UpdateActivation(version, status.current(), channel, keyId, keys), progress);
+      new UpdateActivation(version, status.current(), channel, keyId, keys), progress, extraction);
   }
 
   public void cancelPendingUpdate(String version) throws IOException {
@@ -363,6 +382,11 @@ public final class InstallManager {
 
   private Status installArchive(Path source, Path data, Options options, String releaseTag, UpdateActivation update,
                                 Consumer<StepResult> progress) throws IOException {
+    return installArchive(source, data, options, releaseTag, update, progress, NO_EXTRACTION_PROGRESS);
+  }
+
+  private Status installArchive(Path source, Path data, Options options, String releaseTag, UpdateActivation update,
+                                Consumer<StepResult> progress, ExtractionProgress extraction) throws IOException {
     if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) throw new Failure(2, "Choose a HiCT package.");
     var keyring = update == null ? keyring() : update.keys();
     if (keyring.keys().isEmpty()) throw new Failure(3, KeyringVerifier.NO_INSTALL_KEYS);
@@ -398,7 +422,7 @@ public final class InstallManager {
         }
         Path destination = privateCopy.resolve("content");
         Files.createDirectory(destination);
-        Path extracted = PackageExtraction.unpack(copied, destination, paths.platform());
+        Path extracted = PackageExtraction.unpack(copied, destination, paths.platform(), extraction);
         String extractedVersion;
         try {
           extractedVersion = PackageInventory.version(extracted);
@@ -408,6 +432,7 @@ public final class InstallManager {
         if (!extractedVersion.startsWith(signedMajor + ".") || (update != null && !update.version().equals(extractedVersion))) {
           throw new Failure(3, "The package version does not match the signing key.");
         }
+        extraction.extracted();
         return installDirectory(root, extracted, data, options, update, progress);
       } finally {
         removeTree(privateCopy);

@@ -165,9 +165,15 @@ class UpdateClientSecurityTest {
     assertEquals(NEXT, check.version());
     var progress = new java.util.ArrayList<Long>();
     Path downloads = state.resolve("downloads");
-    try (var downloaded = updates.download(check.offer(), downloads, progress::add)) {
-      assertArrayEquals(PACKAGE, Files.readAllBytes(downloaded.file()));
+    assertEquals(SignatureVerifier.fingerprint(release.getPublic().getEncoded()),
+      updates.verifiedKeyFingerprint(check.offer()));
+    var transfer = new UpdateClient.TransferProgress(progress::add, () -> {
       assertEquals((long) PACKAGE.length, progress.getLast());
+      progress.add(-1L);
+    });
+    try (var downloaded = updates.download(check.offer(), downloads, transfer)) {
+      assertArrayEquals(PACKAGE, Files.readAllBytes(downloaded.file()));
+      assertEquals(-1L, progress.getLast());
       assertTrue(Files.isRegularFile(downloaded.file().resolveSibling(asset(NEXT) + ".sig")));
       Path current = state.resolve(asset(RUNNING));
       Files.writeString(current, "existing portable");

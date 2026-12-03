@@ -375,15 +375,40 @@ public final class UpdateClient {
 
   public Download download(Offer offer, Path directory, LongConsumer progress)
     throws IOException, InterruptedException, GeneralSecurityException {
+    return download(offer, directory, new TransferProgress(progress, () -> {}), null, true);
+  }
+
+  record TransferProgress(LongConsumer downloaded, Runnable verifying) {}
+
+  String verifiedKeyFingerprint(Offer offer) throws IOException, GeneralSecurityException {
+    if (!offer.verifiedManifest()) return "";
+    return keyrings.load(UpdateVersion.parse(offer.installedVersion()).major()).keys().stream()
+      .filter(key -> key.id().equals(offer.keyId()))
+      .map(key -> SignatureVerifier.fingerprint(key.spki()))
+      .findFirst().orElse("");
+  }
+
+  Download download(Offer offer, Path directory, TransferProgress progress)
+    throws IOException, InterruptedException, GeneralSecurityException {
     return download(offer, directory, progress, null, true);
   }
 
   Download downloadPortable(Offer offer, Path directory, LongConsumer progress)
     throws IOException, InterruptedException, GeneralSecurityException {
+    return downloadPortable(offer, directory, new TransferProgress(progress, () -> {}));
+  }
+
+  Download downloadPortable(Offer offer, Path directory, TransferProgress progress)
+    throws IOException, InterruptedException, GeneralSecurityException {
     return download(offer, directory, progress, null, verifySignatures);
   }
 
   Download downloadConfirmedOlderStable(Offer offer, String confirmedVersion, Path directory, LongConsumer progress)
+    throws IOException, InterruptedException, GeneralSecurityException {
+    return downloadConfirmedOlderStable(offer, confirmedVersion, directory, new TransferProgress(progress, () -> {}));
+  }
+
+  Download downloadConfirmedOlderStable(Offer offer, String confirmedVersion, Path directory, TransferProgress progress)
     throws IOException, InterruptedException, GeneralSecurityException {
     if (!offer.olderStable || !offer.version().equals(confirmedVersion)) {
       throw new GeneralSecurityException("The confirmed Stable version has changed. Check for updates again.");
@@ -391,7 +416,7 @@ public final class UpdateClient {
     return download(offer, directory, progress, offer.manifest.tag(), true);
   }
 
-  private Download download(Offer offer, Path directory, LongConsumer progress, String olderStableTag,
+  private Download download(Offer offer, Path directory, TransferProgress progress, String olderStableTag,
                             boolean requirePackageSignature)
     throws IOException, InterruptedException, GeneralSecurityException {
     var keys = keyrings.load(UpdateVersion.parse(offer.installedVersion).major());
@@ -410,7 +435,8 @@ public final class UpdateClient {
       URI url = endpoint.apply(GitHubUpdateTransport.download(offer.manifest.tag(), offer.asset.name()));
       transport.read(url, DOWNLOAD_TIMEOUT, (input, size) -> {
         if (size != -1 && size != offer.bytes()) throw damaged();
-        String actualHash = writeDownloaded(input, partial, offer.asset, progress);
+        String actualHash = writeDownloaded(input, partial, offer.asset, progress.downloaded());
+        progress.verifying().run();
         if (!actualHash.equals(offer.asset.sha256())) {
           throw quarantine(partial, offer, actualHash, "The downloaded file failed its SHA-256 check.");
         }

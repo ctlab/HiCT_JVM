@@ -17,6 +17,9 @@ import java.util.Map;
 public final class LauncherInstallation {
   private static final String READY_FILE = "HICT_LAUNCHER_READY_FILE";
   private static final String READY_PREFIX = ".hict-launcher-ready-";
+  private static final String PORTABLE_UPDATE_VERSION = "HICT_PORTABLE_UPDATE_VERSION";
+  private static final String PORTABLE_UPDATE_READY = "HICT_PORTABLE_UPDATE_READY";
+  private static final String PORTABLE_UPDATE_PREFIX = "hict-portable-update-";
 
   public record Preferences(String mode, boolean portableNote) {}
 
@@ -158,11 +161,66 @@ public final class LauncherInstallation {
     start(starter, status.dataDirectory(), null, false);
   }
 
-  public void restartPortablePackage(Path packageFile, Path data) throws IOException {
-    start(packageFile, data, null, true);
+  public void restartPortablePackage(Path packageFile, Path data, String version) throws IOException, InterruptedException {
+    Path scratch = Files.createTempDirectory(PORTABLE_UPDATE_PREFIX).toRealPath();
+    Path marker = scratch.resolve("ready");
+    Process child = null;
+    boolean healthy = false;
+    try {
+      Files.createFile(marker);
+      child = start(packageFile, data, null, true, Map.of(PORTABLE_UPDATE_VERSION, version,
+        PORTABLE_UPDATE_READY, marker.toString()));
+      long deadline = System.nanoTime() + Duration.ofMinutes(3).toNanos();
+      while (System.nanoTime() < deadline) {
+        boolean running = child.isAlive();
+        if (Files.size(marker) == 6 && Files.readString(marker).equals("ready\n")) {
+          healthy = true;
+          return;
+        }
+        if (!running) break;
+        Thread.sleep(100);
+      }
+      throw new IOException("The new portable HiCT did not start. The previous version is still available.");
+    } finally {
+      if (!healthy && child != null && child.isAlive()) {
+        child.descendants().forEach(ProcessHandle::destroyForcibly);
+        child.destroyForcibly();
+      }
+      Files.deleteIfExists(marker);
+      Files.deleteIfExists(scratch);
+    }
+  }
+
+  public boolean isPortableUpdate(String version) throws IOException {
+    return portableUpdateMarker(version) != null;
+  }
+
+  public boolean announcePortableUpdateReady(String version) throws IOException {
+    Path marker = portableUpdateMarker(version);
+    if (marker == null) return false;
+    Files.writeString(marker, "ready\n", StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+    return true;
+  }
+
+  private Path portableUpdateMarker(String version) throws IOException {
+    String ready = System.getenv(PORTABLE_UPDATE_READY);
+    if (installed() || !version.equals(System.getenv(PORTABLE_UPDATE_VERSION)) || ready == null) return null;
+    Path marker = Path.of(ready).toAbsolutePath().normalize();
+    Path folder = marker.getParent();
+    Path temporary = Path.of(System.getProperty("java.io.tmpdir")).toRealPath();
+    if (folder == null || folder.getParent() == null || !folder.getParent().equals(temporary)
+      || !folder.getFileName().toString().startsWith(PORTABLE_UPDATE_PREFIX)
+      || !marker.getFileName().toString().equals("ready") || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)
+      || !Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS) || Files.size(marker) != 0) return null;
+    return marker;
   }
 
   private Process start(Path command, Path data, Path ready, boolean portable) throws IOException {
+    return start(command, data, ready, portable, Map.of());
+  }
+
+  private Process start(Path command, Path data, Path ready, boolean portable, Map<String, String> extra)
+    throws IOException {
     var arguments = new ArrayList<>(List.of(command.toString(), "launcher"));
     if (portable && command.getFileName().toString().endsWith(".run")) arguments.addFirst("/bin/sh");
     var process = new ProcessBuilder(arguments).directory(command.getParent().toFile());
@@ -173,13 +231,14 @@ public final class LauncherInstallation {
     }
     for (String key : List.of("HICT_APP_HOME", "HICT_JAR_PATH", "HICT_PORTABLE_DATA_DIR", "HICT_PORTABLE_PACKAGE_PATH",
       "HICT_PORTABLE_EXE_PATH", "HICT_UPDATE_PENDING_VERSION", READY_FILE, "HICT_EXPLICIT_PORTABLE",
-      "HICT_WINDOWS_LAUNCHER_ARGV")) environment.remove(key);
+      "HICT_WINDOWS_LAUNCHER_ARGV", PORTABLE_UPDATE_VERSION, PORTABLE_UPDATE_READY)) environment.remove(key);
     if (data != null) environment.put("DATA_DIR", data.toString());
     environment.put("HICT_LAUNCHER_DEFAULT_DATA_DIR", "1");
     environment.put("HICT_LAUNCHER_SELECTED_DATA_DIR", "1");
     if (ready != null) environment.put(READY_FILE, ready.toString());
     if (portable) environment.put("HICT_EXPLICIT_PORTABLE", "1");
     environment.putIfAbsent("HICT_LAUNCHER_CONFIG", manager.paths().config().resolve("launcher.properties").toString());
+    environment.putAll(extra);
     return process.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
   }
 }

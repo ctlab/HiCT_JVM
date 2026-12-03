@@ -21,7 +21,6 @@ import javax.swing.JComponent;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
-import javax.swing.JProgressBar;
 import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
@@ -53,6 +52,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 
 public final class LauncherUpdateUi {
+  private static final String SIGNING = "Verifying update information";
   public interface Host {
     UpdateClient.Channel channel();
     boolean checkOnStart();
@@ -97,6 +97,7 @@ public final class LauncherUpdateUi {
   private boolean checking;
   private String hiddenVersion;
   private JsonObject receipt;
+  private boolean checkingUpdateStart;
   private PortableUpdate readyPortable;
   private boolean restartingPortable;
 
@@ -280,6 +281,15 @@ public final class LauncherUpdateUi {
     banner.removeAll();
     if (readyPortable != null) {
       banner.add(readyCard(readyPortable.offer().version(), this::restartPortable, !restartingPortable));
+    } else if (checkingUpdateStart) {
+      var pending = new JPanel(new BorderLayout(0, LauncherSizing.em(.25)));
+      pending.setBorder(LauncherSizing.padding(.45, 1, .45, 1));
+      pending.add(text("Step 6 of 6 · Check that the new version starts"), BorderLayout.NORTH);
+      var progress = new javax.swing.JProgressBar(0, 6);
+      progress.setValue(5);
+      progress.getAccessibleContext().setAccessibleName("Update progress");
+      pending.add(progress, BorderLayout.SOUTH);
+      banner.add(pending, BorderLayout.CENTER);
     } else if (receipt != null) banner.add(receiptCard(), BorderLayout.CENTER);
     else if (!disabled && shouldShowLatest()) banner.add(updateCard(), BorderLayout.CENTER);
     banner.setVisible(banner.getComponentCount() > 0);
@@ -436,13 +446,21 @@ public final class LauncherUpdateUi {
         previous + " was restored", button("View its log",
           () -> host.open(operations.updateDirectory().resolve("startup-" + version + ".log"))), close);
     }
-    return compactCard("HiCT was updated to " + version, "Go back in Settings → Updates",
+    String summary = receipt.getBoolean("portable", false) ? "All 6 steps passed"
+      : "All 6 steps passed · Go back in Settings → Updates";
+    return compactCard("Updated to " + version + " and started", summary,
       button("Dismiss", () -> { receipt = null; refresh(); }), null);
   }
 
-  public void updateStarted() {
+  public void updateStarting() {
+    checkingUpdateStart = true;
+    refresh();
+  }
+
+  public void updateStarted(boolean portable) {
+    checkingUpdateStart = false;
     try {
-      receipt = readLastReceipt();
+      receipt = portable ? new JsonObject().put("version", current).put("portable", true) : readLastReceipt();
     } catch (IOException failure) {
       host.log(failure.getMessage());
     }
@@ -645,7 +663,7 @@ public final class LauncherUpdateUi {
   private void install(boolean forUser, String confirmedOlderVersion, RestartChoice choice,
                        boolean acceptedUnverifiedConnection) {
     boolean restart = installation.installed() || forUser;
-    var progress = new DownloadDialog(owner, latest == null ? null : latest.version());
+    var progress = new DownloadDialog(owner, latest == null ? null : latest.version(), current, restart);
     var channel = host.channel();
     var currentData = host.dataDirectory();
     var task = new SwingWorker<PortableUpdate, Void>() {
@@ -658,38 +676,51 @@ public final class LauncherUpdateUi {
           throw new UpdateRefused(checked);
         }
         var offer = checked.offer();
-        progress.begin(offer);
+        progress.begin(offer, updater.verifiedKeyFingerprint(offer));
         Path destination = operations.downloadDirectory();
-        try (var download = !restart ? updater.downloadPortable(offer, destination, progress::downloaded)
-          : confirmedOlderVersion == null ? updater.download(offer, destination, progress::downloaded)
-          : updater.downloadConfirmedOlderStable(offer, confirmedOlderVersion, destination, progress::downloaded)) {
+        var transfer = new UpdateClient.TransferProgress(progress::downloaded, progress::verifying);
+        try (var download = !restart ? updater.downloadPortable(offer, destination, transfer)
+          : confirmedOlderVersion == null ? updater.download(offer, destination, transfer)
+          : updater.downloadConfirmedOlderStable(offer, confirmedOlderVersion, destination, transfer)) {
           if (isCancelled()) throw new InterruptedException();
-          SwingUtilities.invokeAndWait(progress::installing);
-          if (isCancelled()) throw new InterruptedException();
-          if (!restart) return new PortableUpdate(download.saveBeside(operations.portablePackage()), offer);
-          host.stopForRestart(choice == RestartChoice.SAVE);
-          try {
-            var status = forUser ? operations.installForUser(download, currentData, step -> host.log(step.message()))
-              : operations.install(download, step -> host.log(step.message()));
-            try {
-              installation.restartUpdated(status);
-            } catch (IOException launchFailed) {
-              installation.manager().cancelPendingUpdate(status.current());
-              throw launchFailed;
+          progress.unpacking();
+          if (!restart) {
+            closeCancellationWindow(progress, () -> isCancelled());
+            var saved = download.saveBeside(operations.portablePackage());
+            progress.unpacked(true);
+            return new PortableUpdate(saved, offer);
+          }
+          var extraction = new InstallManager.ExtractionProgress() {
+            @Override public void files(long completed, long total) { progress.extracted(completed, total); }
+
+            @Override public void extracted() throws IOException {
+              closeCancellationWindow(progress, () -> isCancelled());
+              try {
+                host.stopForRestart(choice == RestartChoice.SAVE);
+              } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                throw new java.io.InterruptedIOException("Restart cancelled");
+              }
             }
-          } catch (IOException failed) {
-            SwingUtilities.invokeLater(host::restartFailed);
-            throw failed;
+          };
+          var status = forUser ? operations.installForUser(download, currentData, progress::log, extraction)
+            : operations.install(download, progress::log, extraction);
+          progress.unpacked(false);
+          progress.restarting();
+          try {
+            installation.restartUpdated(status);
+          } catch (IOException launchFailed) {
+            installation.manager().cancelPendingUpdate(status.current());
+            throw launchFailed;
           }
           return null;
         }
       }
 
       @Override protected void done() {
-        progress.dialog.dispose();
-        LauncherSizing.apply(progress.ownerSize);
         try {
           PortableUpdate downloaded = get();
+          progress.close();
           if (restart) host.closeAfterHandoff();
           else if (downloaded.path().toString().endsWith(".zip")) {
             showMessage("HiCT " + downloaded.offer().version() + " downloaded", downloaded.path().toString());
@@ -698,49 +729,51 @@ public final class LauncherUpdateUi {
             refresh();
           }
         } catch (CancellationException ignored) {
+          progress.close();
           host.log("HiCT update download cancelled.");
         } catch (InterruptedException interrupted) {
+          progress.close();
           Thread.currentThread().interrupt();
         } catch (ExecutionException failed) {
+          if (restart) host.restartFailed();
           Throwable failure = failed.getCause();
           boolean certificateFailure = failure instanceof UpdateRefused refusal
             ? refusal.check.certificateFailure() : TlsTrust.isCertificateFailure(failure);
-          if (failure instanceof UpdateClient.RejectedDownload rejected) {
-            showRejectedDownload(rejected, () -> install(forUser, confirmedOlderVersion, choice, acceptedUnverifiedConnection));
-          } else if (certificateFailure && !acceptedUnverifiedConnection && confirmUnverifiedConnection()) {
-            install(forUser, confirmedOlderVersion, choice, true);
-          } else if (failure instanceof UpdateRefused refusal) {
+          Runnable retry = () -> install(forUser, confirmedOlderVersion, choice, acceptedUnverifiedConnection);
+          if (certificateFailure && !acceptedUnverifiedConnection && host.verifyUpdateSignatures()) {
+            retry = () -> {
+              if (confirmUnverifiedConnection()) install(forUser, confirmedOlderVersion, choice, true);
+              else progress.dialog.setVisible(true);
+            };
+          }
+          if (failure instanceof UpdateRefused refusal) {
             latest = refusal.check;
             refresh();
-          } else {
-            String message = detail(failed);
-            showMessage(message.contains("downloaded file is damaged")
-              ? "Update stopped: the downloaded file is damaged" : "Could not update HiCT", message);
           }
+          progress.failed(failure, retry);
         }
       }
     };
-    progress.cancel.addActionListener(event -> task.cancel(true));
+    progress.cancel.addActionListener(event -> {
+      if (progress.failed) progress.close();
+      else task.cancel(true);
+    });
     task.execute();
     progress.dialog.setVisible(true);
   }
 
-  private void showRejectedDownload(UpdateClient.RejectedDownload rejected, Runnable retry) {
-    String details = rejected.getMessage() + "\n\n"
-      + "Signing key: " + rejected.keyId + "\n"
-      + "Expected SHA-256: " + rejected.expectedHash + "\n"
-      + "Actual SHA-256: " + rejected.actualHash + "\n"
-      + "Saved as: " + rejected.path;
-    var options = new String[]{"Download again", "Delete the file", "Keep it"};
-    int selected = JOptionPane.showOptionDialog(owner, text(details), "Update download rejected",
-      JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, options, options[2]);
-    if (selected == 0) retry.run();
-    if (selected == 1) {
-      try {
-        rejected.delete();
-      } catch (IOException failure) {
-        showMessage("Could not delete the rejected file", failure.getMessage());
-      }
+  private static void closeCancellationWindow(DownloadDialog progress, java.util.function.BooleanSupplier cancelled)
+    throws IOException {
+    try {
+      SwingUtilities.invokeAndWait(() -> {
+        if (!cancelled.getAsBoolean()) progress.cancel.setEnabled(false);
+      });
+      if (cancelled.getAsBoolean()) throw new java.io.InterruptedIOException("Update cancelled");
+    } catch (InterruptedException failure) {
+      Thread.currentThread().interrupt();
+      throw new java.io.InterruptedIOException("Update cancelled");
+    } catch (java.lang.reflect.InvocationTargetException failure) {
+      throw new IOException("Could not show update progress", failure.getCause());
     }
   }
 
@@ -756,7 +789,7 @@ public final class LauncherUpdateUi {
       @Override protected Void doInBackground() throws Exception {
         update.offer().verifySavedCopy(update.path());
         host.stopForRestart(choice == RestartChoice.SAVE);
-        installation.restartPortablePackage(update.path(), data);
+        installation.restartPortablePackage(update.path(), data, update.offer().version());
         return null;
       }
 
@@ -785,61 +818,194 @@ public final class LauncherUpdateUi {
     }
   }
 
-  private static final class DownloadDialog {
+  private final class DownloadDialog {
     final JDialog dialog;
     final float ownerSize = LauncherSizing.currentSize();
-    final JButton cancel = new JButton("Cancel");
-    final JLabel signing = new JLabel("Verifying the HiCT release key…");
-    final JLabel action = new JLabel("Checking for an update…");
-    final JProgressBar meter = new JProgressBar(0, 1000);
+    final JButton cancel = LauncherSizing.button("Cancel", null, 2.4);
+    final JButton retry = primary("Try again", this::retry);
+    final UpdateProgressPanel panel;
+    final java.util.ArrayDeque<String> log = new java.util.ArrayDeque<>();
+    final Window owner;
+    final String previous;
     long total;
+    long received;
+    long downloadStarted;
+    long unpackStarted;
     long lastProgress;
+    long lastExtraction;
+    String extractionDetail;
+    boolean failed;
+    Runnable retryAction;
+    UpdateClient.RejectedDownload rejectedDownload;
 
-    DownloadDialog(Window owner, String target) {
+    DownloadDialog(Window owner, String target, String previous, boolean restart) {
+      this.owner = owner;
+      this.previous = previous;
       dialog = new JDialog(owner, target == null ? "Updating HiCT" : "Updating to HiCT " + target,
         java.awt.Dialog.ModalityType.APPLICATION_MODAL);
-      var content = new JPanel();
-      content.setBorder(BorderFactory.createEmptyBorder(16, 16, 12, 16));
-      content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
-      content.add(action);
-      content.add(meter);
-      content.add(signing);
-      content.add(new JLabel("Check the download size and SHA-256"));
-      content.add(new JLabel("Unpack beside the current version"));
-      content.add(new JLabel("Restart HiCT and check that it starts"));
-      content.add(buttons(cancel));
+      if (owner != null) dialog.setIconImages(owner.getIconImages());
+      var content = new JPanel(new BorderLayout());
+      panel = new UpdateProgressPanel(restart ? previous : null);
+      var body = ScrollableWidthPanel.scroll(panel);
+      body.setBorder(null);
+      content.add(body, BorderLayout.CENTER);
+      var footer = new JPanel(new BorderLayout(LauncherSizing.em(.4), 0));
+      footer.setBorder(LauncherSizing.padding(0, 1, .7, 1));
+      footer.add(link("Show details", this::showDetails), BorderLayout.WEST);
+      footer.add(buttons(cancel, retry), BorderLayout.EAST);
+      retry.setVisible(false);
+      content.add(footer, BorderLayout.SOUTH);
       dialog.setContentPane(content);
       dialog.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
       dialog.addWindowListener(new WindowAdapter() {
         @Override public void windowClosing(WindowEvent event) { if (cancel.isEnabled()) cancel.doClick(); }
       });
-      LauncherSizing.fit(dialog, owner, 460, ownerSize, true);
+      panel.start(UpdateProgressPanel.Step.SIGNING, SIGNING);
+      LauncherSizing.fitEm(dialog, owner, 34, ownerSize, true);
     }
 
-    void begin(UpdateClient.Offer offer) {
+    void begin(UpdateClient.Offer offer, String fingerprint) {
       total = offer.bytes();
+      downloadStarted = System.nanoTime();
+      String groupedFingerprint = fingerprint.toUpperCase(Locale.ROOT).replaceAll("(.{4})(?!$)", "$1 ");
+      String detail = offer.verifiedManifest() ? "HiCT release key " + offer.keyId()
+        + (groupedFingerprint.isBlank() ? "" : " · fingerprint " + groupedFingerprint) : "";
+      String title = offer.verifiedManifest() ? "Update information is signed" : "Update information signature was not checked";
+      log(title + (detail.isEmpty() ? "" : " · " + detail));
       SwingUtilities.invokeLater(() -> {
         dialog.setTitle("Updating to HiCT " + offer.version());
-        signing.setText(offer.verifiedManifest()
-          ? "Update information signed by the HiCT release key (" + offer.keyId() + ")"
-          : "Update information signature was not checked");
+        panel.complete(UpdateProgressPanel.Step.SIGNING, title, detail);
+        panel.start(UpdateProgressPanel.Step.DOWNLOAD, "Downloading");
+        LauncherSizing.fitEm(dialog, owner, 34, ownerSize, false);
       });
     }
 
     void downloaded(long bytes) {
+      received = bytes;
       long now = System.nanoTime();
       if (now - lastProgress < 250_000_000L && bytes != total) return;
       lastProgress = now;
+      String speed = String.format(Locale.ROOT, "%.1f MB/s from github.com",
+        bytes / 1_000_000d / Math.max(.001, (now - downloadStarted) / 1e9));
+      SwingUtilities.invokeLater(() -> panel.advance(UpdateProgressPanel.Step.DOWNLOAD,
+        "Downloading " + megabytes(bytes) + " of " + megabytes(total), speed, bytes, total));
+    }
+
+    void verifying() {
+      log("Downloaded " + megabytes(total));
       SwingUtilities.invokeLater(() -> {
-        meter.setValue((int) (1000L * bytes / total));
-        action.setText("Downloading " + megabytes(bytes) + " of " + megabytes(total));
+        var download = UpdateProgressPanel.Step.DOWNLOAD;
+        panel.complete(download, "Downloaded " + megabytes(total),
+          String.format(Locale.ROOT, "%.1f MB/s from github.com",
+            total / 1_000_000d / Math.max(.001, (lastProgress - downloadStarted) / 1e9)));
+        panel.start(UpdateProgressPanel.Step.VERIFY, "Size and SHA-256");
       });
     }
 
-    void installing() {
-      cancel.setEnabled(false);
-      meter.setIndeterminate(true);
-      action.setText("Checking and unpacking HiCT…");
+    void unpacking() {
+      unpackStarted = System.nanoTime();
+      log("Size and SHA-256 match");
+      SwingUtilities.invokeLater(() -> {
+        panel.complete(UpdateProgressPanel.Step.VERIFY, "Size and SHA-256 match", "");
+        panel.start(UpdateProgressPanel.Step.UNPACK, "Unpacking beside " + previous);
+        LauncherSizing.fitEm(dialog, owner, 34, ownerSize, false);
+      });
+    }
+
+    void extracted(long completed, long expected) {
+      long now = System.nanoTime();
+      if (now - lastExtraction < 250_000_000L && completed != expected) return;
+      lastExtraction = now;
+      String files = expected > 0 ? String.format(Locale.US, "%,d of %,d files", completed, expected)
+        : String.format(Locale.US, "%,d files", completed);
+      String detail = files + String.format(Locale.ROOT, " · %.0f files/s",
+        completed / Math.max(.001, (now - unpackStarted) / 1e9)) + "\n"
+        + previous + " stays until the new version starts";
+      SwingUtilities.invokeLater(() -> panel.advance(UpdateProgressPanel.Step.UNPACK,
+        "Unpacking beside " + previous, detail, completed, expected));
+      extractionDetail = detail;
+    }
+
+    void unpacked(boolean portable) {
+      log(portable ? "Package ready to start" : "Unpacking finished");
+      String detail = portable ? "Saved beside " + previous
+        : extractionDetail == null ? previous + " stays until the new version starts" : extractionDetail;
+      SwingUtilities.invokeLater(() -> panel.complete(UpdateProgressPanel.Step.UNPACK,
+        portable ? "Package ready to start" : "Unpacking beside " + previous,
+        detail));
+    }
+
+    void restarting() {
+      log("Restart HiCT");
+      SwingUtilities.invokeLater(() -> panel.start(UpdateProgressPanel.Step.RESTART, "Restart HiCT"));
+    }
+
+    void log(InstallManager.StepResult step) {
+      host.log(step.message());
+      log(step.message());
+    }
+
+    void log(String line) {
+      synchronized (log) {
+        if (log.size() == 24) log.removeFirst();
+        log.addLast(line);
+      }
+    }
+
+    void failed(Throwable failure, Runnable retryAction) {
+      this.failed = true;
+      this.retryAction = retryAction;
+      String reason = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+      String title = panel.activeStep() == UpdateProgressPanel.Step.DOWNLOAD && total > 0
+        ? "Download stopped at " + megabytes(received) + " of " + megabytes(total) : null;
+      log(reason);
+      if (failure instanceof UpdateClient.RejectedDownload rejected) {
+        rejectedDownload = rejected;
+        log("Signing key: " + rejected.keyId);
+        log("Expected SHA-256: " + rejected.expectedHash);
+        log("Actual SHA-256: " + rejected.actualHash);
+        log("Saved as: " + rejected.path);
+      }
+      panel.fail(title, reason + " HiCT " + previous + " is unchanged.");
+      cancel.setText("Close");
+      cancel.setEnabled(true);
+      retry.setVisible(true);
+      dialog.getRootPane().setDefaultButton(retry);
+      LauncherSizing.fitEm(dialog, owner, 34, ownerSize, false);
+    }
+
+    void showDetails() {
+      String tail;
+      synchronized (log) {
+        tail = String.join("\n", log);
+      }
+      var logView = ScrollableWidthPanel.scroll(text(tail));
+      logView.setPreferredSize(LauncherSizing.size(29, 9));
+      if (rejectedDownload == null) {
+        JOptionPane.showMessageDialog(dialog, logView, "Update details", JOptionPane.INFORMATION_MESSAGE);
+        return;
+      }
+      int action = JOptionPane.showOptionDialog(dialog, logView, "Update details", JOptionPane.DEFAULT_OPTION,
+        JOptionPane.WARNING_MESSAGE, null, new String[]{"Delete the file", "Keep it"}, "Keep it");
+      if (action == 0) {
+        try {
+          rejectedDownload.delete();
+          rejectedDownload = null;
+        } catch (IOException failure) {
+          showMessage("Could not delete the rejected file", failure.getMessage());
+        }
+      }
+    }
+
+    void retry() {
+      if (retryAction == null) return;
+      close();
+      SwingUtilities.invokeLater(retryAction);
+    }
+
+    void close() {
+      dialog.dispose();
+      LauncherSizing.apply(ownerSize);
     }
   }
 

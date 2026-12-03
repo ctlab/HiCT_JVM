@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show every Launcher update step with live progress, a retry on failure and a server startup confirmation.
+
 - Keep browser fixture options out of links to the API documentation.
 
 - Show numeric 1D track ranges and exact hover values on the map and in figure axes, and read signed bedGraph signals.
