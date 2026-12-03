@@ -149,7 +149,11 @@ public final class LauncherSizing {
 
   public static void fitMainWindow(Window window, float selectedSize, boolean center) {
     boolean compact = selectedSize <= Size.COMPACT.factor();
-    fitEm(window, window, compact ? 36 : 62, compact ? 0 : 37, selectedSize, center);
+    fitEm(window, window, mainContentWidth(selectedSize), compact ? 0 : 37, selectedSize, center);
+  }
+
+  public static double mainContentWidth(float selectedSize) {
+    return selectedSize <= Size.COMPACT.factor() ? 36 : 62;
   }
 
   public static Dimension settingsWorkLimit(int width, int height) {

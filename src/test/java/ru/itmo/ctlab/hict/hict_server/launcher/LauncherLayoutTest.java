@@ -8,6 +8,7 @@ import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
 import ru.itmo.ctlab.hict.hict_server.launcher.core.ServerProcess.SessionStatus;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallationDialogs;
+import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallPaths;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
 import ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsPanel;
 import ru.itmo.ctlab.hict.hict_server.launcher.update.LauncherUpdateUi;
@@ -55,9 +56,16 @@ final class LauncherLayoutTest {
   private static final int[][] WORK_AREAS = {
     {1366, 768}, {1920, 1080}, {3840, 2160}
   };
+  private static final String LONG_MAP_NAME = "idAnoQuad.Orlando2.1.pri."
+    + "a-very-long-sample-name-that-does-not-fit-at-large-display-scales.mapq0.1000";
+  private static final String REFERENCE_MAP_NAME = "idAnoQuad.Orlando2.1.pri.mapq0.1000";
+  // The reference designs retain these full action captions, including their punctuation.
+  private static final Set<String> AUTHORED_ELLIPSES = Set.of("Install…", "Change…", "What's new…");
   private enum State {
-    STOPPED, STARTING, RUNNING, UPDATE_AVAILABLE, READY_TO_RESTART, ERROR, RUNNING_WITH_UPDATE;
+    STOPPED, STARTING, RUNNING, UPDATE_AVAILABLE, READY_TO_RESTART, ERROR, RUNNING_WITH_UPDATE,
+    PORT_CONFLICT, INSTALLED_UP_TO_DATE;
     boolean running() { return this == RUNNING || this == RUNNING_WITH_UPDATE; }
+    String map() { return this == RUNNING ? LONG_MAP_NAME : REFERENCE_MAP_NAME; }
     String primary() { return running() ? "Open HiCT" : "Start HiCT"; }
   }
 
@@ -264,6 +272,8 @@ final class LauncherLayoutTest {
         LauncherLayoutTest.class.getName(), report.toString(), scale)
         .redirectErrorStream(true).redirectOutput(output.toFile());
       process.environment().keySet().removeIf(key -> key.startsWith("HICT_") || key.equals("DATA_DIR"));
+      for (String key : new String[]{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME"})
+        process.environment().remove(key);
       process.environment().put("HICT_APP_HOME", home.toString());
       process.environment().put("HICT_HOME", home.resolve("installed").toString());
       try (var ephemeral = new java.net.ServerSocket(0)) {
@@ -310,10 +320,15 @@ final class LauncherLayoutTest {
                 do {
                   LauncherSizing.apply(effective);
                   main = mainInState(state);
-                  main.setSize(Math.min(cap.width, LauncherSizing.em(36)), main.getPreferredSize().height);
+                  main.setSize(Math.min(cap.width, LauncherSizing.em(LauncherSizing.mainContentWidth(size.factor()))),
+                    main.getPreferredSize().height);
                   layOut(main);
                   main.setSize(main.getWidth(), main.getPreferredSize().height);
                   layOut(main);
+                  if (workArea[0] == 1366 && systemScale == 1.5 && state == State.RUNNING_WITH_UPDATE) {
+                    System.out.printf("Fit %s at %.2f with content height %d plus %d for decorations, limit %d%n",
+                      size, effective, main.getPreferredSize().height, LauncherSizing.em(1.9), cap.height);
+                  }
                   if (main.getPreferredSize().height + LauncherSizing.em(1.9) <= cap.height) break;
                   float smaller = LauncherSizing.smaller(effective);
                   if (smaller == effective) throw new AssertionError("Compact launcher exceeds the working area");
@@ -326,6 +341,11 @@ final class LauncherLayoutTest {
                 }
                 verify(main);
                 verifyMain(main, state);
+                if (size == LauncherSizing.Size.LARGE && systemScale == 1.5 && workArea[0] == 1920
+                    && (state == State.RUNNING || state == State.INSTALLED_UP_TO_DATE || state == State.PORT_CONFLICT)) {
+                  capture(main, Path.of(args[0], "main-" + theme.name().toLowerCase(java.util.Locale.ROOT)
+                    + "-150-" + state.name().toLowerCase(java.util.Locale.ROOT) + ".png"));
+                }
                 System.out.printf("%s %s %s %sx%s %.2f %dx%d%n", theme, size, state, workArea[0], workArea[1],
                   systemScale, main.getWidth(), main.getHeight());
               }
@@ -449,12 +469,23 @@ final class LauncherLayoutTest {
     var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
     var updater = launcher.createUpdateUi();
     var home = Path.of(System.getenv("HICT_APP_HOME"));
-    var install = new InstallationDialogs(null, new LauncherInstallation(home), () -> home,
+    var payload = home;
+    if (state == State.INSTALLED_UP_TO_DATE) {
+      payload = InstallPaths.system().versionDirectory("3.0.440-ci1-d19b912");
+      try {
+        Files.createDirectories(payload);
+        Files.writeString(payload.resolve("payload-files.sha256"), "");
+      } catch (java.io.IOException error) {
+        throw new java.io.UncheckedIOException(error);
+      }
+    }
+    var installation = new LauncherInstallation(payload);
+    assertEquals(state == State.INSTALLED_UP_TO_DATE, installation.installed());
+    var install = new InstallationDialogs(null, installation, () -> home,
       () -> home, ignored -> {}, () -> true, () -> {});
     var panel = launcher.createMainPanel(updater, install.footer());
-    var file = "folder/deep/workspace/idAnoQuad.Orlando2.1.pri."
-      + "a-very-long-sample-name-that-does-not-fit-at-large-display-scales.mapq0.1000.hict.hdf5";
-    launcher.renderMainStatus(state.running() || state == State.STARTING, state.running(),
+    var file = "folder/deep/workspace/" + state.map() + ".hict.hdf5";
+    launcher.renderMainStatus(state.running() || state == State.STARTING, state.running() || state == State.PORT_CONFLICT,
       state == State.ERROR ? 1 : null, new SessionStatus(file, false, 343_000_000));
     try {
       var latest = LauncherUpdateUi.class.getDeclaredField("latest");
@@ -483,15 +514,45 @@ final class LauncherLayoutTest {
   }
 
   private static void verifyMain(Container main, State state) {
+    var textFailures = new java.util.ArrayList<String>();
+    collectMainTextFailures(main, main, textFailures);
+    assertTrue(textFailures.isEmpty(), () -> state + ": " + String.join(" | ", textFailures));
     verifyPrimaryAction(main, main, state.primary());
     verifyPrimaryAction(main, main, "Settings");
     verifyPrimaryAction(main, main, "Help");
-    if (state.running()) verifyPrimaryAction(main, main, "Stop");
+    if (state.running()) {
+      verifyPrimaryAction(main, main, "Stop");
+      assertTrue(components(main, WrappedText.class).stream().anyMatch(text -> text.isVisible()
+        && text.getText().equals("Map: " + state.map() + " · 343 MB memory")), "Show the full map name and memory");
+    }
+    if (state == State.PORT_CONFLICT)
+      assertTrue(components(main, JLabel.class).stream().anyMatch(label -> label.isVisible()
+        && "Port in use by another program".equals(label.getText())));
     if (state == State.UPDATE_AVAILABLE || state == State.RUNNING_WITH_UPDATE) {
       verifyPrimaryAction(main, main, "Update");
     }
     if (state == State.READY_TO_RESTART) verifyPrimaryAction(main, main, "Restart");
     verifyNoScroll(main);
+  }
+
+  private static void collectMainTextFailures(Container root, Container parent, java.util.List<String> failures) {
+    for (var component : parent.getComponents()) {
+      if (!component.isVisible()) continue;
+      String text = component instanceof JLabel label ? label.getText()
+        : component instanceof AbstractButton button ? button.getText() : null;
+      if (component instanceof JLabel || component instanceof AbstractButton) {
+        if (component.getWidth() < component.getPreferredSize().width) {
+          failures.add("Clipped control: " + text + " at " + component.getWidth() + " px (preferred "
+            + component.getPreferredSize().width + " px)");
+        }
+        var bounds = SwingUtilities.convertRectangle(parent, component.getBounds(), root);
+        if (bounds.x < 0 || bounds.x + bounds.width > root.getWidth()) failures.add("Off-screen control: " + text);
+        if (text != null && text.contains("…") && !AUTHORED_ELLIPSES.contains(text)) {
+          failures.add("Ellipsized text: " + text);
+        }
+      }
+      if (component instanceof Container nested) collectMainTextFailures(root, nested, failures);
+    }
   }
 
   private static void verifyNoScroll(Container root) {

@@ -9,7 +9,6 @@ import io.vertx.core.json.JsonObject;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.InstallManager;
 import ru.itmo.ctlab.hict.hict_server.launcher.install.LauncherInstallation;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
-import ru.itmo.ctlab.hict.hict_server.launcher.ui.PathField;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.ScrollableWidthPanel;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherIcon;
 
@@ -320,9 +319,6 @@ public final class LauncherUpdateUi {
       case AVAILABLE -> {
         var offer = latest.offer();
         String summary = offer == null || offer.notes().isEmpty() ? "" : offer.notes().getFirst().strip();
-        if (summary.codePointCount(0, summary.length()) > 60) {
-          summary = summary.substring(0, summary.offsetByCodePoints(0, 59)).stripTrailing() + "…";
-        }
         String detail = offer == null ? summary
           : (summary.isEmpty() ? "" : summary + " · ") + megabytes(offer.bytes());
         yield compactCard("HiCT " + target + " is available", detail,
@@ -348,32 +344,25 @@ public final class LauncherUpdateUi {
     panel.add(new JLabel(LauncherIcon.UPDATES), BorderLayout.WEST);
     var information = new JPanel(new BorderLayout());
     information.setOpaque(false);
-    var heading = singleLine(title);
+    var heading = new WrappedText(title, information::getWidth);
+    heading.setBorder(LauncherSizing.padding(0, 0, 0, 0));
     heading.putClientProperty("FlatLaf.style", "font: bold");
     information.add(heading, BorderLayout.NORTH);
     var summaryRow = new JPanel(new BorderLayout(LauncherSizing.em(.35), 0));
     summaryRow.setOpaque(false);
-    var description = singleLine(summary);
-    description.setForeground(UIManager.getColor("Label.disabledForeground"));
-    description.putClientProperty("FlatLaf.style", "font: 90%");
-    summaryRow.add(description, BorderLayout.CENTER);
+    if (!summary.isBlank()) {
+      var description = new WrappedText(summary, () -> summaryRow.getWidth()
+        - (details == null ? 0 : details.getPreferredSize().width + LauncherSizing.em(.35)));
+      description.setBorder(LauncherSizing.padding(0, 0, 0, 0));
+      description.setForeground(UIManager.getColor("Label.disabledForeground"));
+      description.putClientProperty("FlatLaf.style", "font: 90%");
+      summaryRow.add(description, BorderLayout.CENTER);
+    }
     if (details != null) summaryRow.add(details, BorderLayout.EAST);
     information.add(summaryRow, BorderLayout.CENTER);
     panel.add(information, BorderLayout.CENTER);
     panel.add(action, BorderLayout.EAST);
     return panel;
-  }
-
-  private static JLabel singleLine(String text) {
-    var label = new JLabel(text) {
-      @Override public void setBounds(int x, int y, int width, int height) {
-        super.setBounds(x, y, width, height);
-        if (width > 0) setText(PathField.middleEllipsis(text, getFontMetrics(getFont()), width));
-      }
-    };
-    label.setToolTipText(text);
-    label.setMinimumSize(LauncherSizing.size(0, 1.2));
-    return label;
   }
 
   private void showOfferDetails() {

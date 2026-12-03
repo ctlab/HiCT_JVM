@@ -264,8 +264,7 @@ public final class HictLauncherGui {
     private boolean reflectingLogLevel;
     private JPanel mapsRow;
     private JPanel addressRow;
-    private JLabel runningDetails;
-    private String detailText = "";
+    private WrappedText runningDetails;
     private String displayedMap;
     private JDialog logWindow;
     private Float previewLauncherSize;
@@ -649,14 +648,9 @@ public final class HictLauncherGui {
       this.statusLabel.putClientProperty("FlatLaf.style", "font: bold 110%");
       form.add(this.statusLabel);
 
-      this.runningDetails = new JLabel() {
-        @Override public java.awt.Dimension getMinimumSize() { return LauncherSizing.size(0, 1.2); }
-
-        @Override public void setBounds(int x, int y, int width, int height) {
-          super.setBounds(x, y, width, height);
-          refreshMapLabel();
-        }
-      };
+      this.runningDetails = new WrappedText("", () -> card.getWidth() - card.getInsets().left - card.getInsets().right);
+      this.runningDetails.setBorder(LauncherSizing.padding(0, 0, 0, 0));
+      this.runningDetails.setMinimumSize(LauncherSizing.size(0, 1.2));
       this.runningDetails.setForeground(UIManager.getColor("Label.disabledForeground"));
       this.runningDetails.putClientProperty("FlatLaf.style", "font: 90%");
       this.runningDetails.setVisible(false);
@@ -699,14 +693,6 @@ public final class HictLauncherGui {
       card.setOpaque(true);
       card.setBackground(UIManager.getColor("HiCT.card"));
       return card;
-    }
-
-    private void refreshMapLabel() {
-      var label = this.runningDetails;
-      if (label == null) return;
-      String text = label.getWidth() < 1 ? this.detailText
-        : PathField.middleEllipsis(this.detailText, label.getFontMetrics(label.getFont()), label.getWidth());
-      if (!text.equals(label.getText())) label.setText(text);
     }
 
     private static void makePanelsTransparent(JPanel panel) {
@@ -2188,7 +2174,7 @@ public final class HictLauncherGui {
         : unexpectedExitMessage(exitCode, !this.exitedBeforeReady);
       String status = "HiCT is not running";
       if (alive) {
-        status = this.stopRequested ? "Stopping…" : reachable ? "Running" : "Starting… (about 10 s)";
+        status = this.stopRequested ? "Stopping" : reachable ? "Running" : "Starting (about 10 s)";
       } else if (failure != null) {
         status = "HiCT stopped unexpectedly";
       } else if (reachable) {
@@ -2208,7 +2194,7 @@ public final class HictLauncherGui {
       this.statusLabel.setToolTipText(failure);
       this.startProgress.setVisible(starting || (alive && this.stopRequested));
       this.webUiLinkButton.setText(webUiUrl());
-      this.detailText = "";
+      String detailText = "";
       String name = session.filename();
       if (this.runningReady && name != null && !name.equals(this.displayedMap)) {
         appendLauncherLog("Map: " + name);
@@ -2218,19 +2204,21 @@ public final class HictLauncherGui {
       if (this.runningReady) {
         if (name != null) {
           int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf((char) 92));
-          this.detailText = "Map: " + name.substring(slash + 1).replaceFirst("\\.hict\\.hdf5$", "");
+          detailText = "Map: " + name.substring(slash + 1).replaceFirst("\\.hict\\.hdf5$", "");
         }
         if (session.heapUsedBytes() > 0) {
           double mb = session.heapUsedBytes() / 1_000_000.0;
-          if (!this.detailText.isEmpty()) this.detailText += " · ";
-          this.detailText += mb >= 1000 ? String.format(Locale.ROOT, "%.1f GB memory", mb / 1000)
+          if (!detailText.isEmpty()) detailText += " · ";
+          detailText += mb >= 1000 ? String.format(Locale.ROOT, "%.1f GB memory", mb / 1000)
             : String.format(Locale.ROOT, "%.0f MB memory", mb);
         }
       }
-      this.runningDetails.setVisible(!this.detailText.isBlank());
-      refreshMapLabel();
+      final int previousDetailHeight = this.runningDetails.getPreferredSize().height;
+      this.runningDetails.setVisible(!detailText.isBlank());
+      if (!detailText.equals(this.runningDetails.getText())) this.runningDetails.setText(detailText);
       updateButtons(alive);
-      if (!previousStatus.equals(status)) fitMainWindow(false);
+      if (!previousStatus.equals(status) || previousDetailHeight != this.runningDetails.getPreferredSize().height)
+        fitMainWindow(false);
     }
 
     private void updateButtons() {
