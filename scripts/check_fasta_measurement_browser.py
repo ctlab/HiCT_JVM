@@ -99,6 +99,50 @@ def main():
                 copied('Copy selected sequence','AG'*6);estimate(2)
                 page.mouse.click(*point(106),button='right');page.get_by_role('menuitem',name='Drag to pan',exact=True).click();check.settle()
             check.step('reverse-strand-and-plain-selection-mode',reverse)
+
+            def fasta_selection_actions():
+                focus(106)
+                menu = page.get_by_role('menu', name='FASTA · Columns', exact=True)
+                search = page.get_by_role('dialog', name='Find sequences', exact=True)
+                action = menu.get_by_role('menuitem', name='Find all matches…', exact=True)
+
+                def open_menu(reverse_strand):
+                    page.mouse.click(*point(103, reverse=reverse_strand), button='right')
+                    menu.wait_for()
+
+                def check_prefill(expected):
+                    search.wait_for()
+                    assert search.locator('#search-sequences').input_value() == expected
+                    assert search.get_by_label('Search scope').input_value() == 'assembly'
+                    assert search.get_by_label('DNA strands').locator('option:checked').text_content().strip() == 'Both strands'
+                    search.locator('.modal-header').get_by_role('button', name='Close', exact=True).click()
+                    search.wait_for(state='detached')
+
+                select(100, 106)
+                open_menu(False)
+                assert action.is_disabled()
+                assert action.get_attribute('title') == 'Select at least 7 bases to find all matches.'
+                assert card().get_by_role('button', name='Find all matches…', exact=True).is_disabled()
+                page.keyboard.press('Escape')
+                menu.wait_for(state='detached')
+
+                for reverse_strand, expected, other in ((False, 'CTCTCTC', 'GAGAGAG'),
+                                                        (True, 'GAGAGAG', 'CTCTCTC')):
+                    select(100, 107, reverse=reverse_strand)
+                    for label, sequence_text in (('Copy selected sequence', expected),
+                                                  ('Copy reverse complement', other)):
+                        open_menu(reverse_strand)
+                        menu.get_by_role('menuitem', name=label, exact=True).click()
+                        page.wait_for_function('expected => navigator.clipboard.readText().then(text => text === expected)',
+                                               arg=sequence_text)
+                    open_menu(reverse_strand)
+                    action.click()
+                    check_prefill(expected)
+                    card().get_by_role('button', name='Find all matches…', exact=True).click()
+                    check_prefill(expected)
+
+            check.step('fasta-selection-context-actions-and-search-prefill', fasta_selection_actions)
+
             def mutation():
                 focus(206);select(200,212,axis='vertical');assert state()['selection']['sequence']=='CTCTATCTCTCT'
                 job=estimate(2);assert job['result']['matches']==8 and job['result']['comparedPairs']==10 and job['result']['identity']==.8,job
