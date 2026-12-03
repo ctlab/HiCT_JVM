@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from PIL import Image
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect, sync_playwright
 
 from check_layer_pipeline_browser import WATCH_TILE_COVERAGE
 from check_layers_after_reverse_browser import ONE, TWO, fixtures
@@ -85,21 +85,41 @@ def run(args):
         page.goto(args.url)
         page.wait_for_function("window.__hictBenchmark")
         check.menu("File", "Join running session")
-        check.settle()
+        page.get_by_text("Attached to session structural.hict.hdf5", exact=True).wait_for()
+        page.locator(".open-progress-modal").wait_for(state="hidden")
         layers = page.get_by_role("region", name="Layers", exact=True)
         sidebar = page.locator(".layer-settings")
         row = lambda entry: layers.get_by_role("option").filter(has_text=entry["displayName"])
         colours = sidebar.get_by_role("combobox", name="Colours", exact=True)
         fit = sidebar.get_by_role("button", name="Fit levels", exact=True)
 
-        def centre_on_test_pixels():
+        def centre_on_test_pixels(source):
+            page.wait_for_function("""id => window.__hictBenchmark.manager()?.getMap().getLayers().getArray()
+                .some(layer => layer.get('layerId') === id && layer.getVisible())""", arg=source["id"])
             page.evaluate("""() => {
                 const manager = window.__hictBenchmark.manager();
                 const view = manager.viewAndLayersManager;
                 view.restoreViewPosition({centerBp: [399000, 399000], resolution: 100 / view.coordinateBaseBp});
                 manager.getMap().renderSync();
             }""")
-            check.settle()
+            try:
+                page.wait_for_function("""id => {
+                    const manager = window.__hictBenchmark.manager(), map = manager.getMap();
+                    const current = manager.getView();
+                    if (current.getAnimating() ||
+                        Math.abs(current.getResolution() * manager.viewAndLayersManager.coordinateBaseBp - 100) > 1e-5) return false;
+                    const layer = map.getLayers().getArray().find(layer => layer.get('layerId') === id && layer.getVisible());
+                    return layer?.getRenderer().renderedTiles.some(tile => tile.getState() === 2 && tile.getImage()?.width > 0);
+                }""", arg=source["id"])
+            except PlaywrightTimeoutError as error:
+                state = page.evaluate("""id => {
+                    const manager = window.__hictBenchmark.manager(), map = manager.getMap(), view = manager.getView();
+                    const layer = map.getLayers().getArray().find(layer => layer.get('layerId') === id);
+                    return { visible: layer?.getVisible(), center: view.getCenter(), resolution: view.getResolution(),
+                        base: manager.viewAndLayersManager.coordinateBaseBp, animating: view.getAnimating(),
+                        loadedTiles: layer?.getRenderer().renderedTiles.filter(tile => tile.getState() === 2).length };
+                }""", source["id"])
+                raise AssertionError(f"No painted {source['kind']} tiles in the detail view: {state}") from error
 
         def apply_live(action, source=modplot):
             assert page.evaluate(WATCH_TILE_COVERAGE, source["id"]), source
@@ -139,7 +159,7 @@ def run(args):
             sidebar.locator(".layer-signal-settings:has(> .signal-range)").screenshot(
                 path=str(args.output / f"threshold-order-{source['kind'].lower()}.png"))
 
-        centre_on_test_pixels()
+        centre_on_test_pixels(primary)
         row(primary).click()
         upper = sidebar.get_by_label("Upper signal threshold", exact=True)
         exact_upper = "159.806896551"
@@ -164,7 +184,7 @@ def run(args):
             expect(upper).to_have_value(exact_upper)
             upper.blur()
             page.screenshot(path=str(args.output / f"layer-settings-{width}x{height}.png"))
-        centre_on_test_pixels()
+        centre_on_test_pixels(primary)
         upper.fill(original_upper)
         apply_live(lambda: upper.press("Enter"), primary)
         upper.blur()
@@ -181,7 +201,7 @@ def run(args):
         expect(sidebar.get_by_label("Transparent below Lower")).to_be_checked()
         expect(sidebar.get_by_text("Identity range (%)", exact=True)).to_be_visible()
         expect(sidebar.get_by_label("Normalization", exact=True)).to_have_count(0)
-        centre_on_test_pixels()
+        centre_on_test_pixels(modplot)
         expect(fit).to_be_enabled()
         expect(sidebar.get_by_role("group", name="Visible signal range")).to_be_visible()
         sidebar.get_by_role("group", name="Slider scale").get_by_role("button", name="Log", exact=True).click()

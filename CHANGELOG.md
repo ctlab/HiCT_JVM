@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Wait for session attachment before testing the detail viewport for layer colours and sequence letters.
+
 - Render the requested letter viewport before sampling glyphs and verify that the intended threshold control captures each timed soak drag.
 
 - Stabilize colour regression checks on the detailed viewport and wait for the minimap tile queue before timing live gestures.

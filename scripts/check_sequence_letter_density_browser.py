@@ -95,6 +95,7 @@ def check_dpr(browser, url, api, output, dpr, gpu):
         check = BrowserCheck(page, output)
         page.goto(url)
         check.menu("File", "Join running session")
+        page.get_by_text("Attached to session sequence.hict.hdf5", exact=True).wait_for()
         check.settle()
         focus(page, 20)
         full = measure(page, 20)
