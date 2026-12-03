@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Explain which selected contigs are hidden at the current zoom in the map, ruler and plot dialogs.
+
 - Mark disrupted sequence search hits and hits near edited joins with an explanation on hover.
 
 - Validate the axis-dependent FASTA menu title in the Chromium selector check.
