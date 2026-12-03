@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept Windows line endings in the installed Launcher's version marker and report the startup dialog text in CI.
+
 - Autosave the working session on the server and restore the exact assembly, layers, tracks and view after a crash.
 
 - Reopen HiCT in the running session automatically, with a Launcher setting and a manual retry if attaching fails.

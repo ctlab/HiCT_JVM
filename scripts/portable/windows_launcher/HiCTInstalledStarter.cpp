@@ -25,6 +25,7 @@ static std::wstring utf8_line(const fs::path& file) {
   std::ifstream input(file, std::ios::binary);
   std::string bytes;
   std::getline(input, bytes);
+  if (!bytes.empty() && bytes.back() == '\r') bytes.pop_back();
   if (bytes.empty() || bytes.size() > 32768) return {};
   int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(),
     static_cast<int>(bytes.size()), nullptr, 0);

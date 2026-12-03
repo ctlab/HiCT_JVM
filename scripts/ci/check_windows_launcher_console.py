@@ -79,6 +79,26 @@ def windows() -> list[dict]:
     return result
 
 
+def dialog_message(handle: int) -> str:
+    parts = []
+    user = ct.windll.user32
+    callback_type = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+    @callback_type
+    def collect(child, _):
+        class_name = ct.create_unicode_buffer(32)
+        user.GetClassNameW(wt.HWND(child), class_name, len(class_name))
+        if class_name.value.casefold() == "static":
+            text = ct.create_unicode_buffer(2048)
+            user.GetWindowTextW(wt.HWND(child), text, len(text))
+            if text.value.strip():
+                parts.append(text.value.strip())
+        return True
+
+    user.EnumChildWindows(wt.HWND(handle), collect, 0)
+    return " ".join(parts)
+
+
 def desktop_launch(executable: Path, env: dict, *, cold=False) -> dict:
     kernel = ct.windll.kernel32
     # Launch as Explorer would, from a GUI parent without a console or redirection.
@@ -95,7 +115,8 @@ def desktop_launch(executable: Path, env: dict, *, cold=False) -> dict:
                 seen[item["handle"]] = item
                 assert item["class_name"] != "ConsoleWindowClass", current
                 if item["pid"] == child.pid and item["title"] == "HiCT" and item["class_name"] == "#32770":
-                    raise AssertionError(f"{executable} displayed a startup error: {current}")
+                    message = dialog_message(item["handle"])
+                    raise AssertionError(f"{executable} displayed a startup error: {message or current}")
             launcher = next((item for item in current if item["title"] == "HiCT Launcher"
                              and item["class_name"] == "SunAwtFrame"), None)
             if launcher:
@@ -151,7 +172,8 @@ def main() -> None:
         root = Path(env["LOCALAPPDATA"]) / "Programs" / "HiCT"
         version_dir = root / "versions" / args.version
         version_dir.parent.mkdir(parents=True)
-        (root / "current").write_text(args.version + "\n", encoding="ascii")
+        # Exercise Windows text files as well as the LF format written by InstallManager.
+        (root / "current").write_bytes((args.version + "\r\n").encode("ascii"))
         subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(version_dir), str(package)],
                        check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
 
@@ -159,6 +181,7 @@ def main() -> None:
             result["redirected_help"] = redirected_command(portable, env, ["--hict-run-help"], "Usage:")
             result["portable_desktop"] = desktop_launch(portable, env, cold=True)
             result["installed_desktop"] = desktop_launch(starter, env)
+            (root / "current").write_bytes((args.version + "\n").encode("ascii"))
             result["redirected_version"] = redirected_command(starter, env, ["--version"], "HiCT " + args.version)
         finally:
             version_dir.rmdir()
