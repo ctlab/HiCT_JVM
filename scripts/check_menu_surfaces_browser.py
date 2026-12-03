@@ -246,7 +246,11 @@ def main():
                     result['recoveryCancellation'] = 'FASTA picker closes and returns to the tool'
 
                 if is_dialog:
-                    header_buttons = dialog.locator('button.btn-close:visible')
+                    if case['id'] == 'menu-07':
+                        header_buttons = dialog.get_by_role('button', name='Close manager', exact=True)
+                        expect(header_buttons).to_be_visible()
+                    else:
+                        header_buttons = dialog.locator('button.btn-close:visible')
                     named_header_buttons = header_buttons.and_(
                         dialog.get_by_role('button', name=re.compile(r'\S'))
                     )
@@ -254,7 +258,7 @@ def main():
                         case['id'], 'A dialog close button has no accessible name'
                     )
                     result['namedHeaderDismissals'] = named_header_buttons.count()
-                    close_button = dialog.locator('.btn-close').first
+                    close_button = header_buttons.first
                     for label in ('Close', 'Dismiss', 'Done'):
                         candidate = dialog.get_by_role('button', name=label, exact=True)
                         if candidate.count():

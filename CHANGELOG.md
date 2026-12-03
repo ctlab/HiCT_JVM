@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Exercise the 1D tracks manager header dismissal and focus restoration in the browser menu checks.
+
 - Wait for session restoration before measuring exact letter-scale geometry in packaged Chromium.
 
 - Add tracks in batches with per-file progress and errors, explicit weights, inline styling and undoable removal.
