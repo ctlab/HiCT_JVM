@@ -566,30 +566,118 @@ paths:
                   savedCurrentId: { type: integer, format: int64, minimum: 0 }
                   savedPosition: { type: integer, minimum: 0 }
                   unsavedFigures: { type: boolean }
+                  recoveredEdits: { type: integer, minimum: 0 }
                   clientState: { type: object, description: Current Saved Session client settings }
 
   /session/client-state:
     post:
       tags: [Files]
-      summary: Supply the current browser state for a Launcher session save
+      deprecated: true
+      summary: Store the current client state for the open session
       operationId: storeSessionClientState
+      requestBody: { $ref: '#/components/requestBodies/SessionClientState' }
+      responses:
+        '200': { description: Client state stored for this open session }
+        '409': { description: The open session or journal changed }
+
+  /session/autosave/client-state:
+    post:
+      tags: [Files]
+      summary: Store the debounced client portion of the next autosave
+      operationId: storeAutosaveClientState
+      requestBody: { $ref: '#/components/requestBodies/SessionClientState' }
+      responses:
+        '200': { description: Client state stored for this open session }
+        '409': { description: The open session or journal changed }
+        '413': { description: Client state exceeds 32 MiB }
+
+  /session/autosave/status:
+    get:
+      tags: [Files]
+      summary: Read the autosave status for the active session
+      operationId: getSessionAutosaveStatus
+      responses:
+        '200':
+          description: Autosave timing, pending edits and an optional warning
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionAutosaveStatus' }
+
+  /session/autosave/list:
+    get:
+      tags: [Files]
+      summary: List retained autosaves newest first
+      operationId: listSessionAutosaves
+      responses:
+        '200':
+          description: Retained autosave documents and the total disk usage
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [files, directory, totalBytes, retentionDays]
+                properties:
+                  files: { type: array, items: { $ref: '#/components/schemas/SessionAutosaveEntry' } }
+                  directory: { type: string }
+                  totalBytes: { type: integer, format: int64, minimum: 0 }
+                  retentionDays: { type: integer, minimum: 1 }
+
+  /session/autosave/file:
+    get:
+      tags: [Files]
+      summary: Read the portable session document for a retained autosave
+      operationId: readSessionAutosave
+      parameters:
+        - in: query
+          name: file
+          required: true
+          description: The autosave file name from the list. Directory paths are forbidden.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Portable session document, including its client state
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        '400': { description: Invalid file name }
+        '404': { description: No such retained autosave }
+
+  /session/autosave/delete:
+    post:
+      tags: [Files]
+      summary: Delete a confirmed selection of autosaves
+      operationId: deleteSessionAutosaves
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { type: object, required: [map], properties: { map: { type: string } }, additionalProperties: false }
+                - { type: object, required: [file], properties: { file: { type: string } }, additionalProperties: false }
+                - { type: object, required: [all], properties: { all: { type: boolean, enum: [true] } }, additionalProperties: false }
+      responses:
+        '200': { description: Matching autosaves were removed }
+        '400': { description: Invalid selection }
+
+  /session/autosave/show:
+    post:
+      tags: [Files]
+      summary: Open the folder containing an autosave on the local computer
+      operationId: showSessionAutosaveFolder
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [session, revision, state, unsavedFigures]
+              required: [file]
               properties:
-                session: { type: string }
-                revision: { type: integer, format: int64, minimum: 0 }
-                state: { type: object, description: The client object from the portable session document }
-                unsavedFigures: { type: boolean }
+                file: { type: string }
       responses:
-        '200':
-          description: Client state stored for this open session
-        '409':
-          description: The open session or journal changed
+        '200': { description: The folder was opened }
+        '403': { description: Available only from the local HiCT window }
+        '409': { description: The desktop file manager is unavailable }
 
   /session/saved:
     post:
@@ -607,9 +695,12 @@ paths:
                 session: { type: string }
                 revision: { type: integer, format: int64, minimum: 0 }
                 figuresSaved: { type: boolean }
+                map: { type: string, description: Filename of the map whose session was written }
+                savedAt: { type: string, format: date-time }
+                workspaceVersion: { type: object, additionalProperties: true }
       responses:
         '200':
-          description: Save acknowledged for the current journal
+          description: Save acknowledged and older autosaves of this map pruned
         '409':
           description: The open session or journal changed, and newer edits remain unsaved
 
@@ -650,7 +741,13 @@ paths:
       tags: [Files]
       summary: Close current session
       operationId: closeSession
-      requestBody: { $ref: '#/components/requestBodies/EmptyBody' }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                discardAutosave: { type: boolean, description: Delete the current map autosaves after the user confirms discard }
       responses:
         '200':
           description: Session close status
@@ -866,7 +963,7 @@ paths:
     post:
       tags: [Session]
       summary: Replace the live session with a saved snapshot
-      description: Accepts the body produced by /session/snapshot with fingerprintFiles enabled. The snapshot is validated, then every resource (both sources with their edited assemblies, linked FASTA files, tracks, processing graph and visualization options) is prepared in an isolated candidate and its files are checked before and after preparation. Only a complete candidate is published, in one step, and the previous resources are closed afterwards. Any failure leaves the current session unchanged. The response has the shape of /attach plus the restored assemblySource, renderPipeline, visualizationOptions and tracks.
+      description: Accepts a portable session document, an existing autosave by file name, or the body produced by /session/snapshot with fingerprintFiles enabled. The snapshot is validated, then every resource (both sources with their edited assemblies, linked FASTA files, tracks, processing graph and visualization options) is prepared in an isolated candidate and its files are checked before and after preparation. Only a complete candidate is published, in one step, and the previous resources are closed afterwards. Any failure leaves the current session unchanged. The response has the shape of /attach plus the restored assemblySource, renderPipeline, visualizationOptions and tracks.
       operationId: restoreSession
       requestBody:
         required: true
@@ -874,6 +971,9 @@ paths:
           application/json:
             schema:
               type: object
+              properties:
+                autosaveFile: { type: string, description: An existing autosave file name from the autosave list }
+                replacements: { type: object, additionalProperties: { type: string }, description: Relocated file names keyed by the original session path }
               additionalProperties: true
       responses:
         '200':
@@ -894,7 +994,18 @@ paths:
                   renderPipeline: { type: object, additionalProperties: true }
                   visualizationOptions: { type: object, additionalProperties: true }
                   tracks: { type: array, items: { type: object, additionalProperties: true } }
-        '400': { description: Malformed snapshot or a file whose identity changed }
+                  recoveredEdits: { type: integer, nullable: true, minimum: 0 }
+        '400': { description: Malformed snapshot }
+        '409':
+          description: A required resource is missing or its fingerprint changed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
+                  missingResource: { type: string, description: Path relative to DATA_DIR when a file was not found }
   /secondary/set_assembly_source:
     post:
       deprecated: true
@@ -3089,6 +3200,18 @@ components:
       required: true
       schema: { type: string }
   requestBodies:
+    SessionClientState:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [session, revision, state, unsavedFigures]
+            properties:
+              session: { type: string }
+              revision: { type: integer, format: int64, minimum: 0 }
+              state: { type: object, description: The client object from the portable session document }
+              unsavedFigures: { type: boolean }
     EmptyBody:
       required: false
       content:
@@ -3115,6 +3238,30 @@ components:
                 items: { $ref: '#/components/schemas/SourceLayer' }
               assemblyInfo: { $ref: '#/components/schemas/GenericMap' }
   schemas:
+    SessionAutosaveStatus:
+      type: object
+      required: [enabled, intervalSeconds, lastAutosaveAt, editsSinceSave, lastSavedAt, warningId]
+      properties:
+        enabled: { type: boolean }
+        intervalSeconds: { type: integer, minimum: 0 }
+        lastAutosaveAt: { type: string, format: date-time, nullable: true }
+        editsSinceSave: { type: integer, minimum: 0 }
+        lastSavedAt: { type: string, format: date-time, nullable: true }
+        warning: { type: string, nullable: true }
+        warningId: { type: integer, format: int64, minimum: 0 }
+    SessionAutosaveEntry:
+      type: object
+      required: [file, map, savedAt, lastSavedAt, edits, fasta, tracks, layers, sizeBytes]
+      properties:
+        file: { type: string }
+        map: { type: string }
+        savedAt: { type: string, format: date-time }
+        lastSavedAt: { type: string, format: date-time, nullable: true }
+        edits: { type: integer, minimum: 0 }
+        fasta: { type: boolean }
+        tracks: { type: integer, minimum: 0 }
+        layers: { type: integer, minimum: 0 }
+        sizeBytes: { type: integer, format: int64, minimum: 0 }
     SourceHalf:
       type: string
       enum: [FULL, UPPER, LOWER]

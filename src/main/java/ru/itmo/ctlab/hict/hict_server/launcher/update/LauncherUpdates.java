@@ -105,14 +105,17 @@ public final class LauncherUpdates {
     var client = status.clientState() == null ? new JsonObject() : status.clientState();
     var figures = client.getJsonArray("figureSnapshots");
     int version = figures != null && !figures.isEmpty() ? 5 : snapshot.getInteger("snapshotVersion") == 2 ? 4 : 3;
+    var savedAt = java.time.Instant.now().toString();
     var document = new JsonObject().put("format", "hict-session").put("version", version)
-      .put("savedAt", java.time.Instant.now().toString()).put("snapshot", snapshot).put("client", client).encode()
+      .put("savedAt", savedAt).put("snapshot", snapshot).put("client", client).encode()
       .getBytes(StandardCharsets.UTF_8);
     if (document.length > MAX_SESSION) throw new IOException("This session exceeds the 32 MiB limit.");
     atomicallyWrite(destination, document);
     if (status.session() != null) {
       var saved = new JsonObject().put("session", status.session()).put("revision", status.revision())
-        .put("figuresSaved", true);
+        .put("figuresSaved", true).put("map", status.filename()).put("savedAt", savedAt);
+      var workspace = snapshot.getJsonObject("workspace");
+      if (workspace != null) saved.put("workspaceVersion", workspace.getJsonObject("workspaceVersion"));
       readLocal(local, post(server, "/session/saved", HttpRequest.BodyPublishers.ofString(saved.encode())), 8192);
     }
   }

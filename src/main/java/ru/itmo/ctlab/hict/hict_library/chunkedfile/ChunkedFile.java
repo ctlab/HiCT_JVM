@@ -296,12 +296,29 @@ public class ChunkedFile implements AutoCloseable {
     contigTree.getRootLock().readLock().lock();
     scaffoldTree.getRootLock().readLock().lock();
     try {
-      return new AssemblySnapshot(this, contigTree.getRoot(), scaffoldTree.snapshot(),
-        contigTree.getContigDescriptors().snapshot(), contigNameOverrides.snapshot(),
-        scaffoldNameOverrides.snapshot(), splitEdits.snapshot(), agpProcessor.snapshotAnnotations());
+      return captureAssemblyRoots();
     } finally {
       scaffoldTree.getRootLock().readLock().unlock(); contigTree.getRootLock().readLock().unlock();
     }
+  }
+
+  public AssemblySnapshot trySnapshotAssembly() {
+    var contigLock = contigTree.getRootLock().readLock();
+    var scaffoldLock = scaffoldTree.getRootLock().readLock();
+    if (!contigLock.tryLock()) return null;
+    try {
+      if (!scaffoldLock.tryLock()) return null;
+      try { return captureAssemblyRoots(); }
+      finally { scaffoldLock.unlock(); }
+    } finally {
+      contigLock.unlock();
+    }
+  }
+
+  private AssemblySnapshot captureAssemblyRoots() {
+    return new AssemblySnapshot(this, contigTree.getRoot(), scaffoldTree.snapshot(),
+      contigTree.getContigDescriptors().snapshot(), contigNameOverrides.snapshot(),
+      scaffoldNameOverrides.snapshot(), splitEdits.snapshot(), agpProcessor.snapshotAnnotations());
   }
 
   public void restoreAssembly(AssemblySnapshot state) {

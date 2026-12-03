@@ -57,6 +57,8 @@ import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.SimpleLin
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.diagnostics.RequestStatistics;
 import ru.itmo.ctlab.hict.hict_server.handlers.fileop.FileOpHandlersHolder;
+import ru.itmo.ctlab.hict.hict_server.handlers.fileop.SessionAutosaveService;
+import ru.itmo.ctlab.hict.hict_server.history.AssemblyHistoryHandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.handlers.files.FSHandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.handlers.files.ProcessedStorageHandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.handlers.names.NameMappingHandlersHolder;
@@ -85,6 +87,7 @@ public class MainVerticle extends AbstractVerticle {
   private ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceAnalysisHandlersHolder sequenceAnalysis;
   private BackgroundJobsHandlersHolder backgroundJobs;
   private FileOpHandlersHolder fileOperations;
+  private SessionAutosaveService autosave;
   private String bindHost = "0.0.0.0";
 
   public static void main(final String[] args) {
@@ -129,6 +132,8 @@ public class MainVerticle extends AbstractVerticle {
             new JsonArray()
               .add("DATA_DIR")
               .add("PROCESSED_DIR")
+              .add("HICT_AUTOSAVE_MINUTES")
+              .add("HICT_AUTOSAVE_KEEP")
               .add("TILE_SIZE")
               .add("HICT_PORT")
               .add("VXPORT")
@@ -214,6 +219,7 @@ public class MainVerticle extends AbstractVerticle {
           }
         } finally {
           try {
+            if (this.autosave != null) this.autosave.close();
             if (this.requestTaskScheduler != null) {
               this.requestTaskScheduler.close();
               this.requestTaskScheduler = null;
@@ -361,6 +367,8 @@ public class MainVerticle extends AbstractVerticle {
     log.info("Writing server configuration to local shared state");
     final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
     map.put("dataDirectory", new ShareableWrappers.PathWrapper(dataDirectory));
+    map.put("autosaveMinutes", getIntegerSetting(config, "HICT_AUTOSAVE_MINUTES", 5));
+    map.put("autosaveKeep", getIntegerSetting(config, "HICT_AUTOSAVE_KEEP", 3));
     map.put("processedDirectory", new ShareableWrappers.PathWrapper(processedDirectory));
     map.put("tileSize", tileSize);
     map.put("VXPORT", port);
@@ -482,7 +490,14 @@ public class MainVerticle extends AbstractVerticle {
     handlersHolders.add(this.fileOperations);
     handlersHolders.add(new ru.itmo.ctlab.hict.hict_server.handlers.conversion.DotplotResultsHandlers(vertx, this.fileOperations));
     handlersHolders.add(new ScaffoldingOpHandlersHolder(vertx));
-    handlersHolders.add(new ru.itmo.ctlab.hict.hict_server.history.AssemblyHistoryHandlersHolder(vertx, requestTaskScheduler));
+    var history = new AssemblyHistoryHandlersHolder(vertx, requestTaskScheduler);
+    handlersHolders.add(history);
+    var shared = vertx.sharedData().<String, Object>getLocalMap("hict_server");
+    this.autosave = new SessionAutosaveService(vertx, requestTaskScheduler, history, dataDirectory,
+      (int) shared.get("autosaveMinutes"), (int) shared.get("autosaveKeep"));
+    history.setAutosave(autosave);
+    fileOperations.setAutosave(autosave);
+    autosave.addHandlers(router);
     handlersHolders.add(new NameMappingHandlersHolder(vertx));
     final var conversions = new ConversionHandlersHolder(vertx);
     final var dotplots = new DotplotHandlersHolder(vertx);

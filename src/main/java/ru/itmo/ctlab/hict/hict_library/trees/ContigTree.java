@@ -125,16 +125,14 @@ public class ContigTree implements Iterable<ContigTree.Node> {
   }
 
   public List<ContigTuple> getOrderedContigList() {
+    rootLock.readLock().lock();
+    try { return orderedContigs(root); }
+    finally { rootLock.readLock().unlock(); }
+  }
+
+  public static List<ContigTuple> orderedContigs(Node root) {
     final List<ContigTuple> descriptors = new ArrayList<>();
-
-    this.traverse(node -> {
-      descriptors.add(new ContigTuple(
-        node.contigDescriptor,
-        node.getTrueDirection()
-      ));
-
-    });
-
+    Node.traverseNode(root, node -> descriptors.add(new ContigTuple(node.contigDescriptor, node.getTrueDirection())));
     return descriptors;
   }
 

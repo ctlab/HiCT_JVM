@@ -65,7 +65,7 @@ final class LauncherLayoutTest {
   private static final Set<String> AUTHORED_ELLIPSES = Set.of("Install…", "Change…", "What's new…");
   private enum State {
     STOPPED, STARTING, RUNNING, UPDATE_AVAILABLE, READY_TO_RESTART, ERROR, RUNNING_WITH_UPDATE,
-    PORT_CONFLICT, INSTALLED_UP_TO_DATE;
+    PORT_CONFLICT, INSTALLED_UP_TO_DATE, AUTOSAVE_RECOVERY;
     boolean running() { return this == RUNNING || this == RUNNING_WITH_UPDATE; }
     String map() { return this == RUNNING ? LONG_MAP_NAME : REFERENCE_MAP_NAME; }
     String primary() { return running() ? "Open HiCT" : "Start HiCT"; }
@@ -382,7 +382,8 @@ final class LauncherLayoutTest {
                 verify(main);
                 verifyMain(main, state);
                 if (size == LauncherSizing.Size.LARGE && systemScale == 1.5 && workArea[0] == 1920
-                    && (state == State.RUNNING || state == State.INSTALLED_UP_TO_DATE || state == State.PORT_CONFLICT)) {
+                    && (state == State.RUNNING || state == State.INSTALLED_UP_TO_DATE || state == State.PORT_CONFLICT
+                        || state == State.AUTOSAVE_RECOVERY)) {
                   capture(main, Path.of(args[0], "main-" + theme.name().toLowerCase(java.util.Locale.ROOT)
                     + "-150-" + state.name().toLowerCase(java.util.Locale.ROOT) + ".png"));
                 }
@@ -527,6 +528,9 @@ final class LauncherLayoutTest {
     var file = "folder/deep/workspace/" + state.map() + ".hict.hdf5";
     launcher.renderMainStatus(state.running() || state == State.STARTING, state.running() || state == State.PORT_CONFLICT,
       state == State.ERROR ? 1 : null, new SessionStatus(file, false, 343_000_000));
+    if (state == State.AUTOSAVE_RECOVERY) {
+      launcher.showCrashRecovery(Instant.parse("2026-12-03T23:44:00Z"), Instant.parse("2026-12-03T23:41:00Z"));
+    }
     try {
       var latest = LauncherUpdateUi.class.getDeclaredField("latest");
       latest.setAccessible(true);
@@ -572,6 +576,13 @@ final class LauncherLayoutTest {
       verifyPrimaryAction(main, main, "Update");
     }
     if (state == State.READY_TO_RESTART) verifyPrimaryAction(main, main, "Restart");
+    if (state == State.AUTOSAVE_RECOVERY) {
+      verifyPrimaryAction(main, main, "Show log");
+      assertTrue(components(main, JLabel.class).stream().anyMatch(label ->
+        label.getText() != null && label.getText().startsWith("HiCT stopped unexpectedly at")));
+      assertTrue(components(main, WrappedText.class).stream().anyMatch(text ->
+        text.getText().endsWith("was autosaved. Start HiCT and choose Restore.")));
+    }
     verifyNoScroll(main);
   }
 

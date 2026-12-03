@@ -676,6 +676,14 @@ jobs:
           python3 scripts/ci/check_packaged_fine_reversal.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-linux-x86_64" --output geometry-gate --geometry-only
           python3 scripts/ci/check_packaged_zero_bin_overlay.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-linux-x86_64" --output geometry-gate/zero-bin
 
+      - name: Recover an autosaved session after SIGKILL
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
+          if [[ "${HICT_LINUX_ABI_MODE:-glibc217}" == "musl-static" ]]; then version+="-musl"; fi
+          python3 scripts/ci/check_session_autosave.py --package "${HICT_PORTABLE_DIST_DIR:-build/portable}/HiCT-${version}-linux-x86_64" --output geometry-gate/autosave
+
       - name: Preserve packaged geometry evidence
         if: always()
         uses: actions/upload-artifact@v6
@@ -1415,6 +1423,15 @@ jobs:
           python -m pip install playwright==1.64.0 pillow
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m playwright install chromium --only-shell
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Recover an autosaved session after Stop-Process
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
+          $root = if ($env:HICT_PORTABLE_DIST_DIR) { $env:HICT_PORTABLE_DIST_DIR } else { "build/portable" }
+          python scripts/ci/check_session_autosave.py --package (Join-Path $root "HiCT-$version-windows-x86_64") --output desktop-close/autosave
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Check packaged Electron and Tauri window close on Windows

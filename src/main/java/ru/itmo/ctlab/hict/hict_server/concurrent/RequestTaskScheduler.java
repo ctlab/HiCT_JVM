@@ -212,6 +212,29 @@ public final class RequestTaskScheduler implements AutoCloseable {
   /** Installed during router initialization, before accepting requests. */
   public void setAssemblyTaskInterceptor(AssemblyTaskInterceptor interceptor) { this.assemblyTaskInterceptor = interceptor; }
 
+  /** Foreground assembly work always wins over a periodic snapshot. */
+  public <T> java.util.concurrent.CompletableFuture<T> captureIdleAssembly(ThrowingSupplier<T> capture) {
+    var future = new java.util.concurrent.CompletableFuture<T>();
+    var pool = pools.get(RequestPriority.ASSEMBLY);
+    if (pool.getActiveCount() != 0 || !pool.getQueue().isEmpty()) {
+      future.complete(null);
+      return future;
+    }
+    var deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(20);
+    try {
+      pool.execute(() -> {
+        try {
+          future.complete(pool.getQueue().isEmpty() && System.nanoTime() < deadline ? capture.get() : null);
+        } catch (Exception failure) {
+          future.completeExceptionally(failure);
+        }
+      });
+    } catch (java.util.concurrent.RejectedExecutionException unavailable) {
+      future.complete(null);
+    }
+    return future;
+  }
+
   public <T> void submit(final @NotNull RoutingContext ctx,
                          final @NotNull RequestPriority priority,
                          final @Nullable CancellationDomain domain,

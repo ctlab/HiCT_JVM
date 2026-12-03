@@ -28,7 +28,11 @@ package ru.itmo.ctlab.hict.hict_server.dto.response.assembly;
 import org.jetbrains.annotations.NotNull;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 
+import ru.itmo.ctlab.hict.hict_library.trees.ContigTree;
+import ru.itmo.ctlab.hict.hict_library.trees.ScaffoldTree;
+
 import java.util.List;
+import java.util.Map;
 
 public record AssemblyInfoDTO(@NotNull List<@NotNull ContigDescriptorDTO> contigDescriptors,
                               @NotNull List<@NotNull ScaffoldDescriptorDTO> scaffoldDescriptors) {
@@ -38,6 +42,14 @@ public record AssemblyInfoDTO(@NotNull List<@NotNull ContigDescriptorDTO> contig
     return new AssemblyInfoDTO(
       assemblyInfo.contigs().stream().map(ctg -> ContigDescriptorDTO.fromEntity(ctg, chunkedFile)).toList(),
       assemblyInfo.scaffolds().stream().map(scaffold -> ScaffoldDescriptorDTO.fromEntity(scaffold, chunkedFile)).toList()
+    );
+  }
+
+  public static AssemblyInfoDTO fromSnapshot(ChunkedFile file, List<ContigTree.ContigTuple> contigs,
+      List<ScaffoldTree.ScaffoldTuple> scaffolds, Map<Integer, String> contigNames, Map<Long, String> scaffoldNames) {
+    return new AssemblyInfoDTO(
+      contigs.stream().map(contig -> ContigDescriptorDTO.fromSnapshot(contig, file, contigNames)).toList(),
+      scaffolds.stream().map(scaffold -> ScaffoldDescriptorDTO.fromSnapshot(scaffold, scaffoldNames)).toList()
     );
   }
 }

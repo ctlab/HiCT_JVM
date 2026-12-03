@@ -24,6 +24,16 @@ public final class VersionedMap<K, V> extends AbstractMap<K, V> {
       this.before = before; this.after = after;
       this.depth = parent == null ? 0 : parent.depth + 1;
     }
+
+    /** Materialize a checkpoint without consulting or locking the mutable owner. */
+    public Map<K, V> entries() {
+      var result = new HashMap<K, V>();
+      var visited = new HashSet<K>();
+      for (var step = this; step.parent != null; step = step.parent) {
+        if (visited.add(step.key) && step.after != null) result.put(step.key, step.after);
+      }
+      return result;
+    }
   }
 
   public synchronized Version<K, V> snapshot() { return current; }

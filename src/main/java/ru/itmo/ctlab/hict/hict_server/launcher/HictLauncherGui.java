@@ -88,6 +88,7 @@ import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.imageio.ImageIO;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
@@ -271,6 +272,11 @@ public final class HictLauncherGui {
     private Float previewLauncherSize;
     private boolean runningReady;
     private volatile SessionStatus sessionStatus = SessionStatus.EMPTY;
+    private volatile java.time.Instant lastAutosave;
+    private JPanel statusCards;
+    private JLabel crashTitle;
+    private WrappedText crashDetails;
+
     private JTextArea logArea;
     private JLabel statusLabel;
     private JProgressBar startProgress;
@@ -505,7 +511,10 @@ public final class HictLauncherGui {
       var body = new JPanel(new BorderLayout(0, LauncherSizing.em(.7)));
       body.setBorder(LauncherSizing.padding(0, 1, 1, 1));
       if (updates != null) body.add(updates.banner(), BorderLayout.NORTH);
-      body.add(createStatusPanel(), BorderLayout.CENTER);
+      this.statusCards = new JPanel(new CardLayout());
+      this.statusCards.add(createStatusPanel(), "status");
+      this.statusCards.add(createCrashRecoveryPanel(), "recovery");
+      body.add(this.statusCards, BorderLayout.CENTER);
       panel.add(body, BorderLayout.CENTER);
       var footer = new JPanel(new BorderLayout(LauncherSizing.em(.5), LauncherSizing.em(.2)) {
         private boolean needsSecondRow(java.awt.Container parent) {
@@ -695,6 +704,54 @@ public final class HictLauncherGui {
       card.setOpaque(true);
       card.setBackground(UIManager.getColor("HiCT.card"));
       return card;
+    }
+
+    private JPanel createCrashRecoveryPanel() {
+      var form = new FormBuilder(LauncherSizing.em(.5));
+      var card = form.panel();
+      var warning = UIManager.getColor("HiCT.warning");
+      if (warning == null) warning = new Color(0xC2791A);
+      card.setBorder(BorderFactory.createCompoundBorder(
+        BorderFactory.createMatteBorder(1, 4, 1, 1, warning),
+        LauncherSizing.padding(.9, 1, .9, 1)));
+      this.crashTitle = new JLabel();
+      this.crashTitle.setIcon(LauncherIcon.WARNING);
+      this.crashTitle.setIconTextGap(LauncherSizing.em(.45));
+      this.crashTitle.putClientProperty("FlatLaf.style", "font: bold 110%");
+      form.add(this.crashTitle);
+      this.crashDetails = new WrappedText("", () -> card.getWidth() - card.getInsets().left - card.getInsets().right);
+      this.crashDetails.setBorder(LauncherSizing.padding(0, 0, 0, 0));
+      form.add(this.crashDetails);
+      var actions = new JPanel(new BorderLayout(LauncherSizing.em(.5), 0));
+      var start = LauncherSizing.button("Start HiCT", null, 3);
+      start.setBackground(UIManager.getColor("HiCT.primary"));
+      start.setForeground(Color.WHITE);
+      start.addActionListener(ignored -> {
+        startHiCT();
+        if (isProcessAlive()) ((CardLayout) this.statusCards.getLayout()).show(this.statusCards, "status");
+      });
+      var log = LauncherSizing.button("Show log", null, 3);
+      log.addActionListener(ignored -> toggleLog());
+      actions.add(start, BorderLayout.CENTER);
+      actions.add(log, BorderLayout.EAST);
+      form.add(actions);
+      makePanelsTransparent(card);
+      card.setOpaque(true);
+      card.setBackground(UIManager.getColor("HiCT.card"));
+      return card;
+    }
+
+    private static String localTime(java.time.Instant timestamp) {
+      return java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(java.time.ZoneId.systemDefault()).format(timestamp);
+    }
+
+    void showCrashRecovery(java.time.Instant stoppedAt, java.time.Instant autosavedAt) {
+      if (this.statusCards == null || autosavedAt == null) return;
+      this.crashTitle.setText("HiCT stopped unexpectedly at " + localTime(stoppedAt));
+      this.crashDetails.setText("Your work up to " + localTime(autosavedAt) +
+        " was autosaved. Start HiCT and choose Restore.");
+      ((CardLayout) this.statusCards.getLayout()).show(this.statusCards, "recovery");
+      fitMainWindow(false);
     }
 
     private static void makePanelsTransparent(JPanel panel) {
@@ -888,6 +945,7 @@ public final class HictLauncherGui {
       Process process = this.serverProcess;
       this.backgroundExecutor.submit(() -> {
         SessionStatus session = ServerProcess.sessionStatus(this.httpClient, apiUrl("/launcher/session?saveDetails=1"));
+        var autosaveTime = ServerProcess.lastAutosave(this.httpClient, apiUrl("/session/autosave/status"));
         SwingUtilities.invokeLater(() -> {
           if (this.serverProcess != process) {
             if (close && !isProcessAlive()) shutdownAndClose();
@@ -898,7 +956,9 @@ public final class HictLauncherGui {
             int count = status.pendingEditCount();
             var actions = new String[]{"Save session…", "Cancel", "Stop HiCT"};
             int answer = JOptionPane.showOptionDialog(this.frame,
-              "Stopping HiCT ends the session. Save a session to keep your edits.",
+              autosaveTime == null ? "Stopping HiCT ends the session. Save a session to keep your edits."
+                : "Stopping HiCT ends the session. Your edits up to " + localTime(autosaveTime)
+                  + " are in an autosave you can restore next time, but save a session to keep them for sure.",
               "Stop HiCT with " + count + (count == 1 ? " unsaved edit?" : " unsaved edits?"),
               JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, actions, actions[1]);
             if (answer == 0) saveSessionBeforeStop(process, status, close, restart);
@@ -1039,6 +1099,8 @@ public final class HictLauncherGui {
         new Choice("dark", "Dark")));
       options.put("launcherSize", java.util.Arrays.stream(LauncherSizing.Size.values())
         .map(size -> new Choice(size.value(), size.label())).toList());
+      options.put("HICT_AUTOSAVE_MINUTES", List.of(new Choice("0", "Off"), new Choice("5", "5 min"),
+        new Choice("10", "10 min"), new Choice("30", "30 min")));
       options.put("updateChannel", List.of(new Choice("stable", "Stable (recommended)"),
         new Choice("development", "Development")));
       options.put(TlsTrust.ENVIRONMENT_KEY, List.of(new Choice("system", "System"), new Choice("bundled", "Built-in"),
@@ -1425,6 +1487,7 @@ public final class HictLauncherGui {
       appendLauncherLog("Command: " + String.join(" ", command));
 
       this.lastExitCode = null;
+      this.lastAutosave = null;
       this.stopRequested = false;
       this.sessionStatus = SessionStatus.EMPTY;
       this.readyProcess = null;
@@ -1889,6 +1952,8 @@ public final class HictLauncherGui {
           SwingUtilities.invokeLater(() -> {
             if (!this.stopRequested && !this.closing && this.serverProcess == null) {
               updateStatusLabels(false);
+              if (this.lastExitCode != null && this.lastExitCode != 0)
+                showCrashRecovery(java.time.Instant.now(), this.lastAutosave);
             }
             updateButtons();
           });
@@ -2135,9 +2200,12 @@ public final class HictLauncherGui {
         final SessionStatus session = reachable && process != null
           ? ServerProcess.sessionStatus(this.httpClient, apiUrl("/launcher/session"))
           : SessionStatus.EMPTY;
+        var autosave = reachable && process != null && session.filename() != null
+          ? ServerProcess.lastAutosave(this.httpClient, apiUrl("/session/autosave/status")) : null;
         SwingUtilities.invokeLater(() -> {
           if (this.serverProcess == process) {
             this.sessionStatus = session;
+            if (reachable) this.lastAutosave = autosave;
             updateStatusLabels(reachable);
           }
         });

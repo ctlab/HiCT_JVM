@@ -613,7 +613,7 @@ public final class SettingsPanel extends JPanel {
   private JComponent choiceControl(SettingDescriptor descriptor, String value, List<Choice> choices, JTextArea status) {
     if (descriptor.key().equals("theme") || descriptor.key().equals("logLevel")
         || descriptor.key().equals("launcherSize") || descriptor.key().equals("browserMode")
-        || descriptor.key().equals("HICT_TLS_TRUST")) {
+        || descriptor.key().equals("HICT_TLS_TRUST") || descriptor.key().equals("HICT_AUTOSAVE_MINUTES")) {
       var segments = new ArrayList<>(choices);
       if (segments.isEmpty()) return new JLabel(value);
       if (value.equals("ERROR")) {

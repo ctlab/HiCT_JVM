@@ -30,6 +30,11 @@ final class WorkspaceStateStore implements Shareable {
       .put("workspaceState", state == null ? null : state.copy());
   }
 
+  // The store replaces this copy on each save. Consumers never mutate the captured state.
+  synchronized JsonObject captureForSession() {
+    return new JsonObject().put("workspaceVersion", version()).put("workspaceState", state);
+  }
+
   synchronized JsonObject save(JsonObject expected, JsonObject next) {
     if (expected == null || !session.equals(expected.getValue("session")) ||
         !(expected.getValue("revision") instanceof Number expectedRevision) ||

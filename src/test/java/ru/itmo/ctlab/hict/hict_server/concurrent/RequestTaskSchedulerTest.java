@@ -91,6 +91,28 @@ class RequestTaskSchedulerTest {
   }
 
   @Test
+  void autosaveSkipsAnActiveAssemblyCommand() throws Exception {
+    var started = new CountDownLatch(1);
+    var router = Router.router(vertx);
+    router.post("/edit").handler(ctx -> scheduler.submit(ctx, RequestPriority.ASSEMBLY, null, () -> {
+      started.countDown();
+      return release.await(3, TimeUnit.SECONDS);
+    }, ctx::json));
+    var server = vertx.createHttpServer().requestHandler(router).listen(0, "127.0.0.1")
+      .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.actualPort() + "/edit"))
+      .POST(HttpRequest.BodyPublishers.noBody()).build();
+    var edit = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+    assertTrue(started.await(3, TimeUnit.SECONDS));
+    var calls = new AtomicInteger();
+    assertNull(scheduler.captureIdleAssembly(calls::incrementAndGet).get(1, TimeUnit.SECONDS));
+    assertEquals(0, calls.get());
+    release.countDown();
+    assertEquals(200, edit.get(1, TimeUnit.SECONDS).statusCode());
+    assertEquals(1, scheduler.captureIdleAssembly(calls::incrementAndGet).get(1, TimeUnit.SECONDS));
+  }
+
+  @Test
   void disconnectedQueuedExportsAreRemovedWithoutCancellingOtherExports() throws Exception {
     var router = Router.router(vertx);
     router.get("/:kind").handler(ctx -> scheduler.submit(ctx, RequestPriority.EXPORT,

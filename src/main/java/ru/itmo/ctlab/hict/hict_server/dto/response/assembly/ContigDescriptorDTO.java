@@ -48,11 +48,17 @@ public record ContigDescriptorDTO(
 ) {
 
   public static @NotNull ContigDescriptorDTO fromEntity(final @NotNull ContigTree.ContigTuple ctg, final @NotNull ChunkedFile chunkedFile) {
+    return fromSnapshot(ctg, chunkedFile, chunkedFile.getContigNameOverrides());
+  }
+
+  static @NotNull ContigDescriptorDTO fromSnapshot(ContigTree.ContigTuple ctg, ChunkedFile chunkedFile,
+                                                   java.util.Map<Integer, String> nameOverrides) {
     final var resolutions = chunkedFile.getResolutions();
+    final var originalName = ctg.descriptor().getContigName();
     return new ContigDescriptorDTO(
       ctg.descriptor().getContigId(),
-      chunkedFile.getContigDisplayName(ctg.descriptor().getContigId()),
-      chunkedFile.getContigOriginalName(ctg.descriptor().getContigId()),
+      nameOverrides.getOrDefault(ctg.descriptor().getContigId(), originalName),
+      originalName,
       ctg.descriptor().getContigNameInSourceFASTA(),
       ctg.descriptor().getOffsetInSourceFASTA(),
       ctg.direction().ordinal(),

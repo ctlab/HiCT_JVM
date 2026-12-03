@@ -91,6 +91,9 @@ public class FileOpHandlersHolder extends HandlersHolder {
   private final Vertx vertx;
   private final Runnable cancelCoverage;
   private final Runnable cancelSecondaryCoverage;
+  private SessionAutosaveService autosave;
+
+  public void setAutosave(SessionAutosaveService service) { this.autosave = service; }
 
   public FileOpHandlersHolder(Vertx vertx) {
     this(vertx, () -> {}, () -> {});
@@ -419,9 +422,6 @@ public class FileOpHandlersHolder extends HandlersHolder {
         final var primary = (ShareableWrappers.ChunkedFileWrapper) map.get(PRIMARY_CHUNKED_FILE_KEY);
         if (primary == null) throw new io.vertx.ext.web.handler.HttpException(404, "No open map to capture");
         final var secondary = (ShareableWrappers.ChunkedFileWrapper) map.get(SECONDARY_CHUNKED_FILE_KEY);
-        final var pipeline = (ShareableWrappers.RenderPipelineConfigWrapper) map.get(RenderPipelineConfig.LOCAL_MAP_KEY);
-        final var tracks = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
-        final var workspace = (WorkspaceStateStore) map.get("workspaceStateStore");
         final var request = ctx.body().asJsonObject();
         final var verifyValue = request == null ? Boolean.FALSE : request.getValue("verifyAssemblyRoundTrip", Boolean.FALSE);
         if (!(verifyValue instanceof Boolean)) throw new io.vertx.ext.web.handler.HttpException(400, "verifyAssemblyRoundTrip must be a boolean");
@@ -435,30 +435,14 @@ public class FileOpHandlersHolder extends HandlersHolder {
         final var tracksValue = request == null ? Boolean.FALSE : request.getValue("verifyTrackDefinitions", Boolean.FALSE);
         if (!(tracksValue instanceof Boolean)) throw new io.vertx.ext.web.handler.HttpException(400, "verifyTrackDefinitions must be a boolean");
         final boolean verifyTracks = (Boolean) tracksValue;
-        final var visualization = (ShareableWrappers.SimpleVisualizationOptionsWrapper) map.get("visualizationOptions");
-        if (visualization == null) throw new IllegalStateException("Visualization options are unavailable");
-        final var renderPipeline = pipeline == null ? RenderPipelineConfig.disabled() : pipeline.getRenderPipelineConfig();
-        final var customLayers = SourceRegistry.get(map).ordered().stream().map(SourceHandle::id)
-          .filter(renderPipeline::hasCustomLayerOutput).toList();
-        final var snapshot = new ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO(2, verify, fingerprintFiles, verifyTracks,
-          ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO.source(primary.getChunkedFile(),
-            String.valueOf(map.getOrDefault("openedFilename", "")),
-            String.valueOf(map.getOrDefault(PRIMARY_FASTA_FILENAME_KEY, "")), primary.getExampleProvenance()),
-          secondary == null ? null : ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO.source(
-            secondary.getChunkedFile(), String.valueOf(map.getOrDefault(OPENED_SECONDARY_FILENAME_KEY, "")),
-            String.valueOf(map.getOrDefault(SECONDARY_FASTA_FILENAME_KEY, "")), secondary.getExampleProvenance()),
-          String.valueOf(map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY)),
-          renderPipeline.toJson(customLayers),
-          new io.vertx.core.json.JsonArray(tracks == null ? java.util.List.of() : tracks.getTrack1DManager().listTracks()
-            .stream().map(SessionSnapshotDTO::trackDefinition).toList()),
-          workspace == null ? new io.vertx.core.json.JsonObject() : workspace.snapshot(),
-          SessionVisualizationCodec.encode(visualization.getSimpleVisualizationOptions()));
+        final var capture = captureSession(map, Long.MAX_VALUE);
+        final var snapshot = capture.serialize(verify, fingerprintFiles, verifyTracks, fingerprintAlgorithm);
         if (verify && !(fingerprintFiles && verifyTracks)) {
           verifySessionAssembly(primary.getChunkedFile(), snapshot.primary());
           if (secondary != null) verifySessionAssembly(secondary.getChunkedFile(), snapshot.secondary());
         }
         if (verifyTracks) {
-          final var definitions = tracks == null ? java.util.List.<Track1DManager.TrackSummary>of() : tracks.getTrack1DManager().listTracks();
+          final var definitions = capture.tracks();
           final var ids = definitions.stream().map(Track1DManager.TrackSummary::getTrackId).collect(java.util.stream.Collectors.toSet());
           ru.itmo.ctlab.hict.hict_server.handlers.tiles.SessionGraphValidator.validate(snapshot.renderPipeline(), ids);
           for (var definition : definitions) {
@@ -475,26 +459,14 @@ public class FileOpHandlersHolder extends HandlersHolder {
             }
           }
         }
-        if (fingerprintFiles) {
-          fingerprintSessionSource(map, primary.getChunkedFile(), snapshot.primary(), ASSEMBLY_SOURCE_PRIMARY, fingerprintAlgorithm);
-          if (secondary != null) fingerprintSessionSource(map, secondary.getChunkedFile(), snapshot.secondary(), ASSEMBLY_SOURCE_SECONDARY, fingerprintAlgorithm);
-          final var dataDirectory = ((ShareableWrappers.PathWrapper) map.get("dataDirectory")).getPath().toAbsolutePath().normalize();
-          for (int i = 0; i < snapshot.tracks().size(); i++) {
-            final var track = snapshot.tracks().getJsonObject(i);
-            final var filename = track.getString("sourceFile");
-            if ("COOLER_WEIGHTS".equals(track.getString("type"))) {
-              final var source = Track1DManager.isSecondaryWeightsSource(filename) ? ASSEMBLY_SOURCE_SECONDARY : ASSEMBLY_SOURCE_PRIMARY;
-              if (ASSEMBLY_SOURCE_SECONDARY.equals(source) && secondary == null)
-                throw new IllegalStateException("Secondary weights track has no attached source");
-              track.put("sourceReference", source);
-            } else {
-              final var path = dataDirectory.resolve(filename).normalize();
-              if (!path.startsWith(dataDirectory)) throw new IllegalArgumentException("Track resource is outside DATA_DIR");
-              track.put("fileFingerprint", io.vertx.core.json.JsonObject.mapFrom(SessionFileFingerprint.compute(path, fingerprintAlgorithm)));
+        if (verify) {
+          for (int i = 0; i < capture.layers().size(); i++) {
+            var source = capture.layers().get(i).source();
+            if (source != null) {
+              verifySessionAssembly(source.root().owner(), snapshot.layers().getJsonObject(i).getJsonObject("source"));
             }
           }
         }
-        captureSessionLayers(map, snapshot, verify, fingerprintFiles, fingerprintAlgorithm);
         if (verify && fingerprintFiles && verifyTracks) {
           final var dataDirectory = ((ShareableWrappers.PathWrapper) map.get("dataDirectory")).getPath();
           final var processed = (ShareableWrappers.PathWrapper) map.get("processedDirectory");
@@ -509,115 +481,15 @@ public class FileOpHandlersHolder extends HandlersHolder {
     });
 
     router.post("/session/restore").handler(ctx -> {
-      final var scheduler = getScheduler(ctx);
-      if (scheduler == null) return;
-      scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY, null, () -> {
-        final LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
-        final var document = ctx.body().asJsonObject();
-        if (document == null) throw new IllegalArgumentException("A session snapshot object is required");
-        final var dataDirectory = ((ShareableWrappers.PathWrapper) map.get("dataDirectory")).getPath();
-        final var processedWrapper = (ShareableWrappers.PathWrapper) map.get("processedDirectory");
-        final var processed = processedWrapper == null ? dataDirectory.resolve("processed") : processedWrapper.getPath();
-        final ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO saved;
-        try {
-          saved = SessionSnapshotDecoder.decode(document).snapshot();
-        } catch (IllegalArgumentException invalid) {
-          throw new io.vertx.ext.web.handler.HttpException(400, invalid.getMessage());
-        }
-        // Everything fallible happens in the candidate. A failure closes it and leaves the live session untouched.
-        final SessionRestoreCandidate owned;
-        final io.vertx.core.json.JsonObject openResponse;
-        final SecondaryCompatibility compatibility;
-        final TileStatisticHolder statistics;
-        final List<SourceHandle> preparedLayers;
-        try (var candidate = SessionRestoreCandidate.prepare(dataDirectory, processed, document,
-            (int) map.getOrDefault("MIN_DS_POOL", 4), (int) map.getOrDefault("MAX_DS_POOL", 16))) {
-          openResponse = io.vertx.core.json.JsonObject.mapFrom(generateOpenFileResponse(candidate.primary()));
-          compatibility = candidate.secondary() == null ? null
-            : analyzeSecondaryCompatibility(candidate.primary(), candidate.secondary());
-          statistics = TileStatisticHolder.newDefaultStatisticHolder(candidate.primary().getResolutions().length);
-          preparedLayers = prepareSessionLayers(candidate, saved);
-          owned = candidate.detach();
-        } catch (IllegalArgumentException invalid) {
-          throw new io.vertx.ext.web.handler.HttpException(400, invalid.getMessage());
-        } catch (java.nio.file.NoSuchFileException missing) {
-          throw new io.vertx.ext.web.handler.HttpException(409, "A file used by the session is missing: " + missing.getFile());
-        } catch (java.io.IOException changed) {
-          // Identity mismatches name the file and the reason, for example a changed size.
-          throw new io.vertx.ext.web.handler.HttpException(409, changed.getMessage());
-        }
-        final var workspace = WorkspaceStateStore.restored(saved.workspace() == null ? null : saved.workspace().getJsonObject("workspaceState"));
-        final var primaryName = saved.primary().getString("filename");
-        final var oldTracks = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
-        final String primaryFasta = saved.primary().getString("fastaFilename", "");
-        final String secondaryFasta = saved.secondary() == null ? "" : saved.secondary().getString("fastaFilename", "");
-        final var primaryWrapper = preparedLayers.stream().filter(layer -> layer.file() == owned.primary())
-          .findFirst().orElseThrow().wrapper();
-        final var secondaryWrapper = owned.secondary() == null ? null
-          : preparedLayers.stream().filter(layer -> layer.file() == owned.secondary()).findFirst().orElseThrow().wrapper();
-        synchronized (map) {
-          var registry = SourceRegistry.get(map);
-          registry.clear();
-          preparedLayers.forEach(registry::add);
-          registry.setInitialAssembly(registry.find(owned.primary()));
-          cancelCoverage.run();
-          map.put(PRIMARY_CHUNKED_FILE_KEY, primaryWrapper);
-          map.put("Track1DManager", new ShareableWrappers.Track1DManagerWrapper(owned.tracks()));
-          map.put("openedFilename", primaryName);
-          map.put("workspaceStateStore", workspace);
-          map.put("TileStatisticHolder", statistics);
-          map.put(RenderPipelineConfig.LOCAL_MAP_KEY, new ShareableWrappers.RenderPipelineConfigWrapper(owned.pipeline()));
-          map.put("visualizationOptions", new ShareableWrappers.SimpleVisualizationOptionsWrapper(owned.visualization()));
-          if (owned.secondary() != null) {
-            map.put(SECONDARY_CHUNKED_FILE_KEY, secondaryWrapper);
-            map.put(OPENED_SECONDARY_FILENAME_KEY, saved.secondary().getString("filename"));
-            map.put(SECONDARY_COMPATIBILITY_KEY, compatibility.toJson());
-          } else {
-            map.remove(SECONDARY_CHUNKED_FILE_KEY);
-            map.remove(OPENED_SECONDARY_FILENAME_KEY);
-            map.remove(SECONDARY_COMPATIBILITY_KEY);
-          }
-          map.remove(SECONDARY_SEQUENCE_METADATA_KEY);
-          map.put(ASSEMBLY_SOURCE_KEY, saved.assemblySource());
-          map.remove("linkedFastaPath");
-          map.remove("linkedFastaFilename");
-          map.remove(PRIMARY_FASTA_PATH_KEY);
-          map.remove(PRIMARY_FASTA_FILENAME_KEY);
-          map.remove(SECONDARY_FASTA_PATH_KEY);
-          map.remove(SECONDARY_FASTA_FILENAME_KEY);
-          if (owned.primaryFasta() != null && !primaryFasta.isBlank()) {
-            final var fastaPath = dataDirectory.resolve(primaryFasta).normalize().toAbsolutePath();
-            map.put("linkedFastaPath", new ShareableWrappers.PathWrapper(fastaPath));
-            map.put("linkedFastaFilename", primaryFasta);
-            map.put(PRIMARY_FASTA_PATH_KEY, new ShareableWrappers.PathWrapper(fastaPath));
-            map.put(PRIMARY_FASTA_FILENAME_KEY, primaryFasta);
-          }
-          if (owned.secondaryFasta() != null && !secondaryFasta.isBlank()) {
-            map.put(SECONDARY_FASTA_PATH_KEY, new ShareableWrappers.PathWrapper(dataDirectory.resolve(secondaryFasta).normalize().toAbsolutePath()));
-            map.put(SECONDARY_FASTA_FILENAME_KEY, secondaryFasta);
-          }
-          TileHandlersHolder.clearExpectedProfileCache(map);
-          scheduler.bumpAssemblyGeneration();
-        }
-        // Cleanup failures must not report a failed restore after publication.
-        if (oldTracks != null) {
-          try { oldTracks.getTrack1DManager().close(); }
-          catch (Exception failure) { log.warn("Previous track resources could not be closed", failure); }
-        }
-        try { ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(map); }
-        catch (Exception failure) { log.warn("Superseded overlay cleanup deferred", failure); }
-        map.put("openProgress", new io.vertx.core.json.JsonObject().put("stage", "done").put("progress", 1.0));
-        return new io.vertx.core.json.JsonObject()
-          .put("filename", primaryName)
-          .put("fastaFilename", primaryFasta)
-          .put("assemblySource", saved.assemblySource())
-          .put("secondarySource", secondaryStatusJson(map))
-          .mergeIn(workspace.snapshot())
-          .put("openFileResponse", openResponse)
-          .put("visualizationOptions", saved.visualizationOptions().copy())
-          .put("renderPipeline", saved.renderPipeline().copy())
-          .put("tracks", saved.tracks().copy());
-      }, result -> ctx.response().putHeader("content-type", "application/json").end(result.encode()));
+      var document = RequestJson.requireObject(ctx);
+      if (document.containsKey("autosaveFile")) {
+        if (autosave == null) throw new HttpException(404, "Autosaved sessions are unavailable");
+        var replacements = document.getJsonObject("replacements");
+        autosave.read(ctx, RequestJson.requireString(document, "autosaveFile"),
+          recovery -> restoreSession(ctx, relocateSessionFiles(recovery.document(), replacements), recovery.entry().edits()));
+      } else {
+        restoreSession(ctx, document, null);
+      }
     });
 
     router.get("/session/availability").handler(ctx -> {
@@ -677,11 +549,18 @@ public class FileOpHandlersHolder extends HandlersHolder {
         RequestTaskScheduler.RequestPriority.ASSEMBLY,
         null,
         () -> {
-          return closeSession();
+          var body = ctx.body().asJsonObject();
+          var shared = vertx.sharedData().<String, Object>getLocalMap("hict_server");
+          var name = shared.get("openedFilename");
+          var result = closeSession();
+          if (autosave != null && name instanceof String file && body != null
+              && Boolean.TRUE.equals(body.getValue("discardAutosave"))) {
+            return autosave.discard(file).thenApply(ignored -> result);
+          }
+          return java.util.concurrent.CompletableFuture.completedFuture(result);
         },
-        response -> ctx.response()
-          .putHeader("content-type", "application/json")
-          .end(Json.encode(response))
+        response -> io.vertx.core.Future.fromCompletionStage(response, vertx.getOrCreateContext())
+          .onSuccess(ctx::json).onFailure(ctx::fail)
       );
     });
 
@@ -969,36 +848,210 @@ public class FileOpHandlersHolder extends HandlersHolder {
     });
   }
 
-  private static void captureSessionLayers(LocalMap<String, Object> map,
-      ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO snapshot,
-      boolean verify, boolean fingerprintFiles, String fingerprintAlgorithm) throws Exception {
+  private void restoreSession(io.vertx.ext.web.RoutingContext ctx, JsonObject document, Integer recoveredEdits) {
+    final var scheduler = getScheduler(ctx);
+    if (scheduler == null) return;
+    scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY, null, () -> {
+      final LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
+      final var dataDirectory = ((ShareableWrappers.PathWrapper) map.get("dataDirectory")).getPath();
+      final var processedWrapper = (ShareableWrappers.PathWrapper) map.get("processedDirectory");
+      final var processed = processedWrapper == null ? dataDirectory.resolve("processed") : processedWrapper.getPath();
+      final var snapshot = "hict-session".equals(document.getValue("format"))
+        ? document.getJsonObject("snapshot") : document;
+      final SessionSnapshotDecoder.Decoded decoded;
+      try {
+        decoded = SessionSnapshotDecoder.decode(snapshot);
+      } catch (IllegalArgumentException invalid) {
+        throw new io.vertx.ext.web.handler.HttpException(400, invalid.getMessage());
+      }
+      var saved = decoded.snapshot();
+      // Everything fallible happens in the candidate. A failure closes it and leaves the live session untouched.
+      final SessionRestoreCandidate owned;
+      final io.vertx.core.json.JsonObject openResponse;
+      final SecondaryCompatibility compatibility;
+      final TileStatisticHolder statistics;
+      final List<SourceHandle> preparedLayers;
+      try (var candidate = SessionRestoreCandidate.prepare(dataDirectory, processed, saved, decoded.tracks(),
+          (int) map.getOrDefault("MIN_DS_POOL", 4), (int) map.getOrDefault("MAX_DS_POOL", 16))) {
+        openResponse = io.vertx.core.json.JsonObject.mapFrom(generateOpenFileResponse(candidate.primary()));
+        compatibility = candidate.secondary() == null ? null
+          : analyzeSecondaryCompatibility(candidate.primary(), candidate.secondary());
+        statistics = TileStatisticHolder.newDefaultStatisticHolder(candidate.primary().getResolutions().length);
+        preparedLayers = prepareSessionLayers(candidate, saved);
+        owned = candidate.detach();
+      } catch (IllegalArgumentException invalid) {
+        throw new io.vertx.ext.web.handler.HttpException(400, invalid.getMessage());
+      } catch (java.nio.file.NoSuchFileException missing) {
+        var root = dataDirectory.toAbsolutePath().normalize();
+        var file = Path.of(missing.getFile()).toAbsolutePath().normalize();
+        var resource = file.startsWith(root) ? root.relativize(file).toString().replace('\\', '/') : null;
+        return new JsonObject().put("missingResource", resource)
+          .put("error", "A file used by the session is missing: " + (resource == null ? file.getFileName() : resource));
+      } catch (java.io.IOException changed) {
+        // Identity mismatches name the file and the reason, for example a changed size.
+        throw new io.vertx.ext.web.handler.HttpException(409, changed.getMessage());
+      }
+      final var workspace = WorkspaceStateStore.restored(saved.workspace() == null ? null : saved.workspace().getJsonObject("workspaceState"));
+      final var primaryName = saved.primary().getString("filename");
+      final var oldTracks = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
+      final String primaryFasta = saved.primary().getString("fastaFilename", "");
+      final String secondaryFasta = saved.secondary() == null ? "" : saved.secondary().getString("fastaFilename", "");
+      final var primaryWrapper = preparedLayers.stream().filter(layer -> layer.file() == owned.primary())
+        .findFirst().orElseThrow().wrapper();
+      final var secondaryWrapper = owned.secondary() == null ? null
+        : preparedLayers.stream().filter(layer -> layer.file() == owned.secondary()).findFirst().orElseThrow().wrapper();
+      synchronized (map) {
+        var registry = SourceRegistry.get(map);
+        registry.clear();
+        preparedLayers.forEach(registry::add);
+        registry.setInitialAssembly(registry.find(owned.primary()));
+        cancelCoverage.run();
+        map.put(PRIMARY_CHUNKED_FILE_KEY, primaryWrapper);
+        map.put("Track1DManager", new ShareableWrappers.Track1DManagerWrapper(owned.tracks()));
+        map.put("openedFilename", primaryName);
+        map.put("workspaceStateStore", workspace);
+        if (recoveredEdits != null) {
+          map.put("restoredUnsavedEdits", recoveredEdits);
+          map.put("restoredSessionClient", document.getJsonObject("client", new JsonObject()));
+        }
+        map.put("TileStatisticHolder", statistics);
+        map.put(RenderPipelineConfig.LOCAL_MAP_KEY, new ShareableWrappers.RenderPipelineConfigWrapper(owned.pipeline()));
+        map.put("visualizationOptions", new ShareableWrappers.SimpleVisualizationOptionsWrapper(owned.visualization()));
+        if (owned.secondary() != null) {
+          map.put(SECONDARY_CHUNKED_FILE_KEY, secondaryWrapper);
+          map.put(OPENED_SECONDARY_FILENAME_KEY, saved.secondary().getString("filename"));
+          map.put(SECONDARY_COMPATIBILITY_KEY, compatibility.toJson());
+        } else {
+          map.remove(SECONDARY_CHUNKED_FILE_KEY);
+          map.remove(OPENED_SECONDARY_FILENAME_KEY);
+          map.remove(SECONDARY_COMPATIBILITY_KEY);
+        }
+        map.remove(SECONDARY_SEQUENCE_METADATA_KEY);
+        map.put(ASSEMBLY_SOURCE_KEY, saved.assemblySource());
+        map.remove("linkedFastaPath");
+        map.remove("linkedFastaFilename");
+        map.remove(PRIMARY_FASTA_PATH_KEY);
+        map.remove(PRIMARY_FASTA_FILENAME_KEY);
+        map.remove(SECONDARY_FASTA_PATH_KEY);
+        map.remove(SECONDARY_FASTA_FILENAME_KEY);
+        if (owned.primaryFasta() != null && !primaryFasta.isBlank()) {
+          final var fastaPath = dataDirectory.resolve(primaryFasta).normalize().toAbsolutePath();
+          map.put("linkedFastaPath", new ShareableWrappers.PathWrapper(fastaPath));
+          map.put("linkedFastaFilename", primaryFasta);
+          map.put(PRIMARY_FASTA_PATH_KEY, new ShareableWrappers.PathWrapper(fastaPath));
+          map.put(PRIMARY_FASTA_FILENAME_KEY, primaryFasta);
+        }
+        if (owned.secondaryFasta() != null && !secondaryFasta.isBlank()) {
+          map.put(SECONDARY_FASTA_PATH_KEY, new ShareableWrappers.PathWrapper(dataDirectory.resolve(secondaryFasta).normalize().toAbsolutePath()));
+          map.put(SECONDARY_FASTA_FILENAME_KEY, secondaryFasta);
+        }
+        TileHandlersHolder.clearExpectedProfileCache(map);
+        scheduler.bumpAssemblyGeneration();
+      }
+      // Cleanup failures must not report a failed restore after publication.
+      if (oldTracks != null) {
+        try { oldTracks.getTrack1DManager().close(); }
+        catch (Exception failure) { log.warn("Previous track resources could not be closed", failure); }
+      }
+      try { ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(map); }
+      catch (Exception failure) { log.warn("Superseded overlay cleanup deferred", failure); }
+      map.put("openProgress", new io.vertx.core.json.JsonObject().put("stage", "done").put("progress", 1.0));
+      return new io.vertx.core.json.JsonObject()
+        .put("filename", primaryName)
+        .put("recoveredEdits", recoveredEdits)
+        .put("fastaFilename", primaryFasta)
+        .put("assemblySource", saved.assemblySource())
+        .put("secondarySource", secondaryStatusJson(map))
+        .mergeIn(workspace.snapshot())
+        .put("openFileResponse", openResponse)
+        .put("visualizationOptions", saved.visualizationOptions().copy())
+        .put("renderPipeline", saved.renderPipeline().copy())
+        .put("tracks", saved.tracks().copy());
+    }, result -> {
+      if (result.containsKey("missingResource")) ctx.response().setStatusCode(409);
+      ctx.json(result);
+    });
+  }
+
+  private static JsonObject relocateSessionFiles(JsonObject document, JsonObject replacements) {
+    if (replacements == null || replacements.isEmpty()) return document;
+    var snapshot = document.getJsonObject("snapshot");
+    replaceSourcePaths(snapshot.getJsonObject("primary"), replacements);
+    replaceSourcePaths(snapshot.getJsonObject("secondary"), replacements);
+    for (var layer : snapshot.getJsonArray("layers", new JsonArray())) {
+      if (layer instanceof JsonObject definition) {
+        replacePath(definition, "path", replacements);
+        replaceSourcePaths(definition.getJsonObject("source"), replacements);
+      }
+    }
+    for (var track : snapshot.getJsonArray("tracks", new JsonArray())) {
+      if (track instanceof JsonObject definition && !"COOLER_WEIGHTS".equals(definition.getString("type"))) {
+        replacePath(definition, "sourceFile", replacements);
+      }
+    }
+    return document;
+  }
+
+  private static void replaceSourcePaths(JsonObject source, JsonObject replacements) {
+    if (source == null) return;
+    replacePath(source, "filename", replacements);
+    replacePath(source, "fastaFilename", replacements);
+  }
+
+  private static void replacePath(JsonObject object, String field, JsonObject replacements) {
+    var name = object.getString(field);
+    if (name == null || name.isBlank()) return;
+    var replacement = replacements.getValue(name.replace('\\', '/'));
+    if (replacement instanceof String next && !next.isBlank()) object.put(field, next);
+  }
+
+  static SessionCapture captureSession(LocalMap<String, Object> map, long deadline) {
     var registry = SourceRegistry.get(map);
     var primary = (ShareableWrappers.ChunkedFileWrapper) map.get(PRIMARY_CHUNKED_FILE_KEY);
+    if (primary == null) return null;
     var secondary = (ShareableWrappers.ChunkedFileWrapper) map.get(SECONDARY_CHUNKED_FILE_KEY);
-    var active = snapshot.assemblySource().equals(ASSEMBLY_SOURCE_SECONDARY) ? secondary : primary;
+    var pipeline = (ShareableWrappers.RenderPipelineConfigWrapper) map.get(RenderPipelineConfig.LOCAL_MAP_KEY);
+    var trackManager = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
+    var workspace = (WorkspaceStateStore) map.get("workspaceStateStore");
+    var visualization = (ShareableWrappers.SimpleVisualizationOptionsWrapper) map.get("visualizationOptions");
+    if (visualization == null) throw new IllegalStateException("Visualization options are unavailable");
+    var assemblySource = String.valueOf(map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY));
+    var active = assemblySource.equals(ASSEMBLY_SOURCE_SECONDARY) ? secondary : primary;
+    var layers = new ArrayList<SessionCapture.Layer>();
     for (var layer : registry.ordered()) {
-      var value = registry.describe(layer).put("assembly", layer.wrapper() != null && layer.wrapper() == active)
-        .put("order", snapshot.layers().size());
-      value.remove("version");
-      value.remove("contentVersion");
-      value.remove("visualizationVersion");
-      value.remove("error");
-      value.remove("compatibility");
-      value.remove("capabilities");
-      if (layer.visualization() != null) {
-        value.put("visualizationOptions", SessionVisualizationCodec.encode(layer.visualization()));
-      }
+      if (System.nanoTime() >= deadline) return null;
+      var value = layer.sessionDefinition(layer.wrapper() != null && layer.wrapper() == active).put("order", layers.size());
+      SessionCapture.Source extra = null;
       if (layer.wrapper() == primary) value.put("slot", ASSEMBLY_SOURCE_PRIMARY);
       else if (layer.wrapper() != null && layer.wrapper() == secondary) value.put("slot", ASSEMBLY_SOURCE_SECONDARY);
-      else if (layer.file() != null) {
-        var saved = ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO.source(
-          layer.file(), layer.path(), "", layer.wrapper().getExampleProvenance());
-        if (fingerprintFiles) fingerprintSessionSource(map, layer.file(), saved, "", fingerprintAlgorithm);
-        if (verify) verifySessionAssembly(layer.file(), saved);
-        value.put("source", saved);
-      }
-      snapshot.layers().add(value);
+      else if (layer.file() != null) extra = captureSource(layer.wrapper(), layer.path(), "", null, deadline);
+      if (layer.file() != null && layer.wrapper() != secondary && layer.wrapper() != primary && extra == null) return null;
+      layers.add(new SessionCapture.Layer(value, layer.visualization(), extra));
     }
+    var primarySource = captureSource(primary, String.valueOf(map.get("openedFilename")),
+      String.valueOf(map.getOrDefault(PRIMARY_FASTA_FILENAME_KEY, "")),
+      resolveFastaPathWrapperBySource(map, ASSEMBLY_SOURCE_PRIMARY), deadline);
+    var secondarySource = secondary == null ? null : captureSource(secondary,
+      String.valueOf(map.getOrDefault(OPENED_SECONDARY_FILENAME_KEY, "")),
+      String.valueOf(map.getOrDefault(SECONDARY_FASTA_FILENAME_KEY, "")),
+      resolveFastaPathWrapperBySource(map, ASSEMBLY_SOURCE_SECONDARY), deadline);
+    var tracks = trackManager == null ? List.<Track1DManager.TrackSummary>of()
+      : trackManager.getTrack1DManager().tryCaptureDefinitions(deadline);
+    if (primarySource == null || secondary != null && secondarySource == null || tracks == null || System.nanoTime() >= deadline)
+      return null;
+    return new SessionCapture(primarySource, secondarySource, assemblySource,
+      pipeline == null ? RenderPipelineConfig.disabled() : pipeline.getRenderPipelineConfig(),
+      List.copyOf(layers), tracks, workspace == null ? new JsonObject() : workspace.captureForSession(),
+      visualization.getSimpleVisualizationOptions(),
+      ((ShareableWrappers.PathWrapper) map.get("dataDirectory")).getPath().toAbsolutePath().normalize());
+  }
+
+  private static SessionCapture.Source captureSource(ShareableWrappers.ChunkedFileWrapper source, String filename,
+      String fastaFilename, ShareableWrappers.PathWrapper fasta, long deadline) {
+    var root = deadline == Long.MAX_VALUE ? source.getChunkedFile().snapshotAssembly()
+      : source.getChunkedFile().trySnapshotAssembly();
+    return root == null ? null : new SessionCapture.Source(root, filename, fastaFilename,
+      fasta == null ? null : fasta.getPath(), source.getExampleProvenance());
   }
 
   private static List<SourceHandle> prepareSessionLayers(SessionRestoreCandidate candidate,
@@ -1832,16 +1885,6 @@ public class FileOpHandlersHolder extends HandlersHolder {
     final var compatibility = analyzeSecondaryCompatibility(primaryWrapper.getChunkedFile(), secondaryWrapper.getChunkedFile());
     map.put(SECONDARY_COMPATIBILITY_KEY, compatibility.toJson());
     return compatibility;
-  }
-
-  private static void fingerprintSessionSource(LocalMap<String, Object> map, ChunkedFile file,
-                                                io.vertx.core.json.JsonObject snapshot, String source, String algorithm) throws java.io.IOException {
-    snapshot.put("fileFingerprint", io.vertx.core.json.JsonObject.mapFrom(SessionFileFingerprint.compute(file.getHdfFilePath(), algorithm)));
-    if (!snapshot.getString("fastaFilename", "").isBlank()) {
-      final var fasta = resolveFastaPathWrapperBySource(map, source);
-      if (fasta == null) throw new IllegalStateException("Linked FASTA resource is unavailable for " + source);
-      snapshot.put("fastaFingerprint", io.vertx.core.json.JsonObject.mapFrom(SessionFileFingerprint.compute(fasta.getPath(), algorithm)));
-    }
   }
 
   private static void verifySessionAssembly(ChunkedFile source, io.vertx.core.json.JsonObject saved) throws Exception {

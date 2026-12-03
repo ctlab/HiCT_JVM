@@ -35,7 +35,7 @@ public final class LauncherSettingsStore {
     return candidate != null && Files.isDirectory(candidate) && Files.isWritable(candidate);
   }
 
-  private static Path userConfigDirectory() {
+  public static Path userConfigDirectory() {
     final var home = Path.of(System.getProperty("user.home", "."));
     final var osName = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
     if (osName.contains("win")) {

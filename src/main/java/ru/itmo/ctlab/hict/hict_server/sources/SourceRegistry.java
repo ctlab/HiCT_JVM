@@ -160,15 +160,19 @@ public final class SourceRegistry implements Shareable {
       }
     }
 
-    public synchronized JsonObject describe(boolean assembly) {
+    public synchronized JsonObject sessionDefinition(boolean assembly) {
       var result = new JsonObject().put("id", id).put("kind", kind.name()).put("path", path)
-        .put("displayName", displayName).put("half", half.name()).put("assembly", assembly)
-        .put("version", version).put("contentVersion", contentVersion)
+        .put("displayName", displayName).put("half", half.name()).put("assembly", assembly);
+      if (comparison != null) result.put("comparison", JsonObject.mapFrom(comparison));
+      if (resultSetId != null) result.put("resultSetId", resultSetId);
+      return result;
+    }
+
+    public synchronized JsonObject describe(boolean assembly) {
+      var result = sessionDefinition(assembly).put("version", version).put("contentVersion", contentVersion)
         .put("visualizationVersion", visualizationVersion);
       if (compatibility != null) result.put("compatibility", compatibility.copy());
       if (file() != null) result.put("capabilities", JsonObject.mapFrom(SourceCapabilitiesDTO.fromFile(file())));
-      if (comparison != null) result.put("comparison", JsonObject.mapFrom(comparison));
-      if (resultSetId != null) result.put("resultSetId", resultSetId);
       return result;
     }
   }

@@ -430,7 +430,8 @@ public class FSHandlersHolder extends HandlersHolder {
 
     boolean contains(Path path) {
       final var absolute = path.toAbsolutePath().normalize();
-      if (absolute.startsWith(uploadDirectory)) return true;
+      if (absolute.startsWith(uploadDirectory) || absolute.startsWith(root.resolve(
+          ru.itmo.ctlab.hict.hict_server.handlers.fileop.SessionAutosaveService.DIRECTORY_NAME))) return true;
       if (absolute.equals(root)) return false;
       for (var part : root.relativize(absolute)) {
         if (JobArtifacts.isStagingDirectoryName(part.toString())) return true;

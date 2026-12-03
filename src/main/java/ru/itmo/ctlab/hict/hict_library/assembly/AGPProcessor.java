@@ -90,15 +90,15 @@ public class AGPProcessor {
     }
     importedGaps = Map.copyOf(gaps); importedComponents = Map.copyOf(components);
   }
-  private List<GapAGPRecord> gapsBetween(ContigTree.ContigTuple left, ContigTree.ContigTuple right) {
+  private static List<GapAGPRecord> gapsBetween(Annotations annotations, ContigTree.ContigTuple left, ContigTree.ContigTuple right) {
     var key = edge(left, right);
-    var found = importedGaps.get(key);
+    var found = annotations.gaps().get(key);
     if (found != null) return found;
     // Terminal sentinels have no orientation; normalize it when reversing the edge.
     var reversed = key.reversed();
     reversed = new Edge(reversed.left, reversed.left < 0 ? ContigDirection.FORWARD : reversed.leftDirection,
       reversed.right, reversed.right < 0 ? ContigDirection.FORWARD : reversed.rightDirection);
-    found = importedGaps.get(reversed);
+    found = annotations.gaps().get(reversed);
     return found == null ? null : found.reversed();
   }
 
@@ -470,67 +470,66 @@ public class AGPProcessor {
   }
 
   private @NotNull List<@NotNull AGPFileRecord> buildAGPRecords(final Long outputGapLength) {
-    final var contigTree = this.chunkedFile.getContigTree();
-    final var scaffoldTree = this.chunkedFile.getScaffoldTree();
+    var root = chunkedFile.snapshotAssembly();
+    return buildAGPRecords(outputGapLength, ContigTree.orderedContigs(root.contigs()),
+      ScaffoldTree.orderedScaffolds(root.scaffolds().root()), root.contigNames().entries(),
+      root.scaffoldNames().entries(), root.annotations());
+  }
 
+  public @NotNull List<@NotNull AGPFileRecord> assemblyRecords(
+      List<ContigTree.ContigTuple> contigs, List<ScaffoldTree.ScaffoldTuple> scaffolds,
+      Map<Integer, String> contigNames, Map<Long, String> scaffoldNames, Annotations annotations) {
+    return buildAGPRecords(null, contigs, scaffolds, contigNames, scaffoldNames, annotations);
+  }
+
+  private @NotNull List<@NotNull AGPFileRecord> buildAGPRecords(Long outputGapLength,
+      List<ContigTree.ContigTuple> contigs, List<ScaffoldTree.ScaffoldTuple> scaffolds,
+      Map<Integer, String> contigNames, Map<Long, String> scaffoldNames, Annotations annotations) {
     final var result = new ArrayList<AGPFileRecord>();
+  final var scaffoldedContigs = groupContigsIntoScaffolds(contigs, scaffolds);
 
-    try {
-      contigTree.getRootLock().readLock().lock();
-      scaffoldTree.getRootLock().readLock().lock();
+  for (final var sc : scaffoldedContigs) {
+    final var scaffold = sc.scaffoldTuple().scaffoldDescriptor();
+    assert (scaffold != null || (sc.contigs().size() == 1)) : "Unscaffolded contig must always represent unique unscaffolded segment";
+    final var scaffoldName = (scaffold != null) ? scaffoldNames.getOrDefault(scaffold.scaffoldId(), scaffold.scaffoldName()) : String.format(
+      "unscaffolded_%s",
+      contigNames.getOrDefault(sc.contigs().get(0).descriptor().getContigId(), sc.contigs().get(0).descriptor().getContigName())
+    );
 
-      final var contigs = contigTree.getOrderedContigList();
-      final var scaffolds = scaffoldTree.getScaffoldList();
+    final long spacerLength = outputGapLength != null ? outputGapLength : scaffold != null ? scaffold.spacerLength() : 0L;
 
-      final var scaffoldedContigs = groupContigsIntoScaffolds(contigs, scaffolds);
+    var positionBp = 1L;
+    int partNumber = 1;
 
-      for (final var sc : scaffoldedContigs) {
-        final var scaffold = sc.scaffoldTuple().scaffoldDescriptor();
-        assert (scaffold != null || (sc.contigs().size() == 1)) : "Unscaffolded contig must always represent unique unscaffolded segment";
-        final var scaffoldName = (scaffold != null) ? chunkedFile.getScaffoldNameOverrides().getOrDefault(scaffold.scaffoldId(), scaffold.scaffoldName()) : String.format(
-          "unscaffolded_%s",
-          chunkedFile.getContigDisplayName(sc.contigs().get(0).descriptor().getContigId())
-        );
-
-        final long spacerLength = outputGapLength != null ? outputGapLength : scaffold != null ? scaffold.spacerLength() : 0L;
-
-        var positionBp = 1L;
-        int partNumber = 1;
-
-        for (int contigIndex = 0; contigIndex <= sc.contigs().size(); contigIndex++) {
-          var previous = contigIndex == 0 ? null : sc.contigs().get(contigIndex - 1);
-          var current = contigIndex == sc.contigs().size() ? null : sc.contigs().get(contigIndex);
-          var gaps = outputGapLength == null ? gapsBetween(previous, current) : null;
-          if (gaps != null) {
-            for (var gap : gaps) {
-              result.add(new GapAGPRecord(scaffoldName, positionBp, Math.addExact(positionBp, gap.gapLength - 1),
-                partNumber++, gap.gapLength, gap.gapType, gap.linkage, gap.linkageEvidence, gap.componentType));
-              positionBp = Math.addExact(positionBp, gap.gapLength);
-            }
-          } else if (previous != null && current != null && spacerLength > 0) {
-            result.add(new GapAGPRecord(scaffoldName, positionBp, Math.addExact(positionBp, spacerLength - 1),
-              partNumber++, spacerLength, AGPGapType.SCAFFOLD, true, LinkageEvidence.PROXIMITY_LIGATION));
-            positionBp = Math.addExact(positionBp, spacerLength);
-          }
-          if (current == null) break;
-          var descriptor = current.descriptor();
-          var annotation = importedComponents.get(descriptor.getContigId());
-          var orientation = current.direction() == ContigDirection.FORWARD ? AGPContigOrientation.PLUS : AGPContigOrientation.MINUS;
-          if (annotation != null && current.direction() == ContigDirection.FORWARD &&
-              (annotation.contigOrientation == AGPContigOrientation.UNKNOWN || annotation.contigOrientation == AGPContigOrientation.IRRELEVANT))
-            orientation = annotation.contigOrientation;
-          result.add(new ContigAGPRecord(scaffoldName, positionBp, Math.addExact(positionBp, descriptor.getLengthBp() - 1),
-            partNumber++, descriptor.getContigNameInSourceFASTA(), 1L + descriptor.getOffsetInSourceFASTA(),
-            Math.addExact(descriptor.getOffsetInSourceFASTA(), descriptor.getLengthBp()), orientation,
-            annotation == null ? AGPComponentType.WGS_CONTIG : annotation.componentType));
-          positionBp = Math.addExact(positionBp, descriptor.getLengthBp());
+    for (int contigIndex = 0; contigIndex <= sc.contigs().size(); contigIndex++) {
+      var previous = contigIndex == 0 ? null : sc.contigs().get(contigIndex - 1);
+      var current = contigIndex == sc.contigs().size() ? null : sc.contigs().get(contigIndex);
+      var gaps = outputGapLength == null ? gapsBetween(annotations, previous, current) : null;
+      if (gaps != null) {
+        for (var gap : gaps) {
+          result.add(new GapAGPRecord(scaffoldName, positionBp, Math.addExact(positionBp, gap.gapLength - 1),
+            partNumber++, gap.gapLength, gap.gapType, gap.linkage, gap.linkageEvidence, gap.componentType));
+          positionBp = Math.addExact(positionBp, gap.gapLength);
         }
+      } else if (previous != null && current != null && spacerLength > 0) {
+        result.add(new GapAGPRecord(scaffoldName, positionBp, Math.addExact(positionBp, spacerLength - 1),
+          partNumber++, spacerLength, AGPGapType.SCAFFOLD, true, LinkageEvidence.PROXIMITY_LIGATION));
+        positionBp = Math.addExact(positionBp, spacerLength);
       }
-
-    } finally {
-      contigTree.getRootLock().readLock().unlock();
-      scaffoldTree.getRootLock().readLock().unlock();
+      if (current == null) break;
+      var descriptor = current.descriptor();
+      var annotation = annotations.components().get(descriptor.getContigId());
+      var orientation = current.direction() == ContigDirection.FORWARD ? AGPContigOrientation.PLUS : AGPContigOrientation.MINUS;
+      if (annotation != null && current.direction() == ContigDirection.FORWARD &&
+          (annotation.contigOrientation == AGPContigOrientation.UNKNOWN || annotation.contigOrientation == AGPContigOrientation.IRRELEVANT))
+        orientation = annotation.contigOrientation;
+      result.add(new ContigAGPRecord(scaffoldName, positionBp, Math.addExact(positionBp, descriptor.getLengthBp() - 1),
+        partNumber++, descriptor.getContigNameInSourceFASTA(), 1L + descriptor.getOffsetInSourceFASTA(),
+        Math.addExact(descriptor.getOffsetInSourceFASTA(), descriptor.getLengthBp()), orientation,
+        annotation == null ? AGPComponentType.WGS_CONTIG : annotation.componentType));
+      positionBp = Math.addExact(positionBp, descriptor.getLengthBp());
     }
+  }
 
     validateLayout(result);
     return result;

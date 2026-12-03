@@ -9,7 +9,7 @@ import javax.swing.Icon;
 
 public enum LauncherIcon implements Icon {
 
-  LOG, SETTINGS, ABOUT, OPEN_FOLDER, COPY, NETWORK, PERFORMANCE, TOOLS, UPDATES, INSTALLATION, ADVANCED, LOCK;
+  LOG, SETTINGS, ABOUT, OPEN_FOLDER, COPY, NETWORK, PERFORMANCE, TOOLS, UPDATES, INSTALLATION, ADVANCED, LOCK, WARNING;
 
   @Override public int getIconWidth() { return LauncherSizing.em(1.1); }
   @Override public int getIconHeight() { return getIconWidth(); }
@@ -24,6 +24,13 @@ public enum LauncherIcon implements Icon {
       icon.setStroke(new BasicStroke(1.25f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
       icon.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
       switch (this) {
+        case WARNING -> {
+          icon.setColor(new java.awt.Color(0xC2791A));
+          icon.fillPolygon(new int[]{8, 15, 1}, new int[]{1, 14, 14}, 3);
+          icon.setColor(java.awt.Color.WHITE);
+          icon.drawLine(8, 5, 8, 9);
+          icon.fillOval(7, 11, 2, 2);
+        }
         case LOCK -> {
           icon.drawRoundRect(3, 7, 10, 8, 2, 2);
           icon.drawArc(5, 1, 6, 8, 0, 180);

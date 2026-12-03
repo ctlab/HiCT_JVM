@@ -16,6 +16,9 @@ import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.CompactAssemblyInfoDTO;
 import ru.itmo.ctlab.hict.hict_server.handlers.fileop.FileOpHandlersHolder;
+import ru.itmo.ctlab.hict.hict_server.handlers.fileop.SessionAutosaveService;
+
+import java.time.Instant;
 import ru.itmo.ctlab.hict.hict_server.handlers.tiles.TileHandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.handlers.util.TileStatisticHolder;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
@@ -36,6 +39,7 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
     Map.entry("/load_agp", "Import AGP"), Map.entry("/apply_juicebox_assembly", "Import Juicebox assembly"),
     Map.entry("/names/contig", "Rename contig"), Map.entry("/names/scaffold", "Rename scaffold"),
     Map.entry("/names/import", "Import names"));
+  private final Vertx vertx;
   private final LocalMap<String, Object> map;
   private final RequestTaskScheduler scheduler;
   private final Map<ChunkedFile, EditJournal<List<ChunkedFile.AssemblySnapshot>>> journals = new IdentityHashMap<>();
@@ -43,10 +47,31 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
   private EditJournal<List<ChunkedFile.AssemblySnapshot>> journal;
   private JsonObject sessionClientState;
   private boolean unsavedFigures;
+  private int recoveredEdits;
+  private volatile int unsavedEditCount;
+  private volatile Instant lastSave;
+  private SessionAutosaveService autosave;
+
+  public record AutosaveClient(JsonObject state, int edits) {}
+
+  public void setAutosave(SessionAutosaveService service) { this.autosave = service; }
+  public Instant lastSuccessfulSave() { return lastSave; }
+  public int currentUnsavedEdits() { return unsavedEditCount; }
+
+  // Called on ASSEMBLY. Client documents are replaced as a whole and never mutated.
+  public AutosaveClient autosaveClient() {
+    return new AutosaveClient(sessionClientState == null ? new JsonObject() : sessionClientState, unsavedEditCount);
+  }
+
+  private int editCount() {
+    return recoveredEdits + (unsavedFigures ? 1 : 0)
+      + journals.values().stream().map(EditJournal::summary).mapToInt(this::pendingEdits).sum();
+  }
   private List<ChunkedFile> files = List.of();
   private ChunkedFile primary;
 
   public AssemblyHistoryHandlersHolder(Vertx vertx, RequestTaskScheduler scheduler) {
+    this.vertx = vertx;
     this.map = vertx.sharedData().getLocalMap("hict_server"); this.scheduler = scheduler;
     scheduler.setAssemblyTaskInterceptor(this);
   }
@@ -72,7 +97,10 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
       if (currentPrimary == null || primary == null || !previous.contains(currentPrimary) || !opened.contains(primary)) {
         journals.clear();
         savedJournals.clear();
-        sessionClientState = null;
+        sessionClientState = map.remove("restoredSessionClient") instanceof JsonObject client ? client : null;
+        var recovery = map.remove("restoredUnsavedEdits");
+        recoveredEdits = recovery instanceof Number count ? Math.max(1, count.intValue()) : 0;
+        lastSave = null;
         unsavedFigures = false;
       }
       primary = currentPrimary;
@@ -174,6 +202,7 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
       throw failure;
     } finally {
       ensureSession();
+      unsavedEditCount = editCount();
       ctx.response().putHeader(HEADER, journal == null ? "null" : Json.encode(journal.summary()));
     }
   }
@@ -181,8 +210,7 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
   @Override public void addHandlersToRouter(Router router) {
     router.get("/launcher/session").handler(ctx -> scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY,
       null, () -> {
-        int editCount = journals.values().stream().map(EditJournal::summary).mapToInt(this::pendingEdits).sum();
-        if (unsavedFigures) editCount++;
+        int editCount = editCount();
         var status = new JsonObject().put("filename", map.get("openedFilename"))
           .put("pendingEdits", editCount > 0).put("pendingEditCount", editCount)
           .put("heapUsedBytes", java.lang.management.ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed());
@@ -191,34 +219,42 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
           status.put("session", summary.session()).put("revision", summary.revision());
           var saved = savedJournals.get(summary.session());
           status.put("savedCurrentId", saved == null ? 0L : saved.currentId())
-            .put("savedPosition", saved == null ? 0 : saved.position()).put("unsavedFigures", unsavedFigures);
+            .put("savedPosition", saved == null ? 0 : saved.position()).put("unsavedFigures", unsavedFigures)
+            .put("recoveredEdits", recoveredEdits);
           if (sessionClientState != null) status.put("clientState", sessionClientState.copy());
         }
         return status;
       },
       result -> ctx.response().putHeader("content-type", "application/json").end(result.encode())));
-    router.post("/session/client-state").handler(ctx -> scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY,
-      null, () -> {
-        var body = RequestJson.requireObject(ctx);
-        requireCurrentSession(body);
-        if (!(body.getValue("state") instanceof JsonObject state) || state.toBuffer().length() > 32 * 1024 * 1024
-            || !(body.getValue("unsavedFigures") instanceof Boolean dirty))
-          throw new io.vertx.ext.web.handler.HttpException(400, "Invalid session client state");
-        this.sessionClientState = state.copy();
-        this.unsavedFigures = dirty;
-        return new JsonObject().put("stored", true);
-      }, ctx::json));
-    router.post("/session/saved").handler(ctx -> scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY,
-      null, () -> {
-        var body = RequestJson.requireObject(ctx);
+    router.post("/session/client-state").handler(this::storeSessionClient);
+    router.post("/session/autosave/client-state").handler(this::storeSessionClient);
+    router.post("/session/saved").handler(ctx -> {
+      var body = RequestJson.requireObject(ctx);
+      final Instant savedAt;
+      try {
+        savedAt = body.getString("savedAt") == null ? Instant.now() : Instant.parse(body.getString("savedAt"));
+        if (savedAt.isAfter(Instant.now().plusSeconds(30))) throw new IllegalArgumentException("Future save");
+      } catch (IllegalArgumentException | java.time.DateTimeException invalid) {
+        throw new io.vertx.ext.web.handler.HttpException(400, "Invalid session save time");
+      }
+      scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY, null, () -> {
+        var mapName = String.valueOf(map.get("openedFilename"));
+        if (body.containsKey("map") && !mapName.equals(body.getValue("map"))) {
+          throw new io.vertx.ext.web.handler.HttpException(409, "The open HiCT session has changed");
+        }
         requireCurrentSession(body);
         for (var history : journals.values()) {
           var summary = history.summary();
           savedJournals.put(summary.session(), summary);
         }
+        recoveredEdits = 0;
         if (Boolean.TRUE.equals(body.getValue("figuresSaved"))) unsavedFigures = false;
-        return new JsonObject().put("saved", true);
-      }, ctx::json));
+        lastSave = savedAt;
+        return autosave == null ? java.util.concurrent.CompletableFuture.<Void>completedFuture(null)
+          : autosave.saved(mapName, savedAt, body.getJsonObject("workspaceVersion"));
+      }, cleanup -> io.vertx.core.Future.fromCompletionStage(cleanup, vertx.getOrCreateContext())
+        .onSuccess(ignored -> ctx.json(new JsonObject().put("saved", true))).onFailure(ctx::fail));
+    });
     router.post("/assembly/history").handler(ctx -> scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY,
       null, () -> {
         var body = RequestJson.requireObject(ctx);
@@ -249,6 +285,26 @@ public final class AssemblyHistoryHandlersHolder extends HandlersHolder implemen
           return response;
         } catch (Exception | Error failure) { restore(previous); invalidate(); throw failure; }
       }, result -> ctx.response().end(Json.encodeToBuffer(result))));
+  }
+
+  private void storeSessionClient(RoutingContext ctx) {
+    if (ctx.body().length() > 32 * 1024 * 1024) {
+      ctx.fail(413, new io.vertx.ext.web.handler.HttpException(413, "Invalid session client state"));
+      return;
+    }
+    vertx.<JsonObject>executeBlocking(() -> RequestJson.requireObject(ctx), false).onSuccess(body -> {
+      if (!(body.getValue("state") instanceof JsonObject state) ||
+          !(body.getValue("unsavedFigures") instanceof Boolean dirty)) {
+        ctx.fail(400, new io.vertx.ext.web.handler.HttpException(400, "Invalid session client state"));
+        return;
+      }
+      scheduler.submit(ctx, RequestTaskScheduler.RequestPriority.ASSEMBLY, null, () -> {
+        requireCurrentSession(body);
+        sessionClientState = state;
+        unsavedFigures = dirty;
+        return new JsonObject().put("stored", true);
+      }, ctx::json);
+    }).onFailure(ctx::fail);
   }
 
   private void requireCurrentSession(JsonObject body) {

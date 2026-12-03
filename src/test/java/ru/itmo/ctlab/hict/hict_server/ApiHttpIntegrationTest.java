@@ -943,7 +943,9 @@ class ApiHttpIntegrationTest {
     var diverged = new JsonObject(post("/session/snapshot", "{}").body());
     org.junit.jupiter.api.Assertions.assertNotEquals(savedAgpHash, diverged.getJsonObject("primary").getString("agpSha256"));
 
-    var restoredResponse = post("/session/restore", saved.encode());
+    var portable = new JsonObject().put("format", "hict-session").put("version", 4)
+      .put("savedAt", "2026-12-04T00:00:00Z").put("snapshot", saved).put("client", new JsonObject());
+    var restoredResponse = post("/session/restore", portable.encode());
     assertEquals(200, restoredResponse.statusCode(), restoredResponse.body());
     var restoredBody = new JsonObject(restoredResponse.body());
     assertEquals("primary.hict.hdf5", restoredBody.getString("filename"));

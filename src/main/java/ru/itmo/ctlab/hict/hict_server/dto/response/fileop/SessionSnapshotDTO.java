@@ -5,7 +5,11 @@ import io.vertx.core.json.JsonObject;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.AssemblyInfoDTO;
 import ru.itmo.ctlab.hict.hict_server.tracks.Track1DManager;
+import ru.itmo.ctlab.hict.hict_library.trees.ContigTree;
+import ru.itmo.ctlab.hict.hict_library.trees.ScaffoldTree;
+
 import java.nio.charset.StandardCharsets;
+import java.util.Comparator;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -37,7 +41,17 @@ public record SessionSnapshotDTO(int snapshotVersion, boolean assemblyVerified, 
   }
 
   public static JsonObject source(ChunkedFile file, String filename, String fastaFilename, JsonObject exampleProvenance) {
-    var agp = file.getAgpProcessor().getAssemblyAGPRecords().stream()
+    return source(file.snapshotAssembly(), filename, fastaFilename, exampleProvenance);
+  }
+
+  public static JsonObject source(ChunkedFile.AssemblySnapshot root, String filename, String fastaFilename,
+                                  JsonObject exampleProvenance) {
+    var file = root.owner();
+    var contigs = ContigTree.orderedContigs(root.contigs());
+    var scaffolds = ScaffoldTree.orderedScaffolds(root.scaffolds().root());
+    var contigNames = root.contigNames().entries();
+    var scaffoldNames = root.scaffoldNames().entries();
+    var agp = file.getAgpProcessor().assemblyRecords(contigs, scaffolds, contigNames, scaffoldNames, root.annotations()).stream()
       .map(Object::toString).collect(Collectors.joining("\n", "", "\n"));
     final String hash;
     try {
@@ -48,12 +62,13 @@ public record SessionSnapshotDTO(int snapshotVersion, boolean assemblyVerified, 
     }
     final var source = new JsonObject().put("filename", filename).put("fastaFilename", fastaFilename)
       .put("agp", agp).put("agpSha256", hash)
-      .put("assemblyInfo", JsonObject.mapFrom(AssemblyInfoDTO.generateFromChunkedFile(file)))
-      .put("contigNameOverrides", JsonObject.mapFrom(file.getContigNameOverrides()))
-      .put("scaffoldNameOverrides", JsonObject.mapFrom(file.getScaffoldNameOverrides()))
+      .put("assemblyInfo", JsonObject.mapFrom(AssemblyInfoDTO.fromSnapshot(file, contigs, scaffolds, contigNames, scaffoldNames)))
+      .put("contigNameOverrides", JsonObject.mapFrom(contigNames))
+      .put("scaffoldNameOverrides", JsonObject.mapFrom(scaffoldNames))
       .put("capabilities", JsonObject.mapFrom(SourceCapabilitiesDTO.fromFile(file)));
     if (exampleProvenance != null) source.put("exampleProvenance", exampleProvenance.copy());
-    final var splits = file.getSplitEdits();
+    final var splits = root.splits().entries().values().stream()
+      .sorted(Comparator.comparingInt(ChunkedFile.SplitEdit::leftId)).toList();
     if (!splits.isEmpty()) {
       final var replay = new JsonArray();
       splits.forEach(split -> replay.add(JsonObject.mapFrom(split)));

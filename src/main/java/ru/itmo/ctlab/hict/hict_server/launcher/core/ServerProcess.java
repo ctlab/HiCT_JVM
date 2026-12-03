@@ -47,6 +47,22 @@ public final class ServerProcess {
     return SessionStatus.EMPTY;
   }
 
+  public static java.time.Instant lastAutosave(HttpClient client, String address) {
+    try {
+      var request = HttpRequest.newBuilder(URI.create(address)).timeout(Duration.ofMillis(750)).GET().build();
+      var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+      if (response.statusCode() == 200) {
+        var time = new JsonObject(response.body()).getString("lastAutosaveAt");
+        if (time != null) return java.time.Instant.parse(time);
+      }
+    } catch (IOException | IllegalArgumentException | java.time.DateTimeException | io.vertx.core.json.DecodeException ignored) {
+      // A crashed or inaccessible server has no newer status to report.
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+    return null;
+  }
+
   public static ProcessBuilder builder(List<String> command, Path directory) {
     return new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true);
   }

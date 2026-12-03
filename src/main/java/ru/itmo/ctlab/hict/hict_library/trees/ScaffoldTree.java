@@ -369,10 +369,16 @@ public class ScaffoldTree implements Iterable<ScaffoldTree.Node> {
   }
 
   public List<ScaffoldTuple> getScaffoldList() {
+    rootLock.readLock().lock();
+    try { return orderedScaffolds(root); }
+    finally { rootLock.readLock().unlock(); }
+  }
+
+  public static List<ScaffoldTuple> orderedScaffolds(Node root) {
     final List<ScaffoldTuple> descriptors = new ArrayList<>();
     final long[] position = {0L};
 
-    this.traverse(node -> {
+    Node.traverseNode(root, node -> {
       if (node.scaffoldDescriptor != null) {
         descriptors.add(new ScaffoldTuple(
           node.scaffoldDescriptor,

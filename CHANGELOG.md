@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Autosave the working session on the server and restore the exact assembly, layers, tracks and view after a crash.
+
 - Reopen HiCT in the running session automatically, with a Launcher setting and a manual retry if attaching fails.
 
 - Close Electron and Tauri windows with a session-aware prompt and let the Launcher save edits before stopping the server.

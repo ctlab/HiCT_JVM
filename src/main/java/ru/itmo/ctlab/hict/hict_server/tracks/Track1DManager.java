@@ -520,6 +520,21 @@ public class Track1DManager implements AutoCloseable {
     }
   }
 
+  public List<TrackSummary> tryCaptureDefinitions(long deadline) {
+    if (deadline == Long.MAX_VALUE) return listTracks();
+    if (System.nanoTime() >= deadline || !lock.readLock().tryLock()) return null;
+    try {
+      var definitions = new ArrayList<TrackSummary>(tracks.size());
+      for (var track : tracks.values()) {
+        if (System.nanoTime() >= deadline) return null;
+        definitions.add(summarize(track));
+      }
+      return List.copyOf(definitions);
+    } finally {
+      lock.readLock().unlock();
+    }
+  }
+
   public @NotNull TrackSummary updateTrack(final @NotNull String trackId,
                                            final Boolean visible,
                                            final String color,
