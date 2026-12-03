@@ -137,11 +137,27 @@ def run(args):
         page.on("requestfinished", finish_tile)
         page.on("requestfailed", finish_tile)
 
+        def settle_tile_traffic():
+            # A superseded minimap tile can stay in the OpenLayers queue after
+            # its request has ended. The gesture checks measure live requests.
+            page.locator(".open-progress-modal").wait_for(state="hidden")
+            page.wait_for_function("""() => {
+                const map = window.__hictBenchmark.manager()?.getMap();
+                if (!map || map.getView().getAnimating()) return false;
+                map.renderSync();
+                return true;
+            }""")
+            started = monotonic()
+            deadline = started + 30
+            while pending_tiles or monotonic() - max(started, last_tile_activity) < 0.25:
+                assert monotonic() < deadline, ("Tile traffic did not settle", list(pending_tiles.values()))
+                page.wait_for_timeout(50)
+
         def join():
             page.goto(args.url)
             page.wait_for_function("window.__hictBenchmark")
             check.menu("File", "Join running session")
-            check.settle()
+            settle_tile_traffic()
 
         join()
         layers = page.get_by_role("region", name="Layers", exact=True)
@@ -164,13 +180,7 @@ def run(args):
         expect(sidebar.get_by_text("Changes apply immediately", exact=True)).to_be_visible()
         scale = sidebar.get_by_role("slider", name="Upper threshold")
         scale.scroll_into_view_if_needed()
-        check.settle()
-        # Measure actual tile traffic here. OpenLayers can retain an unused
-        # minimap queue entry after a tile request is cancelled or superseded.
-        deadline = monotonic() + 30
-        while pending_tiles or monotonic() - last_tile_activity < 0.25:
-            assert monotonic() < deadline, ("Tile traffic did not settle", list(pending_tiles.values()))
-            page.wait_for_timeout(50)
+        settle_tile_traffic()
 
         def drag(locator, x_offset, y_offset=0, cancel=False):
             bounds = locator.bounding_box()
@@ -200,7 +210,7 @@ def run(args):
                                               { capture: true, once: true });
                 }""", modplot["id"])
                 apply_live(page.mouse.up)
-                check.settle()
+                settle_tile_traffic()
                 updates = [source for path, source, _ in requests if path == "/set_visualization_options"]
                 tiles = [(source, at) for path, source, at in requests if path == "/get_tile"]
                 assert updates == [modplot["id"]], requests
@@ -221,7 +231,7 @@ def run(args):
             upper.fill("95")
             upper.press("Enter")
         apply_live(set_upper)
-        check.settle()
+        settle_tile_traffic()
         workspace_rejections = []
         def record_workspace_conflict(response):
             if urlsplit(response.url).path == "/workspace/state" and response.status == 409:
@@ -260,7 +270,7 @@ def run(args):
         assert not requests, requests
         page.wait_for_timeout(200)
         assert [source for path, source, _ in requests if path == "/set_visualization_options"] == [modplot["id"]]
-        check.settle()
+        settle_tile_traffic()
 
         lower = sidebar.get_by_role("spinbutton", name="Lower signal threshold", exact=True)
         requests.clear()
@@ -277,12 +287,12 @@ def run(args):
         x = plot.bounding_box()["width"] / 2
         apply_live(lambda: plot.dblclick(position={"x": x, "y": 30}))
         point = plot.get_by_role("button", name="Histogram curve point 1", exact=True)
-        check.settle()
+        settle_tile_traffic()
         curve_tile_ms = drag(point, 12, -8)
 
         dotplot_toggle = layers.get_by_role("option").filter(has_text=dotplot["displayName"]).locator(".eye")
         dotplot_toggle.click()
-        check.settle()
+        settle_tile_traffic()
         point_on_page = page.evaluate("""([x,y]) => {
             const m = window.__hictBenchmark.manager(), map = m.getMap();
             const d = m.viewAndLayersManager.getVisibleSourceResolutionDescriptors().primary;
@@ -341,7 +351,7 @@ def run(args):
         replacement = painted_pixel()
         assert replacement == pixel(modplot["id"])[:3] and replacement != previous_pixel, (replacement, previous_pixel)
         dotplot_toggle.click()
-        check.settle()
+        settle_tile_traffic()
         layers.get_by_role("option").filter(has_text=primary["displayName"]).click()
         tiles["hic"] = change_with_delayed_tiles(primary,
             lambda: sidebar.get_by_role("combobox", name="Colours", exact=True).select_option("Grey"))

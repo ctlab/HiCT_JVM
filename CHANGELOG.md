@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.440-ci1-d19b912 -->
 
+- Make packaged live-colour regression checks wait for completed tile requests after every viewport change.
+
 - Exercise the shipped sequence toolchain in the packaged overlay gate and qualify updates from Development 3.0.440.
 
 - Retry the macOS browser dependency install once when its npm registry connection goes idle.
