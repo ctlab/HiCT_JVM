@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run the packaged Windows gate against the current weighted Cooler import regression.
+
 - Use the new HiCT app icons in all launchers and share one Windows taskbar identity.
 
 - Skip contact-weight coverage on identity and alignment maps.

@@ -1313,7 +1313,7 @@ jobs:
           Assert-ProcessCases ScaffoldEditingInvariantTest nativeModDotPlotAccumulatesSeparateVersionsReadableByExistingMatrixEngine 1
           if ($env:HICT_REQUIRE_HICTK_TESTS -eq "true") {
             Assert-ProcessCases HictkConversionPipelineTest importsCompressed4dnPairsUsingDefaultAndExplicitBinSizes 1
-            Assert-ProcessCases HictkConversionPipelineTest importsMultiResolutionCoolerThroughItsSelectedGroup 1
+            Assert-ProcessCases HictkConversionPipelineTest preservesExistingWeightsAndReopensWeightedTilesAfterBuildingThePyramid 1
             Assert-ProcessCases SelfDotplotPipelineTest pipelineCanUseMinimap2OutputAndHictkWithoutPythonCoolerWhenToolchainExists 1
           }
 
