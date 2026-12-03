@@ -4,6 +4,8 @@
 
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.436-ci1-4232ab8 -->
 
+- Retry the macOS browser dependency install once when its npm registry connection goes idle.
+
 - Skip layout work in empty 1D track panels when panning and zooming.
 
 - Wait for in-flight browser tile requests to finish before measuring live colour gestures.

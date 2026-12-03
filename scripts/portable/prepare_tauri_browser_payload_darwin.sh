@@ -91,10 +91,21 @@ echo "[tauri-browser] Writing payload to: ${OUTPUT_DIR}"
   if [[ "${HICT_SKIP_NPM_INSTALL:-0}" == "1" ]]; then
     echo "[tauri-browser] Reusing existing HiCT_WebUI node_modules."
   else
+    npm_install=install
     if [[ -f package-lock.json ]]; then
-      npm ci
+      npm_install=ci
+    fi
+    npm_log="$(mktemp)"
+    trap 'rm -f -- "$npm_log"' EXIT
+    if npm "$npm_install" 2>&1 | tee "$npm_log"; then
+      :
     else
-      npm install
+      install_status=$?
+      if ! grep -Fq 'npm error code EIDLETIMEOUT' "$npm_log"; then
+        exit "$install_status"
+      fi
+      echo "[tauri-browser] npm registry connection went idle. Retrying the dependency install once." >&2
+      npm "$npm_install"
     fi
   fi
   npm run build:web
