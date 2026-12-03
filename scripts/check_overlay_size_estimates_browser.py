@@ -44,6 +44,7 @@ def check_sizes(page, check, args):
                         if request.get("region") == region and request["resolutions"] == [args.resolution])
         assert 0 < estimate["expectedBytes"] <= estimate["worstCaseBytes"], estimate
         assert estimate["temporaryBytes"] > 0, estimate
+        expect(dialog.get_by_text(re.compile(r"^Temporary space ≈ .+ \(freed after the job\)$"))).to_be_visible()
         warning = dialog.get_by_role("checkbox", name="Generate anyway", exact=True)
         if warning.is_visible():
             warning.check()
