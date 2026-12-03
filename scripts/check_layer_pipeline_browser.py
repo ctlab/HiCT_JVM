@@ -113,6 +113,30 @@ def run(args):
         assert all(output["mode"] == "STANDARD" for output in pipeline().values())
         dotplot_pixel = pixel(dotplot["id"])
 
+        requests = []
+        tile_urls = []
+        pending_tiles = {}
+        last_tile_activity = monotonic()
+
+        def record_live(request):
+            nonlocal last_tile_activity
+            url = urlsplit(request.url)
+            if url.path == "/get_tile":
+                last_tile_activity = monotonic()
+                tile_urls.append(request.url)
+                pending_tiles[request] = request.url
+            if url.path in ("/set_visualization_options", "/get_tile"):
+                requests.append((url.path, parse_qs(url.query).get("source", [None])[0], monotonic()))
+
+        def finish_tile(request):
+            nonlocal last_tile_activity
+            if pending_tiles.pop(request, None) is not None:
+                last_tile_activity = monotonic()
+
+        page.on("request", record_live)
+        page.on("requestfinished", finish_tile)
+        page.on("requestfailed", finish_tile)
+
         def join():
             page.goto(args.url)
             page.wait_for_function("window.__hictBenchmark")
@@ -137,33 +161,16 @@ def run(args):
                 change()
             assert request.value.ok, request.value.text()
 
-        requests = []
-        tile_urls = []
-
-        def record_live(request):
-            url = urlsplit(request.url)
-            if url.path == "/get_tile":
-                tile_urls.append(request.url)
-            if url.path in ("/set_visualization_options", "/get_tile"):
-                requests.append((url.path, parse_qs(url.query).get("source", [None])[0], monotonic()))
-
-        page.on("request", record_live)
         expect(sidebar.get_by_text("Changes apply immediately", exact=True)).to_be_visible()
         scale = sidebar.get_by_role("slider", name="Upper threshold")
         scale.scroll_into_view_if_needed()
         check.settle()
-        # The minimap has its own tile queue. Drain its initial requests before
-        # measuring the gesture. A rendercomplete event can remain pending when
-        # the minimap has no target or its renderer is not painting a frame.
-        page.evaluate("""() => {
-            window.__hictBenchmark.manager().minimap?.renderSync();
-        }""")
-        page.wait_for_function("""() => {
-            const mini = window.__hictBenchmark.manager().minimap;
-            const target = mini?.getTargetElement();
-            if (!target?.isConnected || target.clientWidth === 0 || target.clientHeight === 0) return true;
-            return mini.tileQueue_.getTilesLoading() === 0 && mini.tileQueue_.getCount() === 0;
-        }""")
+        # Measure actual tile traffic here. OpenLayers can retain an unused
+        # minimap queue entry after a tile request is cancelled or superseded.
+        deadline = monotonic() + 30
+        while pending_tiles or monotonic() - last_tile_activity < 0.25:
+            assert monotonic() < deadline, ("Tile traffic did not settle", list(pending_tiles.values()))
+            page.wait_for_timeout(50)
 
         def drag(locator, x_offset, y_offset=0, cancel=False):
             bounds = locator.bounding_box()
