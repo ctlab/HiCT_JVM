@@ -112,6 +112,7 @@ def configure_test_api(target, address, *, auto_attach=False):
     target.add_init_script(f"""(() => {{
         if (window !== window.top || !/^https?:$/.test(location.protocol)) return;
         const url = new URL(location.href);
+        if (url.pathname === '/api/v1' || url.pathname.startsWith('/api/v1/')) return;
         if (location.origin !== new URL({endpoint}).origin) url.searchParams.set('api', {endpoint});
         {opt_out}
         history.replaceState(history.state, '', url);

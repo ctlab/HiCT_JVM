@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep browser fixture options out of links to the API documentation.
+
 - Show numeric 1D track ranges and exact hover values on the map and in figure axes, and read signed bedGraph signals.
 
 - Size the Launcher from the visible status panel when no crash recovery is needed.
