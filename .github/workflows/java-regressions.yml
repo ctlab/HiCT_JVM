@@ -136,6 +136,7 @@ jobs:
           name: java-regressions-${{ matrix.os }}
           path: |
             build/reports/tests/
+            build/reports/launcher-layout/
             build/test-results/
             build/reports/converter-bench/
             build/reports/native-macos-compatibility.json

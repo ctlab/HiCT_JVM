@@ -39,6 +39,8 @@ import javax.imageio.ImageIO;
 import javax.swing.AbstractButton;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JComboBox;
+import javax.swing.JList;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import javax.swing.JTextField;
@@ -184,6 +186,49 @@ final class LauncherLayoutTest {
     });
   }
 
+  @Test
+  void settingsShowReadOnlyValuesAndRestartOnlyForServerChanges() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      Theme.LIGHT.apply();
+      var defaults = Map.of("HICT_PORT", "15327", "HICT_BIND_HOST", "127.0.0.1");
+      var restarted = new java.util.concurrent.atomic.AtomicReference<Map<String, String>>();
+      var settings = new SettingsPanel(new SettingsPanel.Context(defaults, defaults, Map.of("HICT_BIND_HOST", "127.0.0.1"),
+        Map.of(), null, ignored -> null, ignored -> null, Map.of(), ignored -> {}, () -> {}, ignored -> {}, () -> true,
+        restarted::set));
+      settings.changePage(Page.NETWORK);
+      var host = components(settings, JTextField.class).stream().filter(field -> "HICT_BIND_HOST".equals(field.getName()))
+        .findFirst().orElseThrow();
+      assertEquals("Only this computer (127.0.0.1)", host.getText());
+      assertTrue(!host.isEditable());
+      assertTrue(components(settings, WrappedText.class).stream().anyMatch(text ->
+        text.getText().equals("Set by HICT_BIND_HOST. Unset it to change this here.")));
+      var restart = components(settings, AbstractButton.class).stream().filter(button -> "Restart now".equals(button.getText()))
+        .findFirst().orElseThrow();
+      var port = components(settings, JTextField.class).stream().filter(field -> "HICT_PORT".equals(field.getName()))
+        .findFirst().orElseThrow();
+      assertTrue(!restart.isVisible());
+      port.setText("15328");
+      assertTrue(restart.isVisible() && restart.isEnabled());
+      var reset = components(settings, AbstractButton.class).stream().filter(button -> "Reset Port".equals(
+        button.getAccessibleContext().getAccessibleName())).findFirst().orElseThrow();
+      reset.doClick(0);
+      assertTrue(!restart.isVisible());
+      components(settings, JTextField.class).stream().filter(field -> "HICT_PORT".equals(field.getName()))
+        .findFirst().orElseThrow().setText("15329");
+      restart.doClick(0);
+      assertEquals("15329", restarted.get().get("HICT_PORT"));
+    });
+  }
+
+  private static <T extends Component> java.util.List<T> components(Container root, Class<T> type) {
+    var found = new java.util.ArrayList<T>();
+    for (var member : root.getComponents()) {
+      if (type.isInstance(member)) found.add(type.cast(member));
+      if (member instanceof Container nested) found.addAll(components(nested, type));
+    }
+    return found;
+  }
+
   private static JScrollPane findScrollPane(Container root) {
     for (var child : root.getComponents()) {
       if (child instanceof JScrollPane scroll) return scroll;
@@ -284,6 +329,8 @@ final class LauncherLayoutTest {
                 System.out.printf("%s %s %s %sx%s %.2f %dx%d%n", theme, size, state, workArea[0], workArea[1],
                   systemScale, main.getWidth(), main.getHeight());
               }
+              LauncherSizing.apply(size.factor());
+              checkSettings(Path.of(args[0]), theme, size, workArea, Double.parseDouble(args[1]));
             }
           }
         }
@@ -305,18 +352,96 @@ final class LauncherLayoutTest {
         var portable = new LauncherInstallation(Path.of(System.getenv("HICT_APP_HOME")));
         assertEquals(maps, portable.defaultData(null, portable.payload(), false));
         assertEquals(maps, portable.defaultData(null, portable.payload(), true));
-        for (int width : new int[]{480, 640, 860}) {
-          var settings = launcher.createSettingsPanel(() -> {});
-          for (Page page : Page.values()) {
-            settings.changePage(page);
-            checkAndCapture(settings, width, Path.of(args[0], page.name().toLowerCase(java.util.Locale.ROOT)
-              + "-" + args[1] + "-" + width + ".png"));
-          }
-        }
       });
     } catch (Throwable error) {
       error.printStackTrace();
       System.exit(1);
+    }
+  }
+
+  private static void checkSettings(Path report, Theme theme, LauncherSizing.Size size, int[] workArea, double scale) {
+    var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
+    var panel = launcher.createSettingsPanel(() -> {});
+    var cap = LauncherSizing.settingsWorkLimit((int) (workArea[0] / scale), (int) (workArea[1] / scale));
+    panel.setSize(panel.preferredWindowContents(cap.width, cap.height - LauncherSizing.em(1.75)));
+    for (Page page : Page.values()) {
+      panel.changePage(page);
+      layOut(panel);
+      layOut(panel);
+      verify(panel);
+      verifySettingsNavigation(panel);
+      if (workArea[0] == 3840 && size != LauncherSizing.Size.EXTRA_LARGE
+          && (page == Page.GENERAL || page == Page.NETWORK)) {
+        assertTrue(!findScrollPane(panel).getVerticalScrollBar().isVisible(), page + " should fit on a 4K display");
+      }
+      for (var help : components(panel, WrappedText.class)) {
+        if (help.isVisible() && help.getWidth() > 0 && help.getText().isBlank()) {
+          throw new AssertionError("An empty help box is visible in " + page);
+        }
+      }
+      for (var button : components(panel, AbstractButton.class)) {
+        if (!button.isVisible() || button.getWidth() <= 0 || button.getText() == null || button.getText().isEmpty()) continue;
+        var margin = button.getInsets();
+        int icon = button.getIcon() == null ? 0 : button.getIcon().getIconWidth() + button.getIconTextGap();
+        int available = button.getWidth() - margin.left - margin.right - icon;
+        if (available < button.getFontMetrics(button.getFont()).stringWidth(button.getText())) {
+          throw new AssertionError("Settings button clipped: " + button.getText() + " at " + button.getSize());
+        }
+      }
+      if (size == LauncherSizing.Size.LARGE && (page == Page.NETWORK || page == Page.GENERAL)
+          && (scale == 1.5 && workArea[0] == 1920 || scale == 2 && workArea[0] == 3840)) {
+        var file = report.resolve("settings-" + page.name() + "-" + theme.name() + "-" + scale + ".png");
+        captureSettingsReference(panel.getSize(), page, file);
+      }
+      System.out.printf("Settings %s %s %s %dx%d %.2f %dx%d%n", theme, size, page, workArea[0], workArea[1],
+        scale, panel.getWidth(), panel.getHeight());
+    }
+  }
+
+  private static void captureSettingsReference(Dimension size, Page page, Path destination) {
+    var defaults = new java.util.LinkedHashMap<String, String>();
+    for (var descriptor : ru.itmo.ctlab.hict.hict_server.launcher.settings.SettingsCatalog.descriptors())
+      defaults.put(descriptor.key(), descriptor.defaultValue());
+    var current = new java.util.LinkedHashMap<>(defaults);
+    current.put("theme", "light");
+    current.put("logLevel", "DEBUG");
+    var options = Map.of(
+      "launcherSize", java.util.Arrays.stream(LauncherSizing.Size.values())
+        .map(value -> new SettingsPanel.Choice(value.value(), value.label())).toList(),
+      "theme", java.util.List.of(new SettingsPanel.Choice("system", "System"), new SettingsPanel.Choice("light", "Light"),
+        new SettingsPanel.Choice("dark", "Dark")),
+      "browserMode", java.util.List.of(new SettingsPanel.Choice("tauri", "HiCT window"), new SettingsPanel.Choice("system", "System browser")),
+      "logLevel", java.util.List.of(new SettingsPanel.Choice("WARN", "Errors only"), new SettingsPanel.Choice("INFO", "Normal"),
+        new SettingsPanel.Choice("DEBUG", "Detailed"), new SettingsPanel.Choice("TRACE", "Debug")),
+      "HICT_TLS_TRUST", java.util.List.of(new SettingsPanel.Choice("system", "System"), new SettingsPanel.Choice("bundled", "Built-in"),
+        new SettingsPanel.Choice("insecure", "Don't verify (not secure)")));
+    var fixture = new SettingsPanel(new SettingsPanel.Context(defaults, current, Map.of("HICT_BIND_HOST", "127.0.0.1"),
+      options, null, ignored -> null, ignored -> null, Map.of(), ignored -> {}, () -> {}, ignored -> {}, () -> true, ignored -> {}));
+    fixture.setSize(size);
+    fixture.changePage(page);
+    if (page == Page.NETWORK) components(fixture, JTextField.class).stream()
+      .filter(field -> "HICT_PORT".equals(field.getName())).findFirst().orElseThrow().setText("8765");
+    layOut(fixture);
+    layOut(fixture);
+    verify(fixture);
+    capture(fixture, destination);
+  }
+
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  private static void verifySettingsNavigation(SettingsPanel panel) {
+    var sidebar = (JList) components(panel, JList.class).stream().filter(list ->
+      "Settings categories".equals(list.getAccessibleContext().getAccessibleName())).findFirst().orElseThrow();
+    if (sidebar.getParent().isVisible()) {
+      assertTrue(sidebar.getCellBounds(0, Page.values().length - 1).height <= sidebar.getHeight(), "Settings sidebar clips a category");
+      for (var page : Page.values()) {
+        var cell = sidebar.getCellRenderer().getListCellRendererComponent(sidebar, page, page.ordinal(), false, false);
+        assertTrue(cell.getPreferredSize().width <= sidebar.getWidth(), "Settings sidebar clips " + page);
+      }
+    } else {
+      var picker = components(panel, JComboBox.class).stream().filter(combo ->
+        "Settings category".equals(combo.getAccessibleContext().getAccessibleName())).findFirst().orElseThrow();
+      assertEquals(Page.values().length, picker.getItemCount());
+      assertTrue(picker.getWidth() > 0 && picker.getHeight() >= picker.getPreferredSize().height);
     }
   }
 
@@ -409,12 +534,16 @@ final class LauncherLayoutTest {
     root.setSize(width, height);
     layOut(root);
     verify(root);
-    var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+    capture(root, output);
+  }
+
+  private static void capture(Container root, Path output) {
+    var image = new BufferedImage(root.getWidth(), root.getHeight(), BufferedImage.TYPE_INT_RGB);
     var graphics = image.createGraphics();
     try {
       root.printAll(graphics);
       ImageIO.write(image, "png", output.toFile());
-      System.out.println(output.getFileName() + " at " + width + " × " + height);
+      System.out.println(output.getFileName() + " at " + root.getWidth() + " × " + root.getHeight());
     } catch (java.io.IOException ex) {
       throw new java.io.UncheckedIOException(ex);
     } finally {

@@ -12,6 +12,7 @@ import java.awt.MouseInfo;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.util.function.BiFunction;
 import javax.swing.JButton;
 import javax.swing.Icon;
 import javax.swing.UIManager;
@@ -149,6 +150,36 @@ public final class LauncherSizing {
   public static void fitMainWindow(Window window, float selectedSize, boolean center) {
     boolean compact = selectedSize <= Size.COMPACT.factor();
     fitEm(window, window, compact ? 36 : 62, compact ? 0 : 37, selectedSize, center);
+  }
+
+  public static Dimension settingsWorkLimit(int width, int height) {
+    return new Dimension(Math.max(1, width * 85 / 100), Math.max(1, height * 85 / 100));
+  }
+
+  public static void fitSettings(Window window, Window reference, float selectedSize, boolean center,
+                                 Dimension remembered, BiFunction<Integer, Integer, Dimension> preferredContents) {
+    var area = workArea(reference);
+    var cap = settingsWorkLimit(area.width, area.height);
+    apply(selectedSize);
+    while (cap.width < em(26) && smaller(selectedSize) < selectedSize) {
+      selectedSize = smaller(selectedSize);
+      apply(selectedSize);
+    }
+    window.pack();
+    var insets = window.getInsets();
+    int decorWidth = insets.left + insets.right, decorHeight = insets.top + insets.bottom;
+    var preferred = preferredContents.apply(Math.max(1, cap.width - decorWidth), Math.max(1, cap.height - decorHeight));
+    var minimum = new Dimension(Math.min(cap.width, em(26) + decorWidth), Math.min(cap.height, em(13) + decorHeight));
+    window.setMinimumSize(minimum);
+    int width = remembered == null ? preferred.width + decorWidth : remembered.width;
+    int height = remembered == null ? preferred.height + decorHeight : remembered.height;
+    window.setSize(Math.clamp(width, minimum.width, cap.width), Math.clamp(height, minimum.height, cap.height));
+    window.validate();
+    Rectangle anchor = reference != null && reference.isShowing() ? reference.getBounds() : area;
+    int x = center ? anchor.x + (anchor.width - window.getWidth()) / 2 : window.getX();
+    int y = center ? anchor.y + (anchor.height - window.getHeight()) / 2 : window.getY();
+    window.setLocation(Math.clamp(x, area.x, area.x + area.width - window.getWidth()),
+      Math.clamp(y, area.y, area.y + area.height - window.getHeight()));
   }
 
   private static void fitEm(Window window, Window reference, double contentWidth, double contentHeight,

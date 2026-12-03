@@ -37,7 +37,12 @@ public final class FormBuilder {
   }
 
   public JPanel add(String label, JComponent control, String hint) {
+    return add(label, control, hint, null, 1f);
+  }
+
+  public JPanel add(String label, JComponent control, String hint, JComponent accessories, float hintSize) {
     var group = new JPanel(new BorderLayout(0, 4));
+    if (hintSize != 1f) group.setOpaque(false);
     var formatted = BasicHTML.isHTMLString(label) ? label : "<html>" + label
       .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</html>";
     var name = new JLabel(formatted) {
@@ -45,6 +50,9 @@ public final class FormBuilder {
         var preferred = super.getPreferredSize();
         var view = (View) getClientProperty(BasicHTML.propertyKey);
         int width = availableWidth(group);
+        if (accessories != null && accessories.isVisible()) {
+          width = Math.max(1, width - accessories.getPreferredSize().width - LauncherSizing.em(.5));
+        }
         if (view == null || width <= 0) return preferred;
         var insets = getInsets();
         view.setSize(Math.max(1, width - insets.left - insets.right), Integer.MAX_VALUE);
@@ -53,10 +61,19 @@ public final class FormBuilder {
       }
     };
     name.setLabelFor(control);
-    group.add(name, BorderLayout.NORTH);
+    if (accessories == null) {
+      group.add(name, BorderLayout.NORTH);
+    } else {
+      var line = new JPanel(new BorderLayout(LauncherSizing.em(.5), 0));
+      line.setOpaque(false);
+      line.add(name, BorderLayout.CENTER);
+      line.add(accessories, BorderLayout.EAST);
+      group.add(line, BorderLayout.NORTH);
+    }
     group.add(control, BorderLayout.CENTER);
     if (hint != null && !hint.isBlank()) {
       var text = new WrappedText(hint, () -> availableWidth(group));
+      if (hintSize != 1f) text.putClientProperty("FlatLaf.style", "font: " + Math.round(hintSize * 100) + "%");
       var muted = UIManager.getColor("Label.disabledForeground");
       if (muted != null) {
         text.setForeground(muted);
@@ -68,6 +85,7 @@ public final class FormBuilder {
   }
 
   private static int availableWidth(JPanel group) {
+    if (group.getWidth() > 0) return group.getWidth();
     var viewport = SwingUtilities.getAncestorOfClass(JViewport.class, group);
     return viewport == null ? group.getWidth() : viewport.getWidth();
   }

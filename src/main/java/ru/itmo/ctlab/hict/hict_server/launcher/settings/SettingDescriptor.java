@@ -30,6 +30,10 @@ public record SettingDescriptor(String key, Page page, String group, String labe
 
   public boolean isEnvironmentSetting() { return key.equals(key.toUpperCase(Locale.ROOT)); }
 
+  public boolean requiresServerRestart() {
+    return isEnvironmentSetting() || key.equals("nativeProcessingMode") || key.equals("logLevel");
+  }
+
   public boolean isPath() { return type == Kind.FILE || type == Kind.DIR; }
 
   public String error(String value) { return validator.apply(value); }

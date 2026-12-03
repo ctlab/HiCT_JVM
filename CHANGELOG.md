@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Size Launcher Settings to the display and explain changed, locked and restart-required settings.
+
 - Explain which selected contigs are hidden at the current zoom in the map, ruler and plot dialogs.
 
 - Mark disrupted sequence search hits and hits near edited joins with an explanation on hover.

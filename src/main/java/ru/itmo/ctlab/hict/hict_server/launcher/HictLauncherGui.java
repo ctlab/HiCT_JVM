@@ -91,6 +91,7 @@ import java.awt.Color;
 import java.awt.Component;
 import java.awt.Cursor;
 import java.awt.Desktop;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Image;
@@ -888,6 +889,10 @@ public final class HictLauncherGui {
     }
 
     private void requestStop(boolean close) {
+      requestStop(close, false);
+    }
+
+    private void requestStop(boolean close, boolean restart) {
       if (!isProcessAlive()) {
         if (close) shutdownAndClose();
         return;
@@ -902,13 +907,19 @@ public final class HictLauncherGui {
           }
           boolean pendingEdits = (session == SessionStatus.EMPTY ? this.sessionStatus : session).pendingEdits();
           if (pendingEdits && JOptionPane.showConfirmDialog(this.frame,
-            "Stop HiCT? Unsaved assembly edits are kept in the session history.",
-            "Stop HiCT", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return;
+            restart ? "Restart HiCT? Unsaved assembly edits are kept in the session history."
+                    : "Stop HiCT? Unsaved assembly edits are kept in the session history.",
+            restart ? "Restart HiCT" : "Stop HiCT", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) return;
           if (close) shutdownAndClose();
           else {
             this.stopRequested = true;
             updateStatusLabels(this.runningReady);
-            stopHiCTInBackground(false);
+            if (restart) {
+              this.backgroundExecutor.submit(() -> {
+                stopHiCT();
+                if (!process.isAlive()) SwingUtilities.invokeLater(this::startHiCT);
+              });
+            } else stopHiCTInBackground(false);
           }
         });
       });
@@ -930,6 +941,9 @@ public final class HictLauncherGui {
       dialog.getRootPane().setDefaultButton(panel.saveButton());
       dialog.addWindowListener(new WindowAdapter() {
         @Override public void windowClosed(WindowEvent event) {
+          settings.setProperty("settingsWindowWidth", Integer.toString(dialog.getWidth()));
+          settings.setProperty("settingsWindowHeight", Integer.toString(dialog.getHeight()));
+          saveSettings();
           previewLauncherSize = null;
           fitMainWindow(false);
         }
@@ -946,9 +960,20 @@ public final class HictLauncherGui {
           if (choice == 1) dialog.dispose();
         }
       });
-      LauncherSizing.fitEm(dialog, this.frame, 46, preferredLauncherSize(), true);
+      LauncherSizing.fitSettings(dialog, this.frame, preferredLauncherSize(), true, rememberedSettingsSize(),
+        panel::preferredWindowContents);
       panel.showScaleFallback(LauncherSizing.currentSize() + .01f < preferredLauncherSize());
       dialog.setVisible(true);
+    }
+
+    private Dimension rememberedSettingsSize() {
+      try {
+        int width = Integer.parseInt(settings.getProperty("settingsWindowWidth", "0"));
+        int height = Integer.parseInt(settings.getProperty("settingsWindowHeight", "0"));
+        return width > 0 && height > 0 ? new Dimension(width, height) : null;
+      } catch (NumberFormatException invalid) {
+        return null;
+      }
     }
 
     SettingsPanel createSettingsPanel(Runnable close) {
@@ -970,14 +995,16 @@ public final class HictLauncherGui {
       return new SettingsPanel(new SettingsPanel.Context(defaults, current, environment, settingChoices(),
         this.toolVersionProbe, this::bundledTool, port -> isProcessAlive() && port == parsePort() ? null
           : checkPortBindable(getFieldValue("HICT_BIND_HOST"), port),
-        actions, draft -> applySettings(draft, current, close), close, this::previewSize));
+        actions, draft -> applySettings(draft, current, close), close, this::previewSize, this::isProcessAlive,
+        draft -> { if (applySettings(draft, current, close)) requestStop(false, true); }));
     }
 
     private void previewSize(String value) {
       this.previewLauncherSize = LauncherSizing.Size.fromSetting(value).factor();
       fitMainWindow(false);
       if (this.settingsWindow != null && this.settingsWindow.getContentPane() instanceof SettingsPanel panel) {
-        LauncherSizing.fitEm(this.settingsWindow, this.frame, 46, preferredLauncherSize(), false);
+        LauncherSizing.fitSettings(this.settingsWindow, this.frame, preferredLauncherSize(), false,
+          this.settingsWindow.getSize(), panel::preferredWindowContents);
         panel.showScaleFallback(LauncherSizing.currentSize() + .01f < preferredLauncherSize());
       }
     }
@@ -985,15 +1012,15 @@ public final class HictLauncherGui {
     private Map<String, List<Choice>> settingChoices() {
       var options = new LinkedHashMap<String, List<Choice>>();
       options.put("browserMode", java.util.Arrays.stream(BrowserMode.values()).filter(this::hasBrowserMode)
-        .map(mode -> new Choice(mode.wireName, mode == BrowserMode.TAURI ? "HiCT window (recommended)" : mode.label)).toList());
+        .map(mode -> new Choice(mode.wireName, mode == BrowserMode.TAURI ? "HiCT window" : mode.label)).toList());
       options.put("theme", List.of(new Choice("system", "System"), new Choice("light", "Light"),
         new Choice("dark", "Dark")));
       options.put("launcherSize", java.util.Arrays.stream(LauncherSizing.Size.values())
         .map(size -> new Choice(size.value(), size.label())).toList());
       options.put("updateChannel", List.of(new Choice("stable", "Stable (recommended)"),
         new Choice("development", "Development")));
-      options.put(TlsTrust.ENVIRONMENT_KEY, java.util.Arrays.stream(TlsTrust.Mode.values())
-        .map(mode -> new Choice(mode.value(), mode.label())).toList());
+      options.put(TlsTrust.ENVIRONMENT_KEY, List.of(new Choice("system", "System"), new Choice("bundled", "Built-in"),
+        new Choice(TlsTrust.Mode.INSECURE.value(), TlsTrust.Mode.INSECURE.label())));
       options.put("logLevel", List.of(new Choice("WARN", "Errors only"), new Choice("INFO", "Normal"), new Choice("DEBUG", "Detailed"), new Choice("TRACE", "Debug")));
       var nativeChoices = new ArrayList<Choice>();
       nativeChoices.add(new Choice("auto", "Fastest available — " + resolveInitialNativeProcessingMode().label));
@@ -1027,7 +1054,7 @@ public final class HictLauncherGui {
       return firstNonBlank(System.getenv(SettingsCatalog.environmentKey(key)));
     }
 
-    private void applySettings(Map<String, String> draft, Map<String, String> initial, Runnable close) {
+    private boolean applySettings(Map<String, String> draft, Map<String, String> initial, Runnable close) {
       String trustKey = TlsTrust.ENVIRONMENT_KEY;
       String trust = draft.get(trustKey);
       if (environmentValue(trustKey) == null && !java.util.Objects.equals(trust, initial.get(trustKey))
@@ -1036,7 +1063,7 @@ public final class HictLauncherGui {
             "HiCT cannot verify which server it connects to in this mode.\n"
               + "Someone on the network could read or change downloads. This setting is separate from update signatures.",
             "Turn off certificate verification?", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
-            null, new String[]{"Cancel", "Turn off verification"}, "Cancel") != 1) return;
+            null, new String[]{"Cancel", "Turn off verification"}, "Cancel") != 1) return false;
       String signatures = "verifyUpdateSignatures";
       if ("true".equals(initial.get(signatures)) && "false".equals(draft.get(signatures))
           && JOptionPane.showOptionDialog(this.settingsWindow,
@@ -1044,7 +1071,7 @@ public final class HictLauncherGui {
               + "Updates will still require verified HTTPS and SHA-256 checks.\n"
               + "The installer will still verify the package signature and its signing keys.",
             "Turn off update signature verification?", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
-            null, new String[]{"Cancel", "Turn off verification"}, "Cancel") != 1) return;
+            null, new String[]{"Cancel", "Turn off verification"}, "Cancel") != 1) return false;
       for (var descriptor : SettingsCatalog.descriptors()) {
         String key = descriptor.key();
         String value = draft.get(key);
@@ -1081,6 +1108,7 @@ public final class HictLauncherGui {
       appendLauncherLog("Settings saved.");
       close.run();
       fitMainWindow(false);
+      return true;
     }
 
     private void resetWebUi() {
