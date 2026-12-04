@@ -468,6 +468,52 @@ fun downloadFile(name: String, url: String, priorMismatch: Boolean = false): Fil
   }
 }
 
+fun prepareCisdBaseRepository(): File {
+  val repository = (gradle.startParameter.projectCacheDir ?: file(".gradle")).resolve("cisd-base")
+  val module = repository.resolve("cisd/base/18.09.0")
+  val artifact = module.resolve("base-18.09.0.jar")
+  val digest = "c73d01ffb427e5b7008003b4eaf9303c1febd883100bf81752ba71f41c701148"
+  val source = "https://raw.githubusercontent.com/AxisAlexNT/jhdf5-with-plugins-configuration-snapshot/" +
+    "20a16d40d71a188042fce57254dc9b59f7baf7e8/libs/prod/sis-base-18.09.0.jar"
+  Files.createDirectories(module.toPath())
+  val lock = module.resolve(".download.lock")
+  synchronized(lock.canonicalPath.intern()) {
+    FileChannel.open(lock.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+      channel.lock().use {
+        if (gradle.startParameter.isOffline && (!artifact.isFile || jhdf5Sha256(artifact) != digest)) {
+          throw GradleException("Run Gradle online once to download the pinned cisd:base:18.09.0 dependency.")
+        }
+        fetchJhdf5File(artifact.name, source, artifact, digest, priorMismatch = false)
+          ?: throw GradleException("Could not download the pinned cisd:base:18.09.0 dependency from $source")
+        // Keep the Maven coordinate and the two dependency edges from the upstream POM.
+        val pom = module.resolve("base-18.09.0.pom")
+        val metadata = """
+          <project xmlns="http://maven.apache.org/POM/4.0.0">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>cisd</groupId>
+            <artifactId>base</artifactId>
+            <version>18.09.0</version>
+            <dependencies>
+              <dependency><groupId>commons-io</groupId><artifactId>commons-io</artifactId><version>2.7</version></dependency>
+              <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.10</version></dependency>
+            </dependencies>
+          </project>
+        """.trimIndent()
+        if (!pom.isFile || pom.readText() != metadata) pom.writeText(metadata)
+      }
+    }
+  }
+  return repository
+}
+
+val cisdBaseRepository = prepareCisdBaseRepository()
+repositories {
+  exclusiveContent {
+    forRepository { maven { url = uri(cisdBaseRepository) } }
+    filter { includeVersion("cisd", "base", "18.09.0") }
+  }
+}
+
 fun resolveJhdf5Input(path: File, artifactName: String, downloadUrl: String): File {
   if (unpinnedLocalJhdf5 || jhdf5Sha256(path) == jhdf5Pin(artifactName)) return path
   if (jhdf5SourceMode == "local") throw jhdf5Mismatch(artifactName)
@@ -655,7 +701,6 @@ dependencies {
   }
 
 
-  // https://mvnrepository.com/artifact/cisd/base
   implementation("cisd:base:18.09.0")
   implementation("org.jetbrains:annotations:24.0.0")
 

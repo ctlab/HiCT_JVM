@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resolve the same locked CISD Base dependency from a checksum-pinned JHDF5 source revision when building release packages.
+
 - Measure the Launcher's initial bounds before creating its native window, keeping it within the active display's work area.
 
 - Test clean and edited desktop window close through the wrapper's own startup and verify that both leave the exact live session open.
