@@ -1530,7 +1530,8 @@ jobs:
               }
             }
             function Assert-BuildIdentity($launcher) {
-              $lines = & $launcher --version
+              # Keep the GUI-subsystem EXE in a foreground pipeline so PowerShell waits for Java.
+              $lines = & $launcher --version 2>&1 | ForEach-Object { $_.ToString() }
               Assert-BuildLines $launcher $LASTEXITCODE $lines
             }
             function Assert-NativeConversion($launcher, $label) {
@@ -1545,12 +1546,12 @@ jobs:
                 }
                 $outputMap = Join-Path $workspace "$label converted Δ.hict.hdf5"
                 # The tiny Java fixture exercises direct HDF5 I/O. The native-tool gate above supplies a hictk-built Cooler.
-                & $launcher convert mcool-to-hict --input $inputMap --output $outputMap --no-build-resolution-pyramid --no-balance-input-coolers --chunk-size 64 --parallelism 1
+                & $launcher convert mcool-to-hict --input $inputMap --output $outputMap --no-build-resolution-pyramid --no-balance-input-coolers --chunk-size 64 --parallelism 1 | Write-Host
                 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $outputMap)) {
                   throw "The $label launcher could not convert the fixture with redirected temp."
                 }
                 $roundTrip = Join-Path $workspace "$label reopened 測試.mcool"
-                & $launcher convert hict-to-mcool --input $outputMap --output $roundTrip --export-mode INTERNAL --chunk-size 64 --parallelism 1
+                & $launcher convert hict-to-mcool --input $outputMap --output $roundTrip --export-mode INTERNAL --chunk-size 64 --parallelism 1 | Write-Host
                 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $roundTrip)) {
                   throw "The $label launcher could not reopen the converted fixture."
                 }
@@ -1570,8 +1571,9 @@ jobs:
                 try {
                   for ($i = 1; $i -le 2; $i++) {
                     $log = Join-Path $workspace "cold-start-$i.log"
-                    $process = Start-Process -FilePath $exe -ArgumentList "--version" -NoNewWindow -PassThru -RedirectStandardOutput $log
-                    $coldStarts += @{ Process = $process; Log = $log }
+                    $errors = Join-Path $workspace "cold-start-$i.stderr.log"
+                    $process = Start-Process -FilePath $exe -ArgumentList "--version" -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError $errors
+                    $coldStarts += @{ Process = $process; Log = $log; Errors = $errors }
                   }
                   foreach ($start in $coldStarts) {
                     if (-not $start.Process.WaitForExit(240000)) {
@@ -1581,13 +1583,17 @@ jobs:
                   }
                 } finally {
                   foreach ($start in $coldStarts) {
-                    if (-not $start.Process.HasExited) { $start.Process.Kill($true) }
+                    if (-not $start.Process.HasExited) {
+                      $start.Process.Kill($true)
+                      $start.Process.WaitForExit()
+                    }
+                    Get-Content -LiteralPath $start.Errors | Write-Host
                     $start.Process.Dispose()
                   }
                 }
               }
               Assert-BuildIdentity $exe
-              & $exe verify-update-keyring
+              & $exe verify-update-keyring | Write-Host
               if ($LASTEXITCODE -ne 0) { throw "The extracted EXE keyring did not verify." }
               Assert-NativeConversion $exe "EXE"
             }
@@ -1597,14 +1603,18 @@ jobs:
             $launcher = Get-ChildItem -LiteralPath $zipRoot -Recurse -Filter "HiCT.cmd" | Select-Object -First 1
             if (-not $launcher) { throw "The Windows ZIP does not contain HiCT.cmd." }
             Assert-BuildIdentity $launcher.FullName
-            & $launcher.FullName verify-update-keyring
+            & $launcher.FullName verify-update-keyring | Write-Host
             if ($LASTEXITCODE -ne 0) { throw "The extracted ZIP keyring did not verify." }
             Assert-NativeConversion $launcher.FullName "ZIP"
             if ((Test-Path -LiteralPath $exe) -and $env:HICT_WINDOWS_EXE_MODE -eq "custom") {
               .\scripts\portable\check_windows_standard_user.ps1 -Workspace $workspace -ZipLauncher $launcher.FullName -Exe $exe -Version $version
             }
           } finally {
-            Remove-Item -Recurse -Force -LiteralPath $workspace
+            try {
+              Remove-Item -Recurse -Force -LiteralPath $workspace -ErrorAction Stop
+            } catch {
+              Write-Warning "Could not remove the disposable package test directory: $_"
+            }
           }
 
       - name: Stop Gradle daemons

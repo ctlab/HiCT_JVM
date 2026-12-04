@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wait for each Windows portable and installed package command to finish before checking its exit status and removing the test runtime.
+
 - Resolve the same locked CISD Base dependency from a checksum-pinned JHDF5 source revision when building release packages.
 
 - Measure the Launcher's initial bounds before creating its native window, keeping it within the active display's work area.

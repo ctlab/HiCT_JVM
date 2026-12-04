@@ -73,9 +73,11 @@ try {
   if (Test-Path -LiteralPath $writeProbe) { throw "The input data directory must be read-only for this test user." }
   $inputMap = Join-Path $config.Data "tiny-primary.mcool"
   $startHash = (Get-FileHash -LiteralPath $inputMap -Algorithm SHA256).Hash
+  # A Windows GUI-subsystem command at the end of a pipeline can run in the background.
+  # Pipe each Launcher command so its exit status and output belong to this invocation.
   foreach ($package in @(@{ Name = "EXE"; Path = $config.Exe }, @{ Name = "ZIP"; Path = $config.Zip })) {
     $launcher = $package.Path
-    $version = & $launcher --version
+    $version = & $launcher --version | ForEach-Object { $_ }
     if ($LASTEXITCODE -ne 0 -or "HiCT $($config.Version)" -notin $version) { throw "Unexpected $($package.Name) version." }
     & $launcher check-toolchains --require-hdf5-native 2>&1 | Tee-Object -Variable nativeLog
     if ($LASTEXITCODE -ne 0) { throw "HDF5 failed under the standard account." }
@@ -83,12 +85,12 @@ try {
       throw "The $($package.Name) launcher did not load the installed JHDF5 DLLs under the standard account."
     }
     $outputMap = Join-Path $config.Work "$($package.Name) matrix Δ.hict.hdf5"
-    & $launcher convert mcool-to-hict --input $inputMap --output $outputMap --no-build-resolution-pyramid --no-balance-input-coolers --chunk-size 64 --parallelism 1
+    & $launcher convert mcool-to-hict --input $inputMap --output $outputMap --no-build-resolution-pyramid --no-balance-input-coolers --chunk-size 64 --parallelism 1 | Write-Host
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $outputMap -PathType Leaf)) {
       throw "$($package.Name) failed to create the exact Unicode output path under the standard account."
     }
     $reopened = Join-Path $config.Work "$($package.Name) reopened.mcool"
-    & $launcher convert hict-to-mcool --input $outputMap --output $reopened --export-mode INTERNAL --chunk-size 64 --parallelism 1
+    & $launcher convert hict-to-mcool --input $outputMap --output $reopened --export-mode INTERNAL --chunk-size 64 --parallelism 1 | Write-Host
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $reopened)) { throw "Cannot reopen the converted matrix." }
     if ((Get-FileHash -LiteralPath $inputMap -Algorithm SHA256).Hash -ne $startHash) { throw "Input matrix changed." }
   }
@@ -102,13 +104,13 @@ try {
   $startMenu = Join-Path ([Environment]::GetFolderPath("Programs", "DoNotVerify")) "HiCT.lnk"
   Write-Host "Expecting standard-user shortcuts at $desktop and $startMenu."
   $dataFilesBefore = @(Get-ChildItem -LiteralPath $config.Data -Recurse -Force | Select-Object -ExpandProperty FullName)
-  & $config.Exe --install --data $config.Data
+  & $config.Exe --install --data $config.Data | Write-Host
   if ($LASTEXITCODE -ne 0) { throw "Standard-user installation failed." }
   $root = Join-Path $env:LOCALAPPDATA "Programs\HiCT"
   $starter = Join-Path $root "HiCT.exe"
   foreach ($mode in @(@{ Name = "portable-exe"; Path = $config.Exe; Suffix = "-windows-x86_64.exe" },
                        @{ Name = "installed"; Path = $starter; Suffix = "-windows-x86_64-portable.zip" })) {
-    $lines = & $mode.Path check-update --channel DEVELOPMENT
+    $lines = & $mode.Path check-update --channel DEVELOPMENT | ForEach-Object { $_ }
     $exitCode = $LASTEXITCODE
     $lines | Write-Host
     $status = $lines | Where-Object { $_ -match '^\{"current":' } | Select-Object -Last 1 | ConvertFrom-Json
@@ -138,7 +140,7 @@ try {
       throw "The expected HiCT taskbar identity is missing from $shortcut."
     }
   }
-  $resolved = & $starter --dry-run
+  $resolved = & $starter --dry-run | ForEach-Object { $_ }
   if ($LASTEXITCODE -ne 0 -or $resolved -ne (Join-Path $root "versions\$($config.Version)\bin\hict-cli.exe")) {
     throw "The installed starter did not resolve the current version."
   }
@@ -148,7 +150,7 @@ try {
   if ($longProbe.Length -le 260 -or -not [IO.File]::Exists($longProbe)) {
     throw "The long Windows cleanup path was not created."
   }
-  & $starter uninstall --yes
+  & $starter uninstall --yes | Write-Host
   if ($LASTEXITCODE -ne 0) { throw "Standard-user uninstall failed." }
   $deadline = [DateTime]::UtcNow.AddSeconds(20)
   while ((Test-Path -LiteralPath $root) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
