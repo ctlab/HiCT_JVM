@@ -224,6 +224,7 @@ public class TileHandlersHolder extends HandlersHolder {
             );
           }
           map.put("TileStatisticHolder", TileStatisticHolder.resetRangesKeepingVersion(stats, chunkedFile.getResolutions().length));
+          SourceRegistry.get(map).ordered().forEach(SourceRegistry.SourceHandle::invalidateStyle);
           scheduler.bumpGeneration(RequestTaskScheduler.CancellationDomain.TILE);
           final var visualizationOptionsWrapper = ((ShareableWrappers.SimpleVisualizationOptionsWrapper) (map.get("visualizationOptions")));
           if (visualizationOptionsWrapper == null) {
@@ -410,7 +411,7 @@ public class TileHandlersHolder extends HandlersHolder {
             final var renderer = updated.customLayerOutput(layer.id());
             if (renderer != null) validatePipelineResources(renderer, map);
             map.put(RenderPipelineConfig.LOCAL_MAP_KEY, new ShareableWrappers.RenderPipelineConfigWrapper(updated));
-            layer.invalidate();
+            layer.invalidateStyle();
             registry.invalidateComparisonsUsing(layer);
             return describePipeline(updated, map);
           }
@@ -451,6 +452,7 @@ public class TileHandlersHolder extends HandlersHolder {
               )
             );
           }
+          SourceRegistry.get(map).ordered().forEach(SourceRegistry.SourceHandle::invalidateStyle);
           scheduler.bumpGeneration(RequestTaskScheduler.CancellationDomain.TILE);
           return requestBody.containsKey("layerOutputs") ? describePipeline(config, map) : config.toJson();
         },
@@ -488,6 +490,7 @@ public class TileHandlersHolder extends HandlersHolder {
               )
             );
           }
+          SourceRegistry.get(map).ordered().forEach(SourceRegistry.SourceHandle::invalidateStyle);
           scheduler.bumpGeneration(RequestTaskScheduler.CancellationDomain.TILE);
           return config.toJson();
         },

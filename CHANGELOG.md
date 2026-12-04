@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh colour changes when an older workspace resumes and offer a reload if it loses its connection.
+
 - Publish signed one-line installers at the Development download URLs and verify the documented commands on each supported platform.
 
 - Keep letter-scale alignment lines within each scaffold while allowing lines across contig joins in a scaffold.

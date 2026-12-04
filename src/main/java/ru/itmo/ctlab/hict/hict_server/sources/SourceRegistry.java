@@ -115,6 +115,10 @@ public final class SourceRegistry implements Shareable {
 
     public synchronized void setVisualization(SimpleVisualizationOptions next) {
       visualization = next;
+      invalidateStyle();
+    }
+
+    public synchronized void invalidateStyle() {
       visualizationVersion = ++version;
     }
 
