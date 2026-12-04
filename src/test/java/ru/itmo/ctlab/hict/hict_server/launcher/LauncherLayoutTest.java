@@ -446,6 +446,9 @@ final class LauncherLayoutTest {
     layoutUpdateProgress(panel, width);
     assertTrue(hasUpdateState(panel, "Downloading · Failed"));
     assertTrue(hasUpdateState(panel, "Size and SHA-256 · Waiting"));
+    assertUpdateIcon(panel, "Verifying update information · Done", "Done");
+    assertUpdateIcon(panel, "Downloading · Failed", "Failed");
+    assertUpdateIcon(panel, "Size and SHA-256 · Waiting", "Waiting");
     var capture = size == LauncherSizing.Size.LARGE && workArea[0] == 1920 && (scale == 1 || scale == 1.5);
     String name = theme.name().toLowerCase(java.util.Locale.ROOT) + "-" + (int) (scale * 100);
     if (capture) capture(panel, report.resolve("update-D2-" + name + ".png"));
@@ -459,6 +462,7 @@ final class LauncherLayoutTest {
     layoutUpdateProgress(panel, width);
     assertTrue(hasUpdateState(panel, "Unpacking · Running"));
     assertTrue(hasUpdateState(panel, "Size and SHA-256 · Done"));
+    assertUpdateIcon(panel, "Unpacking · Running", "Running");
     assertTrue(components(panel, javax.swing.JProgressBar.class).stream().anyMatch(bar -> bar.isVisible()
       && "Unpacking".equals(bar.getAccessibleContext().getAccessibleName()) && bar.getHeight() > 0));
     assertTrue(components(panel, WrappedText.class).stream().anyMatch(text -> fingerprint.equals(text.getText())));
@@ -476,6 +480,18 @@ final class LauncherLayoutTest {
   private static boolean hasUpdateState(JPanel panel, String state) {
     return components(panel, JPanel.class).stream()
       .anyMatch(row -> state.equals(row.getAccessibleContext().getAccessibleName()));
+  }
+
+  private static void assertUpdateIcon(JPanel panel, String rowState, String iconState) {
+    var row = components(panel, JPanel.class).stream()
+      .filter(candidate -> rowState.equals(candidate.getAccessibleContext().getAccessibleName()))
+      .findFirst().orElseThrow();
+    var icon = components(row, JLabel.class).stream()
+      .filter(candidate -> iconState.equals(candidate.getAccessibleContext().getAccessibleName()))
+      .findFirst().orElseThrow();
+    assertTrue(icon.getIcon() != null && icon.getText().isEmpty(), rowState + " should have a drawn status icon");
+    assertTrue(icon.getWidth() >= icon.getIcon().getIconWidth()
+      && icon.getHeight() >= icon.getIcon().getIconHeight(), rowState + " should fit its status icon");
   }
 
   private static void layoutUpdateProgress(JPanel panel, int width) {
@@ -798,7 +814,8 @@ final class LauncherLayoutTest {
       if (child instanceof JLabel label && label.getText() != null && !label.getText().startsWith("<html>")) {
         FontMetrics metrics = label.getFontMetrics(label.getFont());
         int contentWidth = label.getWidth() - label.getInsets().left - label.getInsets().right;
-        int iconWidth = label.getIcon() == null ? 0 : label.getIcon().getIconWidth() + label.getIconTextGap();
+        int iconWidth = label.getIcon() == null ? 0 : label.getIcon().getIconWidth()
+          + (label.getText().isEmpty() ? 0 : label.getIconTextGap());
         if (metrics.stringWidth(label.getText()) + iconWidth > contentWidth && label.getHeight() > 0) {
           throw new AssertionError("Label clipped at width " + contentWidth + " · " + label.getText());
         }

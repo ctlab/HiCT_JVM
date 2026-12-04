@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Draw updater step icons so the check mark and failure cross stay visible with the Windows system font.
+
 - Use the package's extracted toolchain for converter release checks, matching the Launcher and avoiding repeated extraction in converter children.
 
 - Wait for each Windows portable and installed package command to finish before checking its exit status and removing the test runtime.

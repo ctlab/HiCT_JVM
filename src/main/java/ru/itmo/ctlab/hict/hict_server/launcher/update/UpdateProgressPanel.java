@@ -1,5 +1,6 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.update;
 
+import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherIcon;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.LauncherSizing;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.ScrollableWidthPanel;
 import ru.itmo.ctlab.hict.hict_server.launcher.ui.WrappedText;
@@ -35,12 +36,13 @@ public final class UpdateProgressPanel extends ScrollableWidthPanel {
   }
 
   private enum State {
-    WAITING("○", "Waiting"), RUNNING("", "Running"), DONE("✓", "Done"), FAILED("✕", "Failed");
+    WAITING(LauncherIcon.CIRCLE, "Waiting"), RUNNING(new Spinner(), "Running"),
+    DONE(LauncherIcon.CHECK, "Done"), FAILED(LauncherIcon.CROSS, "Failed");
 
-    final String icon;
+    final Icon icon;
     final String label;
 
-    State(String icon, String label) {
+    State(Icon icon, String label) {
       this.icon = icon;
       this.label = label;
     }
@@ -188,8 +190,7 @@ public final class UpdateProgressPanel extends ScrollableWidthPanel {
 
     void state(State value) {
       state = value;
-      icon.setText(value.icon);
-      icon.setIcon(value == State.RUNNING ? new Spinner() : null);
+      icon.setIcon(value.icon);
       icon.getAccessibleContext().setAccessibleName(value.label);
       String color = switch (value) {
         case DONE -> "HiCT.success";
