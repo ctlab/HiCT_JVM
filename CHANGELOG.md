@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep letter-scale alignment lines within each scaffold while allowing lines across contig joins in a scaffold.
+
 - Unpack portable installers into versioned subfolders, explain failures with recovery steps, and keep verified packages when extraction fails.
 
 - Wait for the Windows portable EXE in the post-upload smoke check and report its actual exit code and diagnostics.

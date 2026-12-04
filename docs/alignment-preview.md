@@ -18,7 +18,11 @@ fitted scale; letter detail appears only when letters fit at that scale.
 `/sequence/alignment_detail` freezes the selected assembly/FASTA windows under
 the history guard and runs the bundled minimap2-compatible aligner. Both windows
 are bounded to 4096 bases. A finished result contains every reported extended
-CIGAR alignment, with an alignment ID on each segment. The backend already read
+CIGAR alignment, with an alignment ID on each segment. Each scaffold contributes
+its own FASTA record, and an unplaced contig contributes a separate record.
+Contigs grouped into the same scaffold can align across their join. For padded
+sequence windows, records retain their offsets on the padded ruler. Grouping
+and ungrouping refresh the alignment cache. The backend already read
 all PAF lines before this increment: the advisor's CT example was lost by the
 old seeding/score settings, rather than a first-record-only parser.
 

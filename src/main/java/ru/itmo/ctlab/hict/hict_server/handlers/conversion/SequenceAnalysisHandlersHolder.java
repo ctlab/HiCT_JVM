@@ -12,6 +12,7 @@ import io.vertx.ext.web.handler.HttpException;
 import ru.itmo.ctlab.hict.hict_library.assembly.*;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.converters.FastaOnlyAssembly;
+import ru.itmo.ctlab.hict.hict_library.trees.ScaffoldTree;
 import ru.itmo.ctlab.hict.hict_library.util.ProcessingThreads;
 import ru.itmo.ctlab.hict.hict_library.util.SequenceProcessingThreads;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
@@ -257,8 +258,9 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     });
   }
 
-  private record AlignmentKey(String assembly, Path fasta, Stamp stamp, AlignmentDetailRequestDTO window,
-                              String rows, String columns) { }
+  private record AlignmentKey(String assembly, ScaffoldTree.Node scaffoldLayout, Path fasta, Stamp stamp,
+                              AlignmentDetailRequestDTO window, AlignmentSequenceWindow rows,
+                              AlignmentSequenceWindow columns) { }
 
   private static JsonObject repeatStatus(Job job) {
     return job.statusJson().put("result", job.repeatPeriod);
@@ -352,25 +354,32 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     final var file = map.getChunkedFile();
     final var fasta = linked.getPath().toRealPath();
     final var stamp = Stamp.read(fasta);
-    final var snapshot = request.sequenceScale() ? file.sequenceDisplayAxis().sequence() : AssemblySequenceSnapshot.capture(file);
-    final String rows, columns, coordinateSystem;
+    final var axis = request.sequenceScale() ? file.sequenceDisplayAxis() : null;
+    final var snapshot = axis != null ? axis.sequence() : AssemblySequenceSnapshot.capture(file);
+    final var scaffolds = file.getScaffoldTree();
+    final var layout = scaffolds.snapshot().root();
+    final AlignmentSequenceWindow rows, columns;
+    final String coordinateSystem;
     try {
       var processor = file.getFastaProcessor();
-      if (request.sequenceScale()) {
-        rows = processor.readRegion(fasta, request.rowStart(), request.rowEnd(), snapshot);
-        columns = processor.readRegion(fasta, request.columnStart(), request.columnEnd(), snapshot);
+      if (axis != null) {
+        rows = AlignmentSequenceWindow.visible(request.rowStart(), request.rowEnd(),
+          processor.readRegion(fasta, request.rowStart(), request.rowEnd(), snapshot), axis, scaffolds);
+        columns = AlignmentSequenceWindow.visible(request.columnStart(), request.columnEnd(),
+          processor.readRegion(fasta, request.columnStart(), request.columnEnd(), snapshot), axis, scaffolds);
         coordinateSystem = "VISIBLE_BP";
       } else {
         var row = processor.readTrackRegion(fasta, request.rowStart(), request.rowEnd(), request.includeGaps());
-        rows = row.sequence();
-        columns = processor.readTrackRegion(fasta, request.columnStart(), request.columnEnd(), request.includeGaps()).sequence();
+        rows = AlignmentSequenceWindow.projected(row, scaffolds);
+        columns = AlignmentSequenceWindow.projected(
+          processor.readTrackRegion(fasta, request.columnStart(), request.columnEnd(), request.includeGaps()), scaffolds);
         coordinateSystem = row.coordinateSystem();
       }
     } catch (IllegalArgumentException invalid) {
       throw new HttpException(400, invalid.getMessage());
     }
     stamp.check(fasta);
-    final var key = new AlignmentKey(snapshot.fingerprint(), fasta, stamp, request, rows, columns);
+    final var key = new AlignmentKey(snapshot.fingerprint(), layout, fasta, stamp, request, rows, columns);
     final var id = alignmentJobs.get(key);
     final var previous = id == null ? null : jobs.get(id);
     if (previous != null && previous.state.equals("finished")) return alignmentStatus(previous);
@@ -408,31 +417,33 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     try {
       job.checkCancelled();
       Files.createDirectory(job.directory);
-      Files.writeString(rowPath, ">row\n" + key.rows + "\n");
-      Files.writeString(colPath, ">column\n" + key.columns + "\n");
-      final var profile = AlignmentDetailProfile.forWindows(key.rows.length(), key.columns.length());
-      final var command = profile.command(aligner, rowPath, colPath);
-      job.toolCommand = String.join(" ", command);
+      final var profile = AlignmentDetailProfile.forWindows(key.rows.sequence().length(), key.columns.sequence().length());
       job.toolSha256 = sha256(aligner);
-      job.checkCancelled();
-      job.state = "running";
-      final var process = new ProcessBuilder(command).redirectError(errors.toFile()).start();
-      job.process = process;
       final var segments = new JsonArray();
       int alignments = 0;
-      try (var reader = process.inputReader()) {
-        for (String line; (line = reader.readLine()) != null; ) {
-          job.checkCancelled();
-          if (line.isBlank()) continue;
-          if (++alignments > MAX_ALIGNMENT_RECORDS || segments.size() >= MAX_ALIGNMENT_SEGMENTS) {
-            throw new IOException("The region contains too many alignments. Select a smaller interval.");
+      if (!key.rows.pieces().isEmpty() && !key.columns.pieces().isEmpty()) {
+        Files.writeString(rowPath, key.rows.fasta("row"));
+        Files.writeString(colPath, key.columns.fasta("column"));
+        final var command = profile.command(aligner, rowPath, colPath);
+        job.toolCommand = String.join(" ", command);
+        job.checkCancelled();
+        job.state = "running";
+        final var process = new ProcessBuilder(command).redirectError(errors.toFile()).start();
+        job.process = process;
+        try (var reader = process.inputReader()) {
+          for (String line; (line = reader.readLine()) != null; ) {
+            job.checkCancelled();
+            if (line.isBlank()) continue;
+            if (++alignments > MAX_ALIGNMENT_RECORDS || segments.size() >= MAX_ALIGNMENT_SEGMENTS) {
+              throw new IOException("The region contains too many alignments. Select a smaller interval.");
+            }
+            final var result = AlignmentSequenceWindow.parsePaf(line, key.rows, key.columns,
+              MAX_ALIGNMENT_SEGMENTS - segments.size());
+            for (var segment : result) segments.add(JsonObject.mapFrom(segment).put("alignment", alignments - 1));
           }
-          final var result = AlignmentDetail.parsePaf(line, key.rows, key.columns, key.window.rowStart(),
-            key.window.columnStart(), MAX_ALIGNMENT_SEGMENTS - segments.size());
-          for (var segment : result) segments.add(JsonObject.mapFrom(segment).put("alignment", alignments - 1));
         }
+        if (process.waitFor() != 0) throw new IOException("The bundled aligner could not calculate alignment detail");
       }
-      if (process.waitFor() != 0) throw new IOException("The bundled aligner could not calculate alignment detail");
       job.checkCancelled();
       job.hits = alignments;
       job.fragments = segments.size();
@@ -443,7 +454,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
         .put("columnStart", key.window.columnStart()).put("columnEnd", key.window.columnEnd())
         .put("snapshot", job.snapshotId)
         .put("aligner", aligner.getFileName().toString()).put("alignerSha256", job.toolSha256)
-        .put("rowSha256", sequenceSha256(key.rows)).put("columnSha256", sequenceSha256(key.columns))
+        .put("rowSha256", sequenceSha256(key.rows.sequence())).put("columnSha256", sequenceSha256(key.columns.sequence()))
         .put("message", alignments == 0 ? "No alignment found in the selected intervals" : null);
     } catch (Exception failure) {
       terminal = job.cancelled.get() || failure instanceof InterruptedException || failure instanceof CancellationException
