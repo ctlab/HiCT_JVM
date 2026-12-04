@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wait for the Windows portable EXE in the post-upload smoke check and report its actual exit code and diagnostics.
+
 - Draw updater step icons so the check mark and failure cross stay visible with the Windows system font.
 
 - Use the package's extracted toolchain for converter release checks, matching the Launcher and avoiding repeated extraction in converter children.

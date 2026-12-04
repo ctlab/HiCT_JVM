@@ -18,8 +18,9 @@ $previous = $PreviousTag.Substring('jvm-sfx-native-'.Length)
 $next = $NextTag.Substring('jvm-sfx-native-'.Length)
 
 function Invoke-HiCT([string]$Launcher, [string[]]$Arguments) {
-  $lines = & $Launcher @Arguments
-  $status = $LASTEXITCODE
+  $global:LASTEXITCODE = $null
+  $lines = & $Launcher @Arguments | ForEach-Object { $_ }
+  $status = $LASTEXITCODE ?? 1
   $lines | ForEach-Object { Write-Host $_ }
   if ($status -ne 0) { throw "$Launcher returned exit $status for $Arguments." }
   return $lines
