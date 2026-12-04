@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Drive the signed Windows Launcher's actual command line in the update test and retry Apple Silicon qualification after a GitHub API rate limit.
+
 - Inspect the Windows installer test folder after restoring its permissions to verify that failed unpacking left it empty.
 
 - Verify the documented installer commands and the signed installed and portable update through the previous Windows Launcher.

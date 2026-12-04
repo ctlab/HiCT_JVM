@@ -122,10 +122,17 @@ def windows_job(root, old_file, previous, successor, agent, mode):
         previous, expected_mode, "AVAILABLE", successor, "hict3-dev-A", target_name), offer
     (evidence / "signed-offer.json").write_text(json.dumps(offer, indent=2))
 
-    starter = subprocess.Popen([str(entry), "launcher"], env=env)
+    with (evidence / "predecessor-launch.log").open("wb") as log:
+        starter = subprocess.Popen([str(entry), "launcher"], env=env, stdout=log, stderr=subprocess.STDOUT)
     returned = None
     try:
-        old = wait(lambda: find_window(evidence, previous, "Button: Check now"), "the published predecessor window")
+        def predecessor_window():
+            if starter.poll() is not None:
+                log = (evidence / "predecessor-launch.log").read_text(encoding="utf-8", errors="replace")
+                raise RuntimeError(f"The predecessor Launcher exited with status {starter.returncode}\n{log}")
+            return find_window(evidence, previous, "Button: Check now")
+
+        old = wait(predecessor_window, "the published predecessor window")
         command(old, "click", "Check now")
         wait(lambda: f"HiCT {successor} is available" in state(old) and "Button: Update" in state(old),
              "the signed offer in the predecessor window")

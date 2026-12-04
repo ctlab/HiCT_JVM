@@ -29,7 +29,7 @@ public final class LauncherUpdateProbe {
   private record View(String text, Rectangle bounds, Rectangle updateBounds, int step) { }
 
   public static void premain(String evidence) {
-    if (!System.getProperty("sun.java.command", "").endsWith(" launcher")) return;
+    if (!launcherRequested()) return;
     Thread.ofPlatform().name("launcher-update-qa").daemon().start(() -> {
       var directory = Path.of(evidence).resolve(Long.toString(ProcessHandle.current().pid()));
       try {
@@ -41,6 +41,17 @@ public final class LauncherUpdateProbe {
         failure.printStackTrace();
       }
     });
+  }
+
+  private static boolean launcherRequested() {
+    if (!Boolean.getBoolean("hict.windows.launcher.argv")) {
+      return System.getProperty("sun.java.command", "").endsWith(" launcher");
+    }
+    // The signed Windows stub passes the CLI arguments as length-prefixed UTF-16.
+    var arguments = System.getenv("HICT_WINDOWS_LAUNCHER_ARGV");
+    var launcher = "launcher";
+    return arguments != null && arguments.length() > launcher.length()
+      && arguments.charAt(0) == launcher.length() + 1 && arguments.startsWith(launcher, 1);
   }
 
   private static void run(Path directory) throws Exception {

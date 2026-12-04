@@ -30,8 +30,10 @@ sh "$runfile" --install --data "$DATA_DIR" --no-dock
 starter="$HOME/Applications/HiCT.app/Contents/MacOS/HiCT"
 "$starter" --version | grep -Fx "HiCT $previous"
 
-for attempt in {1..12}; do
-  "$starter" check-update --channel DEVELOPMENT | tee "$scratch/offer.log"
+rate_limit_deadline=$((SECONDS + 720))
+attempt=1
+while :; do
+  "$starter" check-update --channel DEVELOPMENT | tee -a "$scratch/offer.log"
   offer=$(grep -F '{"current":' "$scratch/offer.log" | tail -1)
   jq -e --arg previous "$previous" '.current == $previous and .mode == "installed"' <<< "$offer" > /dev/null
   if jq -e --arg version "$next" --arg asset "HiCT-$next-darwin-arm64.run" \
@@ -39,11 +41,20 @@ for attempt in {1..12}; do
     <<< "$offer" > /dev/null; then
     break
   fi
+  if jq -e '.state == "RATE_LIMITED"' <<< "$offer" > /dev/null; then
+    if ((SECONDS >= rate_limit_deadline)); then
+      echo "GitHub rate-limited the signed $next update check for 12 minutes." >&2
+      exit 1
+    fi
+    sleep 30
+    continue
+  fi
   jq -e '.state == "CURRENT"' <<< "$offer" > /dev/null
   if [[ "$attempt" == 12 ]]; then
     echo "GitHub did not list the signed $next update." >&2
     exit 1
   fi
+  attempt=$((attempt + 1))
   sleep 5
 done
 
