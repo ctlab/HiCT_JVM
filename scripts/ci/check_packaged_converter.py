@@ -87,6 +87,12 @@ def server(root, evidence, java, jar, app, tool, label, scratch_native=False, *,
                AUTO_OPEN_BROWSER="false")
     if app:
         env["HICT_APP_HOME"] = str(app)
+    # Match the portable Launcher, which uses the extracted tools from its own package.
+    # Otherwise each conversion child can unpack the entire embedded sequence toolchain.
+    if toolchain_dir is None and tool is not None:
+        bundled_dir = tool.parent.parent
+        if (bundled_dir / "manifest.json").is_file():
+            toolchain_dir = bundled_dir
     if toolchain_dir is not None:
         env["HICT_TOOLCHAIN_DIR"] = str(toolchain_dir)
     if tool:
@@ -95,6 +101,8 @@ def server(root, evidence, java, jar, app, tool, label, scratch_native=False, *,
     if scratch_native:
         command.append("-Dhict.native.cache.dir=lock-test-native")
     with (evidence / f"{label}-server.log").open("w") as log:
+        if toolchain_dir is not None:
+            print(f"Using packaged toolchain directory: {toolchain_dir}", file=log, flush=True)
         child = subprocess.Popen(command + ["-jar", str(jar), "start-server"], cwd=root, env=env,
                                  stdout=log, stderr=subprocess.STDOUT)
         try:

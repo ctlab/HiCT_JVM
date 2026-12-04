@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the package's extracted toolchain for converter release checks, matching the Launcher and avoiding repeated extraction in converter children.
+
 - Wait for each Windows portable and installed package command to finish before checking its exit status and removing the test runtime.
 
 - Resolve the same locked CISD Base dependency from a checksum-pinned JHDF5 source revision when building release packages.
