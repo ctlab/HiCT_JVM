@@ -2914,12 +2914,12 @@ jobs:
   windows-published-updater:
     name: Published Windows updater round trip (${{ matrix.baseline }})
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling' || github.event.head_commit.message == 'Publish Launcher v2 and live visualization' || github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling' || github.event.head_commit.message == 'Publish Launcher v2 and live visualization' || github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release') }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part K Windows and autosave release' && '["stronghold", "R7", "R8"]' || github.event.head_commit.message == 'Qualify Part K Development release' && '["stronghold", "R7"]' || '["stronghold"]') }}
+        baseline: ${{ fromJSON((github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release') && '["stronghold", "R7", "R8"]' || github.event.head_commit.message == 'Qualify Part K Development release' && '["stronghold", "R7"]' || '["stronghold"]') }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -2958,10 +2958,46 @@ jobs:
           if (-not $marker.Success) { throw 'Missing signed predecessor release in the changelog.' }
           .\scripts\ci\check_published_windows_update.ps1 -PreviousTag $marker.Groups[1].Value -NextTag $env:HICT_NEXT_TAG -Workspace (Join-Path $env:RUNNER_TEMP 'hict-published-updater')
 
+  windows-published-gui-updater:
+    name: Published Windows Launcher GUI round trip (R9)
+    needs: [prepare-release, publish-release-assets]
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && github.event.head_commit.message == 'Qualify Part L Development release' }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise the actual R9 updater in installed and portable Launcher windows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HICT_NEXT_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+        shell: bash
+        run: |
+          previous_tag=$(sed -n 's/^<!-- R10 updater R9 baseline: \([^ ]*\) -->\r\{0,1\}$/\1/p' CHANGELOG.md)
+          python scripts/ci/check_published_windows_gui_update.py --previous-tag "$previous_tag" \
+            --next-tag "$HICT_NEXT_TAG" --workspace "$RUNNER_TEMP/hict-published-gui-updater"
+      - name: Upload live Launcher screenshots and update receipts
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-published-gui-updater-r9
+          path: ${{ runner.temp }}/hict-published-gui-updater/*/evidence/
+          if-no-files-found: error
+
   linux-published-updater:
     name: Published Linux updater round trip (${{ matrix.baseline }})
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -2969,7 +3005,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part K Windows and autosave release' && '["stronghold", "R7", "R8"]' || '["stronghold", "R7"]') }}
+        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part L Development release' && '["stronghold", "R7", "R8", "R9"]' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' && '["stronghold", "R7", "R8"]' || '["stronghold", "R7"]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -2987,6 +3023,7 @@ jobs:
           HICT_PROOF_BASELINE: ${{ matrix.baseline }}
         run: |
           case "$HICT_PROOF_BASELINE" in
+            R9) marker='R10 updater R9 baseline' ;;
             R8) marker='R9 updater R8 baseline' ;;
             R7) marker='R8 updater R7 baseline' ;;
             stronghold) marker='Windows updater proof baseline' ;;
@@ -3007,7 +3044,7 @@ jobs:
   macos-published-updater:
     name: Published Apple Silicon updater check
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release') }}
     runs-on: macos-latest
     timeout-minutes: 20
     permissions:

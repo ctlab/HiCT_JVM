@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify the documented installer commands and the signed installed and portable update through the previous Windows Launcher.
+
 - Refresh colour changes when an older workspace resumes and offer a reload if it loses its connection.
 
 - Publish signed one-line installers at the Development download URLs and verify the documented commands on each supported platform.
@@ -98,6 +100,7 @@
 <!-- Windows updater proof baseline: jvm-sfx-native-3.0.440-ci1-d19b912 -->
 <!-- R8 updater R7 baseline: jvm-sfx-native-3.0.483-ci1-0f8d0f3 -->
 <!-- R9 updater R8 baseline: jvm-sfx-native-3.0.496-ci1-37de13c -->
+<!-- R10 updater R9 baseline: jvm-sfx-native-3.0.524-ci1-e71b45f -->
 
 - Poll tile request counters directly so headless rendering cannot stall the live-colour regression wait.
 
