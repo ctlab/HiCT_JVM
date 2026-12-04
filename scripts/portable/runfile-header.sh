@@ -3,6 +3,13 @@ set -eu
 
 # @HICT_RUNFILE_FIELDS@
 
+fail() {
+  printf '%s\n' "$2" >&2
+  printf 'Technical detail: %s exited with code %s. Command: %s. Path: %s.\n' \
+    "$3" "$1" "$4" "$5" >&2
+  exit "$1"
+}
+
 notice() {
   printf '%s\n' "HiCT $APP_VERSION" "$APP_COPYRIGHT" \
     "MIT License. Third-party components keep their own licenses: $1/licenses/ and $1/licenses/THIRD_PARTY_LICENSES.md"
@@ -17,8 +24,8 @@ case $RUN_PLATFORM in
     link_count=0
     while [ -L "$self_path" ]; do
       link_count=$((link_count + 1))
-      [ "$link_count" -le 40 ] || exit 5
-      link=$(/usr/bin/readlink "$self_path") || exit 4
+      [ "$link_count" -le 40 ] || fail 5 'The HiCT shortcut points to itself. Open the downloaded package directly.' 'Read package path' readlink "$self_path"
+      link=$(/usr/bin/readlink "$self_path") || fail 4 'Could not find the HiCT package. Open the downloaded package directly.' 'Read package path' readlink "$self_path"
       case $link in
         /*) self_path=$link ;;
         *) self_path=${self_path%/*}/$link ;;
@@ -26,12 +33,14 @@ case $RUN_PLATFORM in
     done
     ;;
 esac
-self_dir=$(CDPATH= cd -P "${self_path%/*}/" && pwd -P)
+self_dir=$(CDPATH= cd -P "${self_path%/*}/" && pwd -P) ||
+  fail 4 'Could not open the package folder. Check that you can read it and try again.' 'Open package folder' cd "${self_path%/*}"
 
 usage() {
   printf '%s\n' \
     'HiCT portable launcher' \
     '' \
+    'Extraction creates the folder if needed and unpacks a versioned HiCT folder inside it.' \
     "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run [HiCT CLI args...]" \
     "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run toolbox hictk <hictk arguments...>" \
     "  ./HiCT-$APP_VERSION-$RUN_PLATFORM.run toolbox minimap2 <minimap2 arguments...>" \
@@ -59,15 +68,15 @@ case ${1:-} in
       darwin-*)
         root="$HOME/Library/Application Support/HiCT"
         if ! IFS= read -r version < "$root/current"; then
-          printf '%s\n' 'HiCT is not installed for this user.' >&2; exit 8
+          fail 8 'HiCT is not installed for this user.' 'Read installed version' read "$root/current"
         fi
-        case $version in ''|.*|*[!A-Za-z0-9._+-]*) exit 8 ;; esac
+        case $version in ''|.*|*[!A-Za-z0-9._+-]*) fail 8 'Could not read the installed version. Reinstall HiCT and try again.' 'Check installed version' read "$root/current" ;; esac
         exec "$root/versions/$version/bin/hict" uninstall "$@"
         ;;
       *)
         launcher="${XDG_DATA_HOME:-$HOME/.local/share}/hict/hict"
         if [ ! -x "$launcher" ]; then
-          printf '%s\n' 'HiCT is not installed for this user.' >&2; exit 8
+          fail 8 'HiCT is not installed for this user.' 'Find installed launcher' test "$launcher"
         fi
         exec "$launcher" uninstall "$@"
         ;;
@@ -75,8 +84,7 @@ case ${1:-} in
     ;;
   --hict-extract-only)
     if [ "$#" != 2 ] || [ -z "$2" ]; then
-      printf '%s\n' '--hict-extract-only requires a target directory.' >&2
-      exit 5
+      fail 5 '--hict-extract-only requires a target directory.' 'Read options' sh "$self_path"
     fi
     extract_only=1
     ;;
@@ -91,7 +99,7 @@ cleanup() {
   fi
 }
 trap cleanup 0
-trap 'exit 4' HUP INT TERM
+trap 'fail 4 "The installer was interrupted. Run the command again." "Unpack package" sh "$self_path"' HUP INT TERM
 
 can_execute_from_directory() {
   mkdir -p "$1" 2>/dev/null || return 1
@@ -119,20 +127,17 @@ prepare_cache() {
     fi
     printf 'WARNING: HiCT payload cache candidate is not executable, trying fallback: %s\n' "$candidate" >&2
   done
-  printf '%s\n' 'No executable HiCT payload cache directory is available. Check the .run directory, XDG cache, and /tmp.' >&2
-  exit 4
+  fail 4 'No executable HiCT payload cache directory is available. Check the .run directory, XDG cache, and /tmp.' 'Find executable cache' mkdir "$self_dir"
 }
 
 prepare_unpacker() {
   unpacker="$bootstrap_dir/hict-unpack"
   if ! dd if="$self_path" of="$unpacker" bs=4096 skip="$UNPACKER_SKIP" count="$UNPACKER_BLOCKS" 2>/dev/null ||
      ! chmod 0700 "$unpacker"; then
-    printf '%s\n' 'Cannot prepare the HiCT unpacker. Check that the cache directory is writable.' >&2
-    exit 4
+    fail 4 'Cannot prepare the HiCT unpacker. Check that the cache directory is writable.' 'Prepare unpacker' 'dd and chmod' "$unpacker"
   fi
   if ! "$unpacker" --self-test; then
-    printf '%s\n' 'The download is damaged (checksum mismatch). Download HiCT again.' >&2
-    exit 2
+    fail 2 'The download is damaged (checksum mismatch). Download HiCT again.' 'Check unpacker' 'hict-unpack --self-test' "$unpacker"
   fi
 }
 
@@ -141,19 +146,18 @@ darwin_payload_stream() {
 }
 
 darwin_damaged_download() {
-  printf '%s\n' 'The download is damaged (checksum mismatch). Download HiCT again.' >&2
-  exit 2
+  fail 2 'The download is damaged (checksum mismatch). Download HiCT again.' 'Verify package' shasum "$self_path"
 }
 
 extract_darwin() (
   destination=$1
   case $destination in
-    /|*/.|*/..) exit 5 ;;
+    /|*/.|*/..) fail 5 'Choose a folder for HiCT and run the command again.' 'Check extraction path' tar "$destination" ;;
   esac
   partial="$destination.partial"
-  mkdir "$partial" || exit 4
+  mkdir "$partial" || fail 4 'Could not create the portable folder. Check that you can write there and try again.' 'Create partial folder' mkdir "$partial"
   trap 'rm -rf "$partial"' 0
-  trap 'exit 4' HUP INT TERM
+  trap 'fail 4 "The installer was interrupted. Run the command again." "Unpack package" tar "$partial"' HUP INT TERM
   if [ -x /usr/bin/shasum ]; then
     checksum=$(darwin_payload_stream | /usr/bin/shasum -a 256) || darwin_damaged_download
     [ "${checksum%% *}" = "$PAYLOAD_SHA256" ] || darwin_damaged_download
@@ -161,18 +165,19 @@ extract_darwin() (
   # Continue through the tar end markers so libarchive checks the full CRC64 stream.
   darwin_payload_stream |
     /usr/bin/tar -xf - --options tar:read_concatenated_archives -C "$partial" ||
-    darwin_damaged_download
+    fail 4 'macOS could not unpack HiCT. Check the available space and folder permissions, then download HiCT again if the problem persists.' 'Unpack package' /usr/bin/tar "$partial"
   [ -x "$partial/$APP_PACKAGE_NAME/bin/hict" ] || darwin_damaged_download
   if [ -n "${2:-}" ]; then
-    printf '%s\n' "$PAYLOAD_SHA256" > "$partial/.payload.sha256" || exit 4
+    printf '%s\n' "$PAYLOAD_SHA256" > "$partial/.payload.sha256" ||
+      fail 4 'Could not finish unpacking HiCT. Check that you can write to the folder and try again.' 'Write package checksum' printf "$partial"
   fi
   if [ -L "$destination" ]; then
-    exit 4
+    fail 4 'Choose a different folder for HiCT and try again.' 'Check destination' test "$destination"
   fi
   if [ -e "$destination" ]; then
-    rmdir "$destination" || exit 4
+    rmdir "$destination" || fail 4 'Choose an empty folder for HiCT and try again.' 'Clear destination' rmdir "$destination"
   fi
-  mv "$partial" "$destination" || exit 4
+  mv "$partial" "$destination" || fail 4 'Could not finish unpacking HiCT. Check that you can write to the folder and try again.' 'Publish extracted files' mv "$destination"
   trap - 0 HUP INT TERM
 )
 
@@ -193,16 +198,34 @@ esac
 
 if [ "$extract_only" = 1 ]; then
   case $2 in
+    '~') extract_to=$home_dir ;;
+    '~/'*) extract_to="$home_dir/${2#\~/}" ;;
     /*) extract_to=$2 ;;
     *) extract_to=$PWD/$2 ;;
   esac
-  while [ "${extract_to%/}" != "$extract_to" ] && [ "$extract_to" != / ]; do
-    extract_to=${extract_to%/}
-  done
-  mkdir -p "${extract_to%/*}/" || exit 4
+  mkdir -p "$extract_to" &&
+    extract_to=$(CDPATH= cd -P "$extract_to" && pwd -P) ||
+    fail 4 'Could not create the portable folder. Check that you can write there and try again.' 'Open destination' mkdir "$extract_to"
+  final_package="${extract_to%/}/$APP_PACKAGE_NAME"
+  if [ -e "$final_package" ] || [ -L "$final_package" ]; then
+    fail 4 "HiCT $APP_VERSION is already unpacked in $final_package. Start it with \"$final_package/bin/hict\" or remove that folder." 'Check destination' test "$final_package"
+  fi
+  free_kib=$(df -Pk "$extract_to" | awk 'END { print $4 }')
+  case $free_kib in ''|*[!0-9]*) fail 4 'Could not check the available disk space. Check the folder permissions and try again.' 'Check extraction space' df "$extract_to" ;; esac
+  [ "$free_kib" -ge "$(((PAYLOAD_EXPANDED + 1023) / 1024))" ] ||
+    fail 3 "There is not enough free space to unpack HiCT. Free $PAYLOAD_EXPANDED bytes in $extract_to and try again." 'Check extraction space' df "$extract_to"
+  staging="$final_package.partial"
+  mkdir "$staging" || fail 4 'Could not create the portable folder. Check that you can write there and try again.' 'Create partial folder' mkdir "$staging"
+  trap 'rm -rf "$staging"; cleanup' 0
   printf 'Extracting HiCT to %s. Please wait...\n' "$extract_to" >&2
-  extract_payload "$extract_to"
-  printf 'Extracted HiCT to %s/%s\n' "$extract_to" "$APP_PACKAGE_NAME"
+  extract_payload "$staging/files" ||
+    fail "$?" 'Could not unpack the verified HiCT package. Check that the destination has enough space and that you can write there, then try again.' 'Extract payload' tar "$staging"
+  if [ -e "$final_package" ] || [ -L "$final_package" ]; then
+    fail 4 "HiCT $APP_VERSION is already unpacked in $final_package. Start it with \"$final_package/bin/hict\" or remove that folder." 'Check destination' test "$final_package"
+  fi
+  mv "$staging/files/$APP_PACKAGE_NAME" "$final_package" ||
+    fail 4 'Could not finish unpacking HiCT. Check that you can write to the folder and try again.' 'Publish extracted files' mv "$final_package"
+  printf 'HiCT %s is ready in %s.\n' "$APP_VERSION" "$final_package"
   exit 0
 fi
 
@@ -210,13 +233,16 @@ if [ "$install_mode" = 1 ]; then
   extract_to="$bootstrap_dir/install"
   notice "$extract_to/$APP_PACKAGE_NAME"
   printf '%s\n' 'Extracting HiCT for installation. Please wait...' >&2
-  extract_payload "$extract_to"
-  "$extract_to/$APP_PACKAGE_NAME/bin/hict" install --from "$extract_to/$APP_PACKAGE_NAME" --yes "$@"
-  exit $?
+  extract_payload "$extract_to" ||
+    fail "$?" 'Could not unpack the verified HiCT package. Check that the destination has enough space and that you can write there, then try again.' 'Extract payload' tar "$extract_to"
+  "$extract_to/$APP_PACKAGE_NAME/bin/hict" install --from "$extract_to/$APP_PACKAGE_NAME" --yes "$@" ||
+    fail "$?" 'HiCT could not finish installing. Check that you can write to the installation folder and try again.' 'Install package' 'bin/hict install' "$extract_to"
+  exit 0
 fi
 
 case $RUN_PLATFORM in
-  linux-*) self_dir=$("$unpacker" --source-dir "$self_path") ;;
+  linux-*) self_dir=$("$unpacker" --source-dir "$self_path") ||
+    fail 4 'Could not open the package folder. Check that you can read it and try again.' 'Open package folder' 'hict-unpack --source-dir' "$self_path" ;;
 esac
 if [ "$cache_root" != "$local_cache_root" ]; then
   HICT_PORTABLE_NOTICE="The directory containing the .run file could not be used as an executable payload cache; using $cache_root."
@@ -244,8 +270,7 @@ while ! payload_ready "$extract_root"; do
     printf 'Extracting HiCT to %s. Please wait...\n' "$extract_root" >&2
     if extraction_output=$(extract_payload "$extract_root" --cache-marker 2>&1); then
       if ! payload_ready "$extract_root"; then
-        printf '%s\n' 'The extracted HiCT payload is incomplete.' >&2
-        exit 2
+        fail 2 'The extracted HiCT payload is incomplete. Download HiCT again and try again.' 'Check extracted package' test "$extract_root"
       fi
       break
     else
@@ -255,7 +280,7 @@ while ! payload_ready "$extract_root"; do
       fi
       if [ "$status" != 4 ] || [ ! -d "$extract_root" ]; then
         printf '%s\n' "$extraction_output" >&2
-        exit "$status"
+        fail "$status" 'Could not unpack HiCT. Check the available space and folder permissions and try again.' 'Extract payload' tar "$extract_root"
       fi
     fi
   fi

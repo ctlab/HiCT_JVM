@@ -61,6 +61,7 @@ hict_verify_release_signature() (
 
     if [ -z "$hict_keys" ]; then
         printf '%s\n' 'This build has no release keys. Download HiCT from the release page.' >&2
+        printf 'Technical detail: Load release keys exited with code 3. Command: hict_embedded_key_table. Path: %s.\n' "$hict_data" >&2
         exit 3
     fi
 
@@ -76,6 +77,7 @@ hict_verify_release_signature() (
         hict_verify_p256 "$hict_data" "$hict_signature" "$hict_spki" || continue
         if [ "$hict_state" = withdrawn ]; then
             printf '%s\n' 'HiCT signing key has been withdrawn.' >&2
+            printf 'Technical detail: Check key status exited with code 3. Command: hict_verify_p256. Path: %s.\n' "$hict_signature" >&2
             exit 3
         fi
         if [ "$hict_state" = active ] && { [ -z "$hict_claimed_id" ] || [ "$hict_claimed_id" = "$hict_id" ]; }; then
@@ -85,5 +87,6 @@ hict_verify_release_signature() (
 $hict_keys
 EOF_KEYS
     printf '%s\n' 'HiCT signature verification failed.' >&2
+    printf 'Technical detail: Verify release signature exited with code 3. Command: hict_verify_p256. Path: %s.\n' "$hict_signature" >&2
     exit 3
 )

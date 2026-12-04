@@ -39,7 +39,7 @@ the release page.
 | --- | --- | --- |
 | `--channel development` | `-Channel development` | Install the latest signed Development build. Use `stable` to select Stable. |
 | `--version VERSION` | `-Version VERSION` | Install that version alongside the others. |
-| `--portable DIR` | `-Portable DIR` | Verify and unpack the package into an empty directory. |
+| `--portable DIR` | `-Portable DIR` | Verify and unpack into a versioned HiCT folder inside `DIR`. Creates `DIR` if needed. |
 | `--data DIR` | `-Data DIR` | Select the maps and sessions folder. The first installation defaults to `~/HiCT`. |
 | `--no-dock` | `-NoDock` | Skip the Dock shortcut on macOS. |
 | `--no-desktop` | `-NoDesktop` | Skip the Desktop shortcut. |
@@ -49,6 +49,16 @@ the release page.
 | `--uninstall` | `-Uninstall` | Remove the installation and keep the data folder. |
 
 A script downloaded from a specific release installs that release by default.
+
+Portable mode accepts `.`, `..`, home-relative paths such as `~/HiCT` and
+paths containing spaces. It leaves other files in the destination alone. If
+the versioned HiCT folder already exists, start HiCT from that folder or
+remove the folder before trying again.
+
+On macOS and Linux, you can also unpack a downloaded runfile with
+`sh HiCT-<version>-<platform>.run --hict-extract-only DIR`. If the installer
+cannot unpack a verified download, it prints where it kept the package and
+the command to unpack it manually.
 
 ## Compare the first-install fingerprint
 

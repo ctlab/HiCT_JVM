@@ -2,7 +2,9 @@
 """Exercise the release installer entry points against an isolated HTTPS mirror."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -35,13 +37,54 @@ CHANNELS = {
 STABLE_BRANCH = "/releases/download/latest-master"
 SIGNATURE_FAILURE = "the update information is not signed by the HiCT release key"
 LINUX_PAYLOADS = {"linux-x86_64", "darwin-arm64", "darwin-x86_64"}
-COMMANDS = ("awk", "base64", "cat", "chmod", "date", "dd", "dirname", "grep", "getconf", "mkdir", "mktemp",
+COMMANDS = ("awk", "base64", "cat", "chmod", "cp", "date", "df", "dd", "dirname", "grep", "getconf", "ln", "mkdir", "mktemp",
             "mv", "od", "paste", "rm", "sed", "sha256sum", "sh", "sleep", "tr", "uname", "wc", "fold")
 MANYLINUX = "quay.io/pypa/manylinux2014_x86_64@sha256:f6a6f153c9cf45470507ebbc27013e5db14ce21331b62fd2c540561f25e5f0a5"
 
 
 def openssl(*args):
     return subprocess.run([config.openssl, *map(str, args)], check=True, capture_output=True).stdout
+
+
+@contextmanager
+def small_volume(work):
+    """Mount a disposable small filesystem on a hosted runner."""
+    if os.name == "nt":
+        mount = next(Path(f"{letter}:/") for letter in "HIJKLMNOPQRSTUVWXYZ" if not Path(f"{letter}:/").exists())
+        image = work / "space-test.vhd"
+        script = work / "diskpart.txt"
+
+        def diskpart(commands):
+            script.write_text("\n".join(commands) + "\n", encoding="ascii")
+            result = subprocess.run(["diskpart.exe", "/s", script], capture_output=True, text=True, timeout=90)
+            if result.returncode:
+                raise RuntimeError(result.stdout + result.stderr)
+
+        try:
+            diskpart([f'create vdisk file="{image}" maximum=32 type=expandable',
+                      'attach vdisk', 'create partition primary', 'format fs=ntfs quick',
+                      f'assign letter={mount.drive[0]}'])
+            yield mount
+        finally:
+            if image.exists():
+                diskpart([f'select vdisk file="{image}"', 'detach vdisk'])
+    else:
+        mount = work / "space-test"
+        mount.mkdir()
+        if sys.platform == "darwin":
+            image = work / "space-test.dmg"
+            subprocess.run(["hdiutil", "create", "-size", "16m", "-fs", "HFS+", "-volname", "HiCT Space Check", image],
+                           check=True, capture_output=True)
+            subprocess.run(["hdiutil", "attach", "-nobrowse", "-mountpoint", mount, image],
+                           check=True, capture_output=True)
+            unmount = ["hdiutil", "detach", mount]
+        else:
+            subprocess.run(["sudo", "-n", "mount", "-t", "tmpfs", "-o", "size=8m,mode=1777", "tmpfs", mount], check=True)
+            unmount = ["sudo", "-n", "umount", mount]
+        try:
+            yield mount
+        finally:
+            subprocess.run(unmount, check=True, timeout=60)
 
 
 class Mirror:
@@ -183,7 +226,7 @@ subjectAltName = DNS:localhost,IP:127.0.0.1
                 "-CAkey", ca_key, "-CAcreateserial", "-extfile", conf, "-extensions", "leaf",
                 "-out", self.root / "server.crt")
 
-    def make_runfile(self, dist, version, platform):
+    def make_runfile(self, dist, version, platform, extra_file_bytes=0):
         package = f"HiCT-{version}-{platform}"
         tar_bytes = io.BytesIO()
         with tarfile.open(fileobj=tar_bytes, mode="w", format=tarfile.USTAR_FORMAT) as archive:
@@ -197,6 +240,10 @@ subjectAltName = DNS:localhost,IP:127.0.0.1
             entry.mode = 0o755
             entry.size = len(launcher)
             archive.addfile(entry, io.BytesIO(launcher))
+            if extra_file_bytes:
+                entry = tarfile.TarInfo(package + "/space-test")
+                entry.size = extra_file_bytes
+                archive.addfile(entry, io.BytesIO(bytes(extra_file_bytes)))
         payload = dist / "payload.xz"
         plain = tar_bytes.getvalue()
         payload.write_bytes(lzma.compress(plain, check=lzma.CHECK_CRC64))
@@ -235,7 +282,7 @@ class InstallerAcceptance(unittest.TestCase):
         if config.powershell:
             yield "ps"
 
-    def invocation(self, mode, flags, expected=0, trust=None, extra_env=None, prefix=()):
+    def invocation(self, mode, flags, expected=0, trust=None, extra_env=None, prefix=(), cwd=None):
         env = {key: value for key, value in os.environ.items() if not key.startswith("HICT_")}
         if mode == "ps" and os.name == "nt":
             # The runner starts in PowerShell 7. Let Windows PowerShell 5.1
@@ -255,7 +302,7 @@ class InstallerAcceptance(unittest.TestCase):
             keep = ("HOME", "TMPDIR", "XDG_DATA_HOME", "HICT_INSTALL_TEST_MODE", "HICT_TRUSTED_KEYS_FILE",
                     "HICT_INSTALL_FIXTURE_LOG", "JAVA_TOOL_OPTIONS")
             env = {name: env[name] for name in keep if name in env}
-            env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+            env["PATH"] = (extra_env or {}).get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         if mode == "sh":
             command = [config.shell, self.mirror.installer_dir / "install-hict.sh", "--base-url", self.mirror.url,
                        "--cacert", self.mirror.ca, "--no-start", *flags]
@@ -267,9 +314,12 @@ class InstallerAcceptance(unittest.TestCase):
                        "-CaCert", self.mirror.ca, "-NoStart", *translated]
         timeout = 360 if config.mac_package and extra_env else 90
         result = subprocess.run([str(value) for value in (*prefix, *command)], env=env, capture_output=True,
-                                text=True, errors="replace", timeout=timeout)
+                                text=True, errors="replace", timeout=timeout, cwd=cwd)
         self.assertEqual(result.returncode, expected, (command, result.stdout, result.stderr))
         self.assertIn("TEST KEYS", result.stderr)
+        if expected:
+            self.assertIn("Technical detail:", result.stderr)
+            self.assertIn(f"exited with code {expected}.", result.stderr)
         self.assertFalse(list(self.scratch.glob("hict-install*")), list(self.scratch.iterdir()))
         return result
 
@@ -370,6 +420,113 @@ class InstallerAcceptance(unittest.TestCase):
                 unexpected = [path for path in profile_paths
                               if not (self.home / path).is_dir() or "hict" in path.as_posix().casefold()]
                 self.assertEqual(unexpected, [], profile_paths)
+
+    def test_portable_destination_matrix_and_verified_package_recovery(self):
+        for mode in self.executables():
+            work = self.case / mode
+            work.mkdir()
+            nested = work / "nested"
+            nested.mkdir()
+            (work / "already present").write_text("keep", encoding="ascii")
+            cases = (
+                ("dot", ".", work),
+                ("parent", "../", work),
+                ("home", f"~/portable {mode}", self.home / f"portable {mode}"),
+                ("missing", "new/folder", nested / "new/folder"),
+                ("space", "with a space/", nested / "with a space"),
+            )
+            for name, option, output in cases:
+                with self.subTest(mode=mode, case=name):
+                    result = self.invocation(mode, ["--portable", option], cwd=work if name == "dot" else nested)
+                    self.assertIn(f"HiCT {STABLE} is ready in", result.stdout)
+                    packages = list(output.glob(f"HiCT-{STABLE}-*/bin"))
+                    self.assertEqual(len(packages), 1)
+                    self.assertFalse(list(output.glob("*.partial")))
+                    result = self.invocation(mode, ["--portable", option], expected=4,
+                                             cwd=work if name == "dot" else nested)
+                    self.assertIn(f"HiCT {STABLE} is already unpacked in", result.stderr)
+                    self.assertIn("To unpack it manually", result.stderr)
+                    self.assert_verified_package(output, packages[0].parent.name)
+                    shutil.rmtree(packages[0].parent)
+                    for archive in output.glob(f"HiCT-{STABLE}-*"):
+                        archive.unlink()
+            self.assertEqual((work / "already present").read_text(encoding="ascii"), "keep")
+
+            denied = work / "read only"
+            denied.mkdir()
+            if os.name == "nt":
+                user = subprocess.check_output(["whoami"], text=True).strip()
+                subprocess.run(["icacls", denied, "/deny", f"{user}:(W)"], check=True, capture_output=True)
+            else:
+                denied.chmod(0o500)
+            try:
+                result = self.invocation(mode, ["--portable", str(denied)], expected=4)
+                self.assertIn("Check that you can write there", result.stderr)
+                self.assertFalse(list(denied.iterdir()))
+                downloads = self.home / "Downloads"
+                archive, = downloads.iterdir()
+                self.assert_verified_package(downloads, archive.name.split("-portable.zip")[0].removesuffix(".run"))
+                archive.unlink()
+            finally:
+                if os.name == "nt":
+                    subprocess.run(["icacls", denied, "/remove:d", user], check=True, capture_output=True)
+                else:
+                    denied.chmod(0o700)
+
+    def assert_verified_package(self, folder, package):
+        files = list(folder.glob(f"{package}*.zip")) + list(folder.glob(f"{package}.run"))
+        self.assertEqual(len(files), 1)
+        asset = f"/releases/download/{CHANNELS['stable'][1]}/{files[0].name}"
+        self.assertEqual(files[0].read_bytes(), self.mirror.overrides.get(asset, self.mirror.files[asset]))
+
+    def test_insufficient_disk_space_for_download_and_extraction(self):
+        if not config.space_test:
+            self.skipTest("Run --space-test on a disposable hosted runner")
+        base = STABLE_BRANCH + "/hict-update-stable.json"
+        with small_volume(self.case) as mount:
+            self.assertLess(shutil.disk_usage(mount).free, 64 * 1024 * 1024, mount)
+            for mode in self.executables():
+                with self.subTest(mode=mode):
+                    tier, tag, signer = CHANNELS["stable"]
+                    platform = ("windows-x86_64" if mode == "ps" else
+                                ("darwin-" + os.uname().machine if sys.platform == "darwin" else "linux-x86_64"))
+                    package = f"HiCT-{tier}-{platform}"
+                    asset = package + ("-portable.zip" if mode == "ps" else ".run")
+                    asset_url = f"/releases/download/{tag}/{asset}"
+                    tmp = mount / "temp"
+                    tmp.mkdir(exist_ok=True)
+                    output = mount / "destination"
+                    extra_bytes = 64 * 1024 * 1024
+
+                    def set_manifest(**fields):
+                        manifest = self.mirror.signed_manifests["stable"]
+                        assets = [entry | fields if entry["platform"] == platform else entry
+                                  for entry in manifest["assets"]]
+                        raw = canonical_bytes(manifest | {"assets": assets})
+                        self.mirror.overrides.update({base: raw, base + ".sig": self.mirror.sign(raw, signer)})
+
+                    set_manifest(size=extra_bytes)
+                    result = self.invocation(mode, ["--channel", "stable", "--portable", str(output)], expected=4,
+                                             extra_env={"TMPDIR": str(tmp), "TEMP": str(tmp), "TMP": str(tmp)})
+                    self.assertIn("There is not enough free space to download HiCT.", result.stderr)
+                    self.assertFalse(output.exists())
+                    self.assertFalse(list(tmp.iterdir()))
+
+                    if mode == "ps":
+                        with zipfile.ZipFile(self.case / asset, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                            archive.writestr(package + "/bin/hict.cmd", "@echo off\r\n")
+                            archive.writestr(package + "/space-test", bytes(extra_bytes))
+                    else:
+                        self.mirror.make_runfile(self.case, tier, platform, extra_file_bytes=extra_bytes)
+                    content = (self.case / asset).read_bytes()
+                    self.mirror.overrides[asset_url] = content
+                    set_manifest(size=len(content), sha256=hashlib.sha256(content).hexdigest())
+                    result = self.invocation(mode, ["--channel", "stable", "--portable", str(output)], expected=3)
+                    self.assertIn("There is not enough free space to unpack HiCT.", result.stderr)
+                    self.assertIn("The verified package was kept at", result.stderr)
+                    self.assert_verified_package(output, package)
+                    self.assertFalse(list(output.glob("*.partial")))
+                    shutil.rmtree(output)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux verifier selection")
     def test_wget_and_the_digest_pinned_helper_without_openssl(self):
@@ -478,7 +635,10 @@ if __name__ == "__main__":
     arguments.add_argument("--scratch", type=Path)
     arguments.add_argument("--docker", action="store_true")
     arguments.add_argument("--mac-package", type=lambda path: Path(path).resolve(strict=True))
+    arguments.add_argument("--space-test", action="store_true")
     config = arguments.parse_args()
     if sys.platform.startswith("linux") and config.shell and not config.unpacker:
         arguments.error("Linux shell tests require --unpacker")
+    if config.space_test and os.environ.get("GITHUB_ACTIONS") != "true":
+        arguments.error("--space-test mounts a disposable disk and is only intended for hosted runners")
     unittest.main(argv=[sys.argv[0]], verbosity=2)

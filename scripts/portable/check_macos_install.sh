@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-runfile=$1
+runfile="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
 app_zip=$2
 version=$3
 platform=$4
@@ -24,6 +24,21 @@ download="$scratch/download/HiCT.app"
 codesign -v --strict "$download"
 plutil -lint "$download/Contents/Info.plist"
 "$download/Contents/MacOS/HiCT" --dry-run | grep -F "/HiCT-$version-$platform/bin/hict"
+
+mkdir -p "$scratch/portable files/child"
+printf '%s\n' 'existing file' > "$scratch/portable files/keep"
+(
+  cd "$scratch/portable files/child"
+  sh "$runfile" --hict-extract-only ../
+  test -x "../HiCT-$version-$platform/bin/hict"
+  test "$(cat ../keep)" = 'existing file'
+  status=0
+  sh "$runfile" --hict-extract-only ../ > "$scratch/collision.log" 2>&1 || status=$?
+  test "$status" = 4
+  grep -F "HiCT $version is already unpacked" "$scratch/collision.log"
+  grep -F 'Technical detail:' "$scratch/collision.log"
+)
+rm -rf "$scratch/portable files"
 
 sh "$runfile" --install --data "$DATA_DIR"
 root="$HOME/Library/Application Support/HiCT"

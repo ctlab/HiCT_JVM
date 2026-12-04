@@ -9,14 +9,48 @@ hict_usage() {
         'Usage: install-hict.sh [--channel stable|development] [--version VERSION]' \
         '                      [--portable DIR] [--data DIR] [--no-start]' \
         '                      [--no-dock] [--no-desktop] [--no-menu]' \
-        '                      [--list | --uninstall]'
+        '                      [--list | --uninstall]' \
+        '' \
+        'Portable mode creates DIR if needed and unpacks HiCT into a versioned folder inside it.'
 }
 
 hict_die() {
     status=$1
     shift
     printf '%s\n' "$*" >&2
+    printf 'Technical detail: %s exited with code %s. Command: %s. Path: %s.\n' \
+        "${step:-Read options}" "$status" "${command_detail:-install-hict.sh}" "${path_detail:-$PWD}" >&2
     exit "$status"
+}
+
+hict_space() {
+    space_path=$1
+    required=$2
+    free_kib=$(df -Pk "$space_path" | awk 'END { print $4 }')
+    case $free_kib in ''|*[!0-9]*) hict_die 4 'Could not check the available disk space. Check the folder permissions and try again.' ;; esac
+    [ "$free_kib" -ge "$(((required + 1023) / 1024))" ] ||
+        hict_die 4 "There is not enough free space to download HiCT. Free $required bytes in $space_path and try again."
+}
+
+hict_keep_package() {
+    kept=$verified
+    for keep_dir in "$1" "$HOME/Downloads"; do
+        [ -n "$keep_dir" ] || continue
+        keep_path="$keep_dir/$asset"
+        mkdir -p "$keep_dir" 2>/dev/null || continue
+        keep_partial=$(mktemp "$keep_dir/.hict-package.XXXXXXXX" 2>/dev/null) || continue
+        if cp "$verified" "$keep_partial" && ln "$keep_partial" "$keep_path" 2>/dev/null; then
+            rm -f "$keep_partial"
+            kept=$keep_path
+            break
+        fi
+        rm -f "$keep_partial"
+    done
+    if [ "$kept" = "$verified" ]; then
+        keep_scratch=1
+    fi
+    printf 'The verified package was kept at %s.\n' "$kept" >&2
+    printf 'To unpack it manually, run sh "%s" --hict-extract-only "%s".\n' "$kept" "$2" >&2
 }
 
 hict_platform() {
@@ -155,7 +189,16 @@ hict_fetch_manifest() {
     manifest="$scratch/manifest.json"
     signature="$scratch/manifest.sig"
     url="$downloads/$manifest_tag/hict-update-$manifest_channel.json"
-    hict_download "$url" "$manifest" 65536 && hict_download "$url.sig" "$signature" 73 || return 7
+    step='Download release manifest' command_detail='curl or wget' path_detail=$url
+    if hict_download "$url" "$manifest" 65536 && hict_download "$url.sig" "$signature" 73; then
+        :
+    else
+        manifest_download_status=$?
+        command_detail="curl or wget (exit $manifest_download_status)"
+        case $manifest_download_status in 22|8) return 22 ;; esac
+        return 7
+    fi
+    step='Verify release manifest' command_detail='verify P-256 release signature' path_detail=$manifest
     [ "$(hict_size "$manifest")" -le 65536 ] && [ "$(hict_size "$signature")" -le 72 ] || return 3
     manifest_version=$(hict_scalar version "$manifest")
     key=$(hict_scalar keyId "$manifest")
@@ -175,7 +218,8 @@ hict_failure() {
     case $1 in
         3) hict_die 3 'Signature check failed: the update information is not signed by the HiCT release key. Nothing was installed.' ;;
         8) hict_die 8 'This HiCT release information has expired or does not match the requested release.' ;;
-        *) hict_die 7 'Could not download the HiCT release information from GitHub.' ;;
+        22) hict_die 7 'GitHub refused the download. Check the release address and try again.' ;;
+        *) hict_die 7 'Could not connect to GitHub to download HiCT release information. Check your connection and run the command again.' ;;
     esac
 }
 
@@ -240,7 +284,19 @@ hict_uninstall() {
     [ -f "$installed/current" ] || hict_die 8 'HiCT is not installed for this user.'
     IFS= read -r current < "$installed/current" || hict_die 8 'HiCT is not installed for this user.'
     hict_has_safe_version "$current" || hict_die 8 'The installed HiCT version could not be read.'
-    "$installed/versions/$current/bin/hict" uninstall --yes
+    step='Uninstall HiCT' command_detail='bin/hict uninstall --yes' path_detail="$installed/versions/$current"
+    "$path_detail/bin/hict" uninstall --yes ||
+        hict_die "$?" 'HiCT could not finish uninstalling. Check that you can write to the installation folder and try again.'
+}
+
+hict_unpack_failure() {
+    unpack_status=$1
+    shift
+    keep_dir=''
+    manual_dir=$HOME/Downloads
+    if [ -n "$portable" ]; then keep_dir=$output; manual_dir=$output; fi
+    hict_keep_package "$keep_dir" "$manual_dir"
+    hict_die "$unpack_status" "$@"
 }
 
 hict_install() {
@@ -252,42 +308,108 @@ hict_install() {
     if [ "$manifest_channel" = development ]; then label=Development; fi
     printf '✓ %s channel: HiCT %s, signed by HiCT release key %s\n' "$label" "$manifest_version" "$key"
     part="$scratch/$asset.part"
+    mb=$(awk -v size="$bytes" 'BEGIN {printf "%.1f", size / 1000000}')
+    step='Check download space' command_detail='df -Pk' path_detail=$scratch
+    hict_space "$scratch" "$bytes"
+    step='Download package' command_detail='curl or wget' path_detail="$downloads/$tag/$asset"
+    printf 'Downloading HiCT %s (%s MB)…\n' "$manifest_version" "$mb"
     interrupted='The download was interrupted. Run the command again.'
     too_large='The download exceeds the signed package size. Run the command again.'
     hict_download "$downloads/$tag/$asset" "$part" "$bytes" || {
-        if [ "$?" = 63 ]; then hict_die 7 "$too_large"; fi
+        download_status=$?
+        command_detail="curl or wget (exit $download_status)"
+        if [ "$download_status" = 63 ]; then hict_die 7 "$too_large"; fi
         if [ -f "$part" ] && [ "$(hict_size "$part")" -lt "$bytes" ]; then hict_die 7 "$interrupted"; fi
-        hict_die 7 'Could not download the HiCT package from GitHub.'
+        if [ "$download_status" = 22 ] || [ "$download_status" = 8 ]; then
+            hict_die 7 'GitHub refused the download. Check the release address and try again.'
+        fi
+        hict_die 7 'Could not connect to GitHub to download HiCT. Check your connection and run the command again.'
     }
+    step='Verify package' command_detail='wc -c and SHA-256' path_detail=$part
+    printf '%s\n' 'Verifying the downloaded package…'
     downloaded_bytes=$(hict_size "$part")
     if [ "$downloaded_bytes" -lt "$bytes" ]; then hict_die 7 "$interrupted"; fi
     if [ "$downloaded_bytes" -gt "$bytes" ]; then hict_die 7 "$too_large"; fi
     if [ "$(hict_sha256 "$part")" != "$checksum" ]; then
         hict_die 2 'The download is damaged (SHA-256 mismatch). Run the command again.'
     fi
-    mv "$part" "$scratch/$asset"
-    mb=$(awk -v size="$bytes" 'BEGIN {printf "%.0f", size / 1000000}')
+    verified="$scratch/$asset"
+    mv "$part" "$verified" || hict_die 4 'Could not prepare the verified package. Check the temporary folder permissions and try again.'
     printf '✓ Downloaded %s (%s MB)\n✓ Size and SHA-256 match the signed manifest\n' "$asset" "$mb"
     output=$scratch/extracted
     if [ -n "$portable" ]; then
-        case $portable in /*) output=$portable ;; *) output="$PWD/$portable" ;; esac
+        case $portable in
+            '~') output=$HOME ;;
+            '~/'*) output="$HOME/${portable#\~/}" ;;
+            /*) output=$portable ;;
+            *) output="$PWD/$portable" ;;
+        esac
     fi
-    sh "$scratch/$asset" --hict-extract-only "$output" || hict_die "$?" 'Could not unpack the verified HiCT package.'
-    case $target in darwin-*) printf '%s\n' '✓ Unpacked with the system tar' ;; esac
-    [ -z "$portable" ] || return 0
-    package="$output/HiCT-$manifest_version-$target"
-    [ -x "$package/bin/hict" ] || hict_die 2 'The unpacked HiCT package is incomplete.'
+    package_name="HiCT-$manifest_version-$target"
+    package="$output/$package_name"
+    extraction=$output
+    if [ -n "$portable" ]; then
+        step='Open destination' command_detail=mkdir path_detail=$output
+        mkdir -p "$output" && resolved=$(CDPATH='' cd -P "$output" && pwd -P) ||
+            hict_unpack_failure 4 'Could not create the portable folder. Check that you can write there and try again.'
+        output=$resolved
+        package="${output%/}/$package_name"
+        path_detail=$package
+        if [ -e "$package" ] || [ -L "$package" ]; then
+            hict_unpack_failure 4 "HiCT $manifest_version is already unpacked in $package. Start it with \"$package/bin/hict\" or remove that folder."
+        fi
+        partial="$package.partial"
+        mkdir "$partial" ||
+            hict_unpack_failure 4 'Could not create the portable folder. Check that you can write there and try again.'
+        staging=$partial
+        # Historical runfiles require a fresh, empty extraction directory.
+        extraction="$staging/files"
+    fi
+    step='Unpack package' command_detail="sh $verified --hict-extract-only" path_detail=$output
+    printf 'Unpacking HiCT into %s…\n' "$output"
+    sh "$verified" --hict-extract-only "$extraction" ||
+        hict_unpack_failure "$?" 'Could not unpack the verified HiCT package. Check that the destination has enough space and that you can write there, then try again.'
+    case $target in
+        darwin-*)
+            step='Check macOS quarantine' command_detail=/usr/bin/xattr path_detail="$extraction/$package_name"
+            attributes=$(/usr/bin/xattr -r "$path_detail") ||
+                hict_unpack_failure 4 'macOS could not clear quarantine on HiCT. Check the folder permissions and try again.'
+            if printf '%s\n' "$attributes" | grep -qF com.apple.quarantine; then
+                /usr/bin/xattr -rd com.apple.quarantine "$path_detail" ||
+                    hict_unpack_failure 4 'macOS could not clear quarantine on HiCT. Check the folder permissions and try again.'
+            fi
+            printf '%s\n' '✓ Unpacked with the system tar'
+            ;;
+    esac
+    [ -x "$extraction/$package_name/bin/hict" ] ||
+        hict_unpack_failure 2 'The unpacked HiCT package is incomplete. Download HiCT again and try again.'
+    if [ -n "$portable" ]; then
+        step='Publish extracted files' command_detail=mv path_detail=$package
+        if [ -e "$package" ] || [ -L "$package" ]; then
+            hict_unpack_failure 4 "HiCT $manifest_version is already unpacked in $package. Start it with \"$package/bin/hict\" or remove that folder."
+        fi
+        mv "$extraction/$package_name" "$package" ||
+            hict_unpack_failure 4 'Could not finish unpacking HiCT. Check that you can write to the folder and try again.'
+        printf 'HiCT %s is ready in %s.\n' "$manifest_version" "$package"
+        return
+    fi
     set -- install --from "$package" --yes
     if [ -n "$data" ]; then set -- "$@" --data "$data"; fi
     if [ "$no_dock" = 1 ]; then set -- "$@" --no-dock; fi
     if [ "$no_menu" = 1 ]; then set -- "$@" --no-menu; fi
     if [ "$no_desktop" = 1 ]; then set -- "$@" --no-desktop; fi
-    "$package/bin/hict" "$@" || exit "$?"
+    step='Install package' command_detail="$package/bin/hict install" path_detail=$installed
+    "$package/bin/hict" "$@" || hict_die "$?" 'HiCT could not finish installing. Check that you can write to the installation folder and try again.'
+    printf 'HiCT %s is ready in %s.\n' "$manifest_version" "$installed"
     [ "$no_start" = 0 ] || return 0
     printf '%s\n' 'Starting HiCT…'
     case $target in
         darwin-*)
-            if [ -d "$HOME/Applications/HiCT.app" ]; then open "$HOME/Applications/HiCT.app"; return; fi
+            if [ -d "$HOME/Applications/HiCT.app" ]; then
+                step='Start HiCT' command_detail=open path_detail="$HOME/Applications/HiCT.app"
+                open "$path_detail" || hict_die "$?" 'HiCT was installed but could not start. Open HiCT from the application menu or start it from the terminal.'
+                return
+            fi
             ;;
     esac
     "$installed/versions/$manifest_version/bin/hict" launcher </dev/null >/dev/null 2>&1 &
@@ -348,11 +470,18 @@ main() {
     printf 'HiCT installer 1 · %s · %s · no administrator rights needed\n' "$system_name" "$architecture"
     umask 077
     scratch=$(mktemp -d "${TMPDIR:-/tmp}/hict-install.XXXXXXXX") || hict_die 4 'Could not create a temporary folder.'
-    trap 'rm -rf "$scratch"' EXIT
-    trap 'exit 7' HUP INT TERM
+    trap 'hict_cleanup' EXIT
+    trap 'hict_die 7 "The installer was interrupted. Run the command again."' HUP INT TERM
+    step='Check release' command_detail='download and verify the release manifest' path_detail=$downloads
+    printf '%s\n' 'Checking the HiCT release…'
     hict_prepare_verifier
     hict_find_manifest
     [ "$list_only" = 1 ] || hict_install
+}
+
+hict_cleanup() {
+    if [ -n "${staging:-}" ]; then rm -rf "$staging"; fi
+    if [ "${keep_scratch:-0}" = 0 ]; then rm -rf "$scratch"; fi
 }
 
 main "$@"

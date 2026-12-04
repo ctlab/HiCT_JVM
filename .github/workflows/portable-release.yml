@@ -607,7 +607,7 @@ jobs:
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           python3 tests/release/test_signature_vectors.py --jar "build/libs/hict_server-${version}-fat.jar" \
             --unpacker "$RUNNER_TEMP/hict-unpack"
-          python3 tests/install/test_installers.py --unpacker "$RUNNER_TEMP/hict-unpack" --docker
+          python3 tests/install/test_installers.py --unpacker "$RUNNER_TEMP/hict-unpack" --docker --space-test
 
       - name: Build Linux portable package on Ubuntu
         env:
@@ -1617,6 +1617,14 @@ jobs:
             }
           }
 
+      - name: Check installer diagnostics on a small Windows disk
+        shell: pwsh
+        run: |
+          $openssl = (Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
+          if (-not $openssl) { $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe' }
+          python tests/install/test_installers.py --openssl $openssl --powershell powershell.exe --space-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Stop Gradle daemons
         if: ${{ always() }}
         shell: pwsh
@@ -1926,7 +1934,7 @@ jobs:
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           release="build/distributions/HiCT-${version}-darwin-arm64"
           bash scripts/portable/check_macos_install.sh "$release.run" "$release-app.zip" "$version" darwin-arm64
-          python3 tests/install/test_installers.py --openssl /usr/bin/openssl --mac-package "$release.run"
+          python3 tests/install/test_installers.py --openssl /usr/bin/openssl --mac-package "$release.run" --space-test
 
       - name: Preserve macOS Apple Silicon compatibility audit
         if: always()
@@ -2254,7 +2262,7 @@ jobs:
           version="$(tr -d '[:space:]' < build/resources/main/version.txt)"
           release="build/distributions/HiCT-${version}-darwin-x86_64"
           bash scripts/portable/check_macos_install.sh "$release.run" "$release-app.zip" "$version" darwin-x86_64
-          python3 tests/install/test_installers.py --openssl /usr/bin/openssl --mac-package "$release.run"
+          python3 tests/install/test_installers.py --openssl /usr/bin/openssl --mac-package "$release.run" --space-test
 
       - name: Preserve macOS Intel compatibility audit
         if: always()

@@ -138,7 +138,7 @@ class RunfileBootstrap(unittest.TestCase):
     def test_minimal_host_path(self):
         tools = self.work / "minimal-bin"
         tools.mkdir()
-        for name in ("sh", "dd", "chmod", "mkdir", "rm", "mv"):
+        for name in ("sh", "awk", "df", "dd", "chmod", "mkdir", "rm", "mv"):
             source = shutil.which(name)
             self.assertIsNotNone(source, name)
             (tools / name).symlink_to(source)
@@ -186,7 +186,7 @@ class RunfileBootstrap(unittest.TestCase):
         output = self.work / "damaged-out"
         result = self.assert_returns(["sh", corrupted, "--hict-extract-only", output], 2, env=self.env)
         self.assertIn(ERR_DAMAGED, result.stderr)
-        self.assertFalse(output.exists())
+        self.assertEqual(list(output.iterdir()), [])
         self.assertFalse(output.with_suffix(".partial").exists())
         corrupted.unlink()
 

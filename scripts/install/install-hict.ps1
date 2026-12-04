@@ -4,11 +4,12 @@ param(
     [string]$Version, [string]$Portable, [string]$Data,
     [switch]$NoDock, [switch]$NoDesktop, [switch]$NoMenu, [switch]$NoStart,
     [switch]$List, [switch]$Uninstall,
-    [string]$BaseUrl, [string]$CaCert
+    [string]$BaseUrl, [string]$CaCert, [switch]$Help
 )
 
 if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') {
     Write-Error 'This computer only allows approved scripts. Download the HiCT .exe from the release page instead.' -ErrorAction Continue
+    Write-Error 'Technical detail: Check PowerShell language mode exited with code 6. Command: install-hict.ps1. Path: current folder.' -ErrorAction Continue
     exit 6
 }
 Set-StrictMode -Version 2
@@ -18,9 +19,78 @@ $ErrorActionPreference = 'Stop'
 # HICT_VERIFIER_LIBRARY
 
 function Stop-HiCTInstaller {
-    param([int]$Code, [string]$Message)
+    param([int]$Code, [string]$Message, [string]$Detail)
     [Console]::Error.WriteLine($Message)
+    [Console]::Error.WriteLine("Technical detail: $step exited with code $Code. Command: $commandDetail. Path: $pathDetail. $Detail".TrimEnd())
     exit $Code
+}
+
+$step = 'Read options'
+$commandDetail = 'install-hict.ps1'
+$pathDetail = $PWD.Path
+trap {
+    Stop-HiCTInstaller 4 'Could not finish the installer step. Check the technical detail below and try again.' $_.Exception.Message
+}
+
+if ($Help) {
+    [Console]::WriteLine('Usage: install-hict.ps1 [-Channel stable|development] [-Version VERSION] [-Portable DIR] [-Data DIR] [-NoStart] [-NoDock] [-NoDesktop] [-NoMenu] [-List | -Uninstall]')
+    [Console]::WriteLine('Portable mode creates DIR if needed and unpacks HiCT into a versioned folder inside it.')
+    return
+}
+
+function Get-HiCTHome {
+    if ($env:OS -ceq 'Windows_NT' -and $env:USERPROFILE) { return $env:USERPROFILE }
+    if ($env:HOME) { return $env:HOME }
+    return $HOME
+}
+
+function Resolve-HiCTLocalPath {
+    param([string]$Folder)
+    if ($Folder -eq '~') { $Folder = Get-HiCTHome }
+    if ($Folder -match '^~[/\\]') { $Folder = Join-Path (Get-HiCTHome) $Folder.Substring(2) }
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder)
+}
+
+function Get-HiCTAvailableSpace {
+    param([string]$Folder)
+    return [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Folder)).AvailableFreeSpace
+}
+
+function Save-HiCTVerifiedPackage {
+    param([string]$Zip, [string]$Destination)
+    $kept = $Zip
+    foreach ($folder in @($Destination, (Join-Path (Get-HiCTHome) 'Downloads'))) {
+        if (-not $folder) { continue }
+        $partial = $null
+        try {
+            $null = [IO.Directory]::CreateDirectory($folder)
+            $copy = Join-Path $folder ([IO.Path]::GetFileName($Zip))
+            $partial = Join-Path $folder ('.hict-package-' + [Guid]::NewGuid().ToString('N'))
+            [IO.File]::Copy($Zip, $partial)
+            [IO.File]::Move($partial, $copy)
+            $kept = $copy
+            break
+        } catch {
+            if ($partial -and [IO.File]::Exists($partial)) {
+                Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if ($kept -eq $Zip) { $script:keepScratch = $true }
+    if (-not $Destination) { $Destination = Join-Path (Get-HiCTHome) 'Downloads' }
+    [Console]::Error.WriteLine("The verified package was kept at $kept.")
+    $quotedZip = $kept.Replace("'", "''")
+    $quotedTarget = $Destination.Replace("'", "''")
+    [Console]::Error.WriteLine("To unpack it manually, run Expand-Archive -LiteralPath '$quotedZip' -DestinationPath '$quotedTarget'.")
+}
+
+function Stop-HiCTDownload {
+    param($Failure, [string]$Message)
+    $detail = $Failure.Exception.GetBaseException()
+    if ($detail -is [Net.WebException] -and $detail.Response) {
+        $Message = 'GitHub refused the download. Check the release address and try again.'
+    }
+    Stop-HiCTInstaller 7 $Message $detail.Message
 }
 
 function Use-HiCTTestCA {
@@ -115,13 +185,19 @@ function Read-HiCTManifest {
     $manifestFile = Join-Path $scratch 'manifest.json'
     $signatureFile = Join-Path $scratch 'manifest.sig'
     $url = "$downloads/$Tag/hict-update-$SelectedChannel.json"
+    $step = 'Download release manifest'
+    $commandDetail = 'HTTPS GET'
+    $pathDetail = $url
     try {
         Save-HiCTDownload $url $manifestFile 65536
         Save-HiCTDownload "$url.sig" $signatureFile 73
     } catch {
-        Stop-HiCTInstaller 7 "Could not download the HiCT release information from GitHub. $($_.Exception.Message)"
+        Stop-HiCTDownload $_ 'Could not connect to GitHub to download HiCT release information. Check your connection and run the command again.'
     }
     $failed = 'Signature check failed: the update information is not signed by the HiCT release key. Nothing was installed.'
+    $step = 'Verify release manifest'
+    $commandDetail = 'verify P-256 release signature'
+    $pathDetail = $manifestFile
     try {
         $raw = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8
         $body = $raw | ConvertFrom-Json
@@ -156,7 +232,7 @@ function Find-HiCTManifest {
             $releases = @(Get-Content -LiteralPath $releasesFile -Raw -Encoding UTF8 | ConvertFrom-Json |
                 ForEach-Object { $_ })
         } catch {
-            Stop-HiCTInstaller 7 'Could not read the HiCT releases from GitHub.'
+            Stop-HiCTDownload $_ 'Could not connect to GitHub to download HiCT release information. Check your connection and run the command again.'
         }
         if (-not $releases) { break }
         foreach ($release in $releases) {
@@ -224,6 +300,16 @@ function Install-HiCTPackage {
     $part = "$zip.part"
     $interrupted = 'The download was interrupted. Run the command again.'
     $tooLarge = 'The download exceeds the signed package size. Run the command again.'
+    $step = 'Check download space'
+    $commandDetail = 'DriveInfo.AvailableFreeSpace'
+    $pathDetail = $scratch
+    if ((Get-HiCTAvailableSpace $scratch) -lt $asset.size) {
+        Stop-HiCTInstaller 4 "There is not enough free space to download HiCT. Free $($asset.size) bytes in $scratch and try again."
+    }
+    $step = 'Download package'
+    $commandDetail = 'HTTPS GET'
+    $pathDetail = "$downloads/$($Manifest.tag)/$($asset.name)"
+    [Console]::WriteLine("Downloading HiCT $($Manifest.version) ($([Math]::Round($asset.size / 1000000, 1)) MB)$([char]0x2026)")
     try {
         Save-HiCTDownload "$downloads/$($Manifest.tag)/$($asset.name)" $part $asset.size
     } catch [IO.EndOfStreamException] {
@@ -234,8 +320,12 @@ function Install-HiCTPackage {
         if ((Test-Path -LiteralPath $part -PathType Leaf) -and (Get-Item -LiteralPath $part).Length -lt $asset.size) {
             Stop-HiCTInstaller 7 $interrupted
         }
-        Stop-HiCTInstaller 7 'Could not download the HiCT package from GitHub.'
+        Stop-HiCTDownload $_ 'Could not connect to GitHub to download HiCT. Check your connection and run the command again.'
     }
+    $step = 'Verify package'
+    $commandDetail = 'Get-Item and Get-FileHash -Algorithm SHA256'
+    $pathDetail = $part
+    [Console]::WriteLine("Verifying the downloaded package$([char]0x2026)")
     $downloadedBytes = (Get-Item -LiteralPath $part).Length
     if ($downloadedBytes -lt $asset.size) { Stop-HiCTInstaller 7 $interrupted }
     if ($downloadedBytes -gt $asset.size) { Stop-HiCTInstaller 7 $tooLarge }
@@ -246,46 +336,97 @@ function Install-HiCTPackage {
     [Console]::WriteLine("$check Downloaded $($asset.name) ($([Math]::Round($asset.size / 1000000)) MB)")
     [Console]::WriteLine("$check Size and SHA-256 match the signed manifest")
     $destination = Join-Path $scratch 'extracted'
-    if ($Portable) {
-        $destination = [IO.Path]::GetFullPath($Portable)
-        if ((Test-Path -LiteralPath $destination) -and
-            (!(Test-Path -LiteralPath $destination -PathType Container) -or
-            (Get-ChildItem -LiteralPath $destination -Force | Select-Object -First 1))) {
-            Stop-HiCTInstaller 4 'Choose an empty folder for the portable copy.'
-        }
-    }
-    $zone = $null
-    if ($env:OS -ceq 'Windows_NT') { $zone = Get-Item -LiteralPath $zip -Stream Zone.Identifier -ErrorAction SilentlyContinue }
-    [Console]::WriteLine("Zone.Identifier on downloaded package: $([bool]$zone)")
-    if ($zone) { Unblock-File -LiteralPath $zip }
+    $packageName = "HiCT-$($Manifest.version)-windows-x86_64"
+    $staging = $null
+    $step = 'Open destination'
+    $commandDetail = 'CreateDirectory'
+    $pathDetail = $Portable
     try {
-        Expand-Archive -LiteralPath $zip -DestinationPath $destination
-    } catch {
-        Stop-HiCTInstaller 2 "Could not unpack the verified HiCT package. $($_.Exception.Message)"
-    }
-    if ($env:OS -ceq 'Windows_NT') {
-        Get-ChildItem -LiteralPath $destination -Recurse -File | ForEach-Object {
-            if (Get-Item -LiteralPath $_.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue) {
-                Unblock-File -LiteralPath $_.FullName
+        if ($Portable) { $destination = Resolve-HiCTLocalPath $Portable }
+        $pathDetail = $destination
+        $null = [IO.Directory]::CreateDirectory($destination)
+        $package = Join-Path $destination $packageName
+        $command = Join-Path $package 'bin/hict.cmd'
+        if (Test-Path -LiteralPath $package) {
+            Save-HiCTVerifiedPackage $zip $destination
+            Stop-HiCTInstaller 4 "HiCT $($Manifest.version) is already unpacked in $package. Start it with `"$command`" or remove that folder."
+        }
+        $staging = Join-Path $destination ("$packageName.$([Guid]::NewGuid().ToString('N')).partial")
+        $step = 'Unpack package'
+        $commandDetail = 'Expand-Archive'
+        [Console]::WriteLine("Unpacking HiCT into $destination$([char]0x2026)")
+        $zone = $null
+        if ($env:OS -ceq 'Windows_NT') { $zone = Get-Item -LiteralPath $zip -Stream Zone.Identifier -ErrorAction SilentlyContinue }
+        [Console]::WriteLine("Zone.Identifier on downloaded package: $([bool]$zone)")
+        if ($zone) { Unblock-File -LiteralPath $zip }
+        $commandDetail = 'ZipFile.OpenRead and DriveInfo.AvailableFreeSpace'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            [long]$expandedBytes = 0
+            foreach ($entry in $archive.Entries) { $expandedBytes += $entry.Length }
+        } finally { $archive.Dispose() }
+        if ((Get-HiCTAvailableSpace $destination) -lt $expandedBytes) {
+            $keepDestination = if ($Portable) { $destination } else { '' }
+            Save-HiCTVerifiedPackage $zip $keepDestination
+            Stop-HiCTInstaller 3 "There is not enough free space to unpack HiCT. Free $expandedBytes bytes in $destination and try again."
+        }
+        $step = 'Create partial folder'
+        $commandDetail = 'Directory.CreateDirectory'
+        $null = [IO.Directory]::CreateDirectory($staging)
+        $step = 'Unpack package'
+        $commandDetail = 'Expand-Archive'
+        Expand-Archive -LiteralPath $zip -DestinationPath $staging
+        $unpacked = Join-Path $staging $packageName
+        if (-not (Test-Path -LiteralPath (Join-Path $unpacked 'bin/hict.cmd') -PathType Leaf)) {
+            throw [IO.InvalidDataException]::new('The unpacked HiCT package is incomplete.')
+        }
+        if ($env:OS -ceq 'Windows_NT') {
+            Get-ChildItem -LiteralPath $unpacked -Recurse -File | ForEach-Object {
+                if (Get-Item -LiteralPath $_.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue) {
+                    Unblock-File -LiteralPath $_.FullName
+                }
             }
         }
+        $commandDetail = 'Directory.Move'
+        [IO.Directory]::Move($unpacked, $package)
+    } catch {
+        $unpackFailure = $_
+        $keepDestination = if ($Portable -and $destination -ne (Join-Path $scratch 'extracted')) { $destination } else { '' }
+        Save-HiCTVerifiedPackage $zip $keepDestination
+        if ($step -cin @('Open destination', 'Create partial folder') -or
+            $unpackFailure.Exception.GetBaseException() -is [UnauthorizedAccessException]) {
+            Stop-HiCTInstaller 4 'Could not create the portable folder. Check that you can write there and try again.' $unpackFailure.Exception.Message
+        }
+        Stop-HiCTInstaller 4 'Could not unpack the verified HiCT package. Check that the destination has enough space and that you can write there, then try again.' $unpackFailure.Exception.Message
+    } finally {
+        if ($staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    if ($Portable) { return }
-    $package = Join-Path $destination ("HiCT-$($Manifest.version)-windows-x86_64")
-    $command = Join-Path $package 'bin/hict.cmd'
-    if (-not (Test-Path -LiteralPath $command -PathType Leaf)) {
-        Stop-HiCTInstaller 2 'The unpacked HiCT package is incomplete.'
+    if ($Portable) {
+        [Console]::WriteLine("HiCT $($Manifest.version) is ready in $package.")
+        return
     }
     $options = @('install', '--from', $package, '--yes')
     if ($Data) { $options += @('--data', $Data) }
     if ($NoDock) { $options += '--no-dock' }
     if ($NoDesktop) { $options += '--no-desktop' }
     if ($NoMenu) { $options += '--no-menu' }
+    $step = 'Install package'
+    $commandDetail = "$command install"
+    $pathDetail = $installRoot
     & $command @options
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if ($LASTEXITCODE -ne 0) {
+        Stop-HiCTInstaller $LASTEXITCODE 'HiCT could not finish installing. Check that you can write to the installation folder and try again.'
+    }
+    [Console]::WriteLine("HiCT $($Manifest.version) is ready in $installRoot.")
     if (-not $NoStart) {
         [Console]::WriteLine("Starting HiCT$([char]0x2026)")
-        Start-Process -FilePath (Join-Path $installRoot 'HiCT.exe')
+        $step = 'Start HiCT'
+        $commandDetail = 'Start-Process'
+        $pathDetail = Join-Path $installRoot 'HiCT.exe'
+        try { Start-Process -FilePath $pathDetail } catch {
+            Stop-HiCTInstaller 4 'HiCT was installed but could not start. Open HiCT from the application menu or start it from the terminal.' $_.Exception.Message
+        }
     }
 }
 
@@ -314,8 +455,14 @@ $installRoot = Join-Path $local 'Programs/HiCT'
 if ($Uninstall) {
     $starter = Join-Path $installRoot 'HiCT.exe'
     if (-not (Test-Path -LiteralPath $starter -PathType Leaf)) { Stop-HiCTInstaller 8 'HiCT is not installed for this user.' }
-    & $starter uninstall --yes
-    exit $LASTEXITCODE
+    $step = 'Uninstall HiCT'
+    $commandDetail = 'HiCT.exe uninstall --yes'
+    $pathDetail = $starter
+    & $starter uninstall --yes | ForEach-Object { $_ }
+    if ($LASTEXITCODE -ne 0) {
+        Stop-HiCTInstaller $LASTEXITCODE 'HiCT could not finish uninstalling. Check that you can write to the installation folder and try again.'
+    }
+    exit 0
 }
 try {
     if ($Version) { $null = Get-HiCTSafeVersion $Version }
@@ -338,12 +485,17 @@ if ($BaseUrl) {
 }
 $testTrust = if ($CaCert) { Use-HiCTTestCA $CaCert } else { $null }
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ("hict-install-" + [Guid]::NewGuid().ToString('N'))
+$keepScratch = $false
 try {
+    $step = 'Check release'
+    $commandDetail = 'download and verify the release manifest'
+    $pathDetail = $downloads
+    [Console]::WriteLine("Checking the HiCT release$([char]0x2026)")
     $null = [IO.Directory]::CreateDirectory($scratch)
 } catch { Stop-HiCTInstaller 4 'Could not create a temporary folder.' }
 try {
     $manifest = Find-HiCTManifest
     if (-not $List) { Install-HiCTPackage $manifest }
 } finally {
-    Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not $keepScratch) { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 }
