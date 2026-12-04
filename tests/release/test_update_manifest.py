@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts/ci"))
 from hict_keyring import public_key
 from hict_update_manifest import seal_release, sha256_file, verify_manifest
 from publish_versioned_release import release_inventory
-from update_branch_release_index import refresh_stable_update_files
+from update_branch_release_index import refresh_channel_files
 
 
 class ManifestReleaseTest(unittest.TestCase):
@@ -189,14 +189,14 @@ class StableAliasTest(unittest.TestCase):
                 patch("update_branch_release_index.uploaded_assets",
                       lambda _repo, identifier: dict(alias_assets) if identifier == 1 else {name: source}),
             ):
-                refresh_stable_update_files("ctlab/HiCT_JVM", alias, release)
+                refresh_channel_files("ctlab/HiCT_JVM", alias, release, "main")
                 self.assertEqual(calls, [("release", "download"), ("release", "upload"),
                                          ("rename", name), ("rename", f"incoming-4-{name}")])
                 self.assertEqual(alias_assets[name]["digest"], source["digest"])
                 self.assertEqual(alias_assets[f"archive-3-{name}"], previous)
                 self.assertIn("old-package.run", alias_assets)
                 calls.clear()
-                refresh_stable_update_files("ctlab/HiCT_JVM", alias, release)
+                refresh_channel_files("ctlab/HiCT_JVM", alias, release, "main")
                 self.assertEqual(calls, [])
 
 
