@@ -132,6 +132,16 @@ def notes(repo, tag, version, source, run_id, assets, changes):
             "Start HiCT on the remote host with `HICT_PORT=8765` and open "
             "`http://localhost:8765` locally.",
         ]
+    if tag.startswith("jvm-sfx-native-3."):
+        installer = f"{root}/releases/download/latest-jvm-sfx-native/install-hict"
+        lines += [
+            "", "### Install Development from the terminal", "",
+            "On macOS or Linux:", "", "```sh",
+            f"curl -fsSLO {installer}.sh && sh install-hict.sh --channel development",
+            "```", "", "In Windows PowerShell:", "", "```powershell",
+            f"& ([scriptblock]::Create((irm {installer}.ps1))) -Channel development",
+            "```",
+        ]
     lines += ["", "### Changelog", "", *(f"- {change}" for change in changes), ""]
     lines += [
         f"See [`{prefix}build-origin.txt`]({base}/{prefix}build-origin.txt) and "

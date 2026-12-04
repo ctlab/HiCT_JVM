@@ -225,7 +225,8 @@ hict_failure() {
 
 hict_find_manifest() {
     if [ "$list_only" = 0 ] && [ -z "$wanted" ]; then
-        if [ "$channel_set" = 0 ] && [ -n "$default_tag" ]; then
+        if [ -n "$default_tag" ] && { [ "$channel_set" = 0 ] ||
+                                     { [ "$channel" = development ] && [ "$default_channel" = development ]; }; }; then
             hict_fetch_manifest "$channel" "$default_tag" || hict_failure "$?"
         elif [ "$channel" = stable ]; then
             hict_fetch_manifest stable latest-master || hict_failure "$?"
@@ -421,6 +422,7 @@ main() {
     case $default_tag in @*) default_tag= ;; esac
     channel=stable channel_set=0 wanted='' data='' portable='' ca_file='' base=''
     case $default_tag in jvm-sfx-native-*) channel=development ;; esac
+    default_channel=$channel
     no_start=0 no_dock=0 no_menu=0 no_desktop=0 list_only=0 remove=0
     while [ "$#" -gt 0 ]; do
         case $1 in

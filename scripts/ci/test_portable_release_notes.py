@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from portable_release_notes import QUICK_DOWNLOADS, highlights, notes
+from check_published_installers import documentation_command, verify_download_alias
 from update_branch_release_index import END, index_body
 
 
@@ -64,6 +65,37 @@ class PortableReleaseNotesTest(unittest.TestCase):
         self.assertIn(f"/releases/download/{self.tag}/", before)
         self.assertIn("### Changelog", before)
         self.assertEqual(after.strip(), "Original channel notes")
+
+    def test_development_notes_use_the_fixed_installer_url(self):
+        text = notes(self.repo, "jvm-sfx-native-3.0.525-ci1-123abcd", "3.0.525-ci1-123abcd",
+                     "123abcd" + "0" * 33, "123", [], [])
+        endpoint = f"https://github.com/{self.repo}/releases/download/latest-jvm-sfx-native"
+        self.assertIn(f"curl -fsSLO {endpoint}/install-hict.sh && sh install-hict.sh --channel development", text)
+        self.assertIn(f"& ([scriptblock]::Create((irm {endpoint}/install-hict.ps1))) -Channel development", text)
+
+    def test_qualification_uses_the_documented_commands(self):
+        for channel, endpoint in (("stable", "releases/latest/download"),
+                                  ("development", "releases/download/latest-jvm-sfx-native")):
+            for language, switch in (("sh", "--no-start"), ("powershell", "-NoStart")):
+                with self.subTest(channel=channel, language=language):
+                    command = documentation_command(channel, language)
+                    self.assertIn(f"https://github.com/{self.repo}/{endpoint}/install-hict.", command)
+                    self.assertIn(switch, command)
+
+    def test_stable_latest_must_point_to_the_selected_installers_and_signatures(self):
+        signed = {name: f"sha256:{index}" for index, name in enumerate(
+            ["install-hict.sh", "install-hict.sh.sig", "install-hict.ps1", "install-hict.ps1.sig"])}
+        exact = {"tag_name": "v3.1.0", "draft": False, "prerelease": False}
+        latest = {"tag_name": "latest-master", "draft": False, "prerelease": False}
+        with patch("check_published_installers.release", side_effect=[exact, latest]), patch(
+            "check_published_installers.release_assets", side_effect=[signed, signed]
+        ):
+            verify_download_alias(self.repo, "v3.1.0", "stable", False)
+        with patch("check_published_installers.release", side_effect=[exact, latest]), patch(
+            "check_published_installers.release_assets", side_effect=[signed, signed | {"install-hict.ps1.sig": "old"}]
+        ):
+            with self.assertRaisesRegex(RuntimeError, r"verified install-hict.ps1.sig"):
+                verify_download_alias(self.repo, "v3.1.0", "stable", False)
 
 
 if __name__ == "__main__":

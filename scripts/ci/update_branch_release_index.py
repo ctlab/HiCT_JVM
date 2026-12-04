@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update stable download links after an exact release is verified."""
+"""Update channel downloads after an exact release is verified."""
 
 import argparse
 import json
@@ -79,12 +79,13 @@ def rename_asset(repo, asset, name):
                          "-f", f"name={name}"))
 
 
-def refresh_stable_update_files(repo, alias, release):
+def refresh_channel_files(repo, alias, release, channel):
     # Publish the small signed channel files at the fixed URLs. Keep every
     # former asset under an archival name, and leave package assets untouched.
     source = uploaded_assets(repo, release["id"])
-    names = [*KEYRING_ASSETS, *STABLE_UPDATE_ASSETS, *INSTALLER_ASSETS,
-             *(f"{name}.sig" for name in INSTALLER_ASSETS)]
+    names = [*INSTALLER_ASSETS, *(f"{name}.sig" for name in INSTALLER_ASSETS)]
+    if channel == "main":
+        names = [*KEYRING_ASSETS, *STABLE_UPDATE_ASSETS, *names]
     selected = [name for name in names if name in source]
     present = uploaded_assets(repo, alias["id"])
     pending = []
@@ -157,8 +158,8 @@ def update(repo, channel, tag, version):
     marker = re.match(rf"{re.escape(START)} ({VERSION}) -->", body)
     if marker is None or marker[1] != version:
         return
-    if channel == "main" and tag != alias:
-        refresh_stable_update_files(repo, current, release)
+    if tag != alias:
+        refresh_channel_files(repo, current, release, channel)
     options = ("--prerelease=false", "--latest=true") if channel == "main" else ("--latest=false",)
     with TemporaryDirectory() as directory:
         notes = Path(directory) / "notes.md"

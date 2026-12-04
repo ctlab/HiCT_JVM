@@ -217,7 +217,8 @@ function Read-HiCTManifest {
 }
 
 function Find-HiCTManifest {
-    if (-not $List -and -not $Version -and -not $explicitChannel -and $defaultTag) {
+    if (-not $List -and -not $Version -and $defaultTag -and
+        (-not $explicitChannel -or ($Channel -ceq 'development' -and $defaultChannel -ceq 'development'))) {
         return Read-HiCTManifest $Channel $defaultTag
     }
     if (-not $List -and -not $Version -and $Channel -ceq 'stable') {
@@ -432,10 +433,9 @@ function Install-HiCTPackage {
 
 $defaultTag = '@HICT_INSTALL_TAG@'
 if ($defaultTag.StartsWith('@')) { $defaultTag = '' }
+$defaultChannel = if ($defaultTag.StartsWith('jvm-sfx-native-')) { 'development' } else { 'stable' }
 $explicitChannel = [bool]$PSBoundParameters.ContainsKey('Channel')
-if (-not $Channel) {
-    $Channel = if ($defaultTag.StartsWith('jvm-sfx-native-')) { 'development' } else { 'stable' }
-}
+if (-not $Channel) { $Channel = $defaultChannel }
 if ($Channel -cnotin @('stable', 'development')) { Stop-HiCTInstaller 5 'Use -Channel stable or -Channel development.' }
 $testMode = $env:HICT_INSTALL_TEST_MODE -ceq '1'
 if (($BaseUrl -or $CaCert -or $env:HICT_TRUSTED_KEYS_FILE) -and -not $testMode) {

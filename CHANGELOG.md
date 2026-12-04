@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish signed one-line installers at the Development download URLs and verify the documented commands on each supported platform.
+
 - Keep letter-scale alignment lines within each scaffold while allowing lines across contig joins in a scaffold.
 
 - Unpack portable installers into versioned subfolders, explain failures with recovery steps, and keep verified packages when extraction fails.

@@ -2872,6 +2872,45 @@ jobs:
           fail_on_unmatched_files: true
           overwrite_files: false
 
+  published-installers:
+    name: Published installer commands (${{ matrix.os }})
+    needs: [prepare-release, publish-release-assets]
+    if: |
+      github.event_name == 'push' && needs.prepare-release.outputs.versioned_branch_release == 'true' &&
+      (github.ref_name == 'master' ||
+       (github.ref_name == 'jvm-sfx-native' && github.event.head_commit.message == 'Qualify Part L Development release'))
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HICT_RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+      HICT_RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+      HICT_INSTALL_CHANNEL: ${{ github.ref_name == 'master' && 'stable' || 'development' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the documented installer from GitHub Releases
+        shell: bash
+        run: |
+          python scripts/ci/check_published_installers.py --repo "$GITHUB_REPOSITORY" \
+            --version "$HICT_RELEASE_VERSION" --tag "$HICT_RELEASE_TAG" --channel "$HICT_INSTALL_CHANNEL"
+      - name: Rehearse the Stable installer against the exact Development staging tag
+        if: runner.os == 'Linux' && env.HICT_INSTALL_CHANNEL == 'development'
+        shell: bash
+        run: |
+          python scripts/ci/check_published_installers.py --repo "$GITHUB_REPOSITORY" \
+            --version "$HICT_RELEASE_VERSION" --tag "$HICT_RELEASE_TAG" --channel stable --staging
+
   windows-published-updater:
     name: Published Windows updater round trip (${{ matrix.baseline }})
     needs: [prepare-release, publish-release-assets]

@@ -5,30 +5,47 @@ sessions, and processed data in the folder you choose. They verify the release
 manifest before downloading and unpacking the package. Releases with a signed
 manifest include the installer scripts.
 
-## macOS 12 or newer and Linux x86-64 with glibc 2.17 or newer
+## Development
+
+macOS 12 or newer and Linux x86-64 with glibc 2.17 or newer
+
+<!-- installer-check: development sh -->
+```sh
+curl -fsSLO https://github.com/ctlab/HiCT_JVM/releases/download/latest-jvm-sfx-native/install-hict.sh && sh install-hict.sh --channel development --no-start
+```
+
+Windows 10 or 11 x64, in Windows PowerShell
+
+<!-- installer-check: development powershell -->
+```powershell
+& ([scriptblock]::Create((irm https://github.com/ctlab/HiCT_JVM/releases/download/latest-jvm-sfx-native/install-hict.ps1))) -Channel development -NoStart
+```
+
+## Stable
+
+If the Stable command returns 404 before v3.1.0, use the Development command above.
+
+macOS and Linux
+
+<!-- installer-check: stable sh -->
+```sh
+curl -fsSLO https://github.com/ctlab/HiCT_JVM/releases/latest/download/install-hict.sh && sh install-hict.sh --no-start
+```
+
+With wget
 
 ```sh
-curl -fsSLO https://github.com/ctlab/HiCT_JVM/releases/latest/download/install-hict.sh && sh install-hict.sh
+wget -q https://github.com/ctlab/HiCT_JVM/releases/latest/download/install-hict.sh && sh install-hict.sh --no-start
 ```
 
-With wget, use:
+Windows PowerShell
 
-```sh
-wget -q https://github.com/ctlab/HiCT_JVM/releases/latest/download/install-hict.sh && sh install-hict.sh
-```
-
-## Windows 10 or 11 x64
-
+<!-- installer-check: stable powershell -->
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/ctlab/HiCT_JVM/releases/latest/download/install-hict.ps1 | iex"
+& ([scriptblock]::Create((irm https://github.com/ctlab/HiCT_JVM/releases/latest/download/install-hict.ps1))) -NoStart
 ```
 
-To pass options in Windows PowerShell, use:
-
-```powershell
-$url = 'https://github.com/ctlab/HiCT_JVM/releases/latest/download/install-hict.ps1'
-& ([scriptblock]::Create((irm $url))) -Channel development
-```
+Remove `--no-start` or `-NoStart` to open HiCT as soon as installation finishes.
 
 If the computer only allows approved scripts, download the HiCT `.exe` from
 the release page.
