@@ -51,6 +51,7 @@ import javax.swing.JTextField;
 import javax.swing.plaf.FontUIResource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class LauncherLayoutTest {
@@ -165,6 +166,7 @@ final class LauncherLayoutTest {
             frame.setContentPane(launcher.createMainPanel());
             LauncherSizing.fitMainWindow(frame, workArea, size.factor(), true);
             var scenario = "%d×%d at %.0f%%".formatted(pixels[0], pixels[1], 100 * scale);
+            assertFalse(frame.isDisplayable(), "Fitting a fresh Launcher must not create a native window: " + scenario);
             assertWindowWithinWorkArea(frame, workArea, scenario);
             System.out.printf("Fresh Launcher %s: %dx%d logical pixels in %dx%d%n", scenario,
               frame.getWidth(), frame.getHeight(), workArea.width, workArea.height);
@@ -179,7 +181,8 @@ final class LauncherLayoutTest {
   private static void assertWindowWithinWorkArea(JFrame frame, Rectangle workArea, String scenario) {
     assertTrue(frame.getWidth() * 10 <= workArea.width * 9, "Window exceeds 90% of work-area width: " + scenario);
     assertTrue(frame.getHeight() * 10 <= workArea.height * 9, "Window exceeds 90% of work-area height: " + scenario);
-    assertTrue(workArea.contains(frame.getBounds()), "Window lies outside the work area: " + scenario);
+    assertTrue(workArea.contains(frame.getBounds()),
+      () -> "Window " + frame.getBounds() + " lies outside " + workArea + ": " + scenario);
   }
 
   @Test

@@ -357,6 +357,11 @@ public final class HictLauncherGui {
       configureShortcuts();
       this.frame.addWindowListener(new WindowAdapter() {
         @Override
+        public void windowOpened(final WindowEvent e) {
+          fitMainWindow(true);
+        }
+
+        @Override
         public void windowClosing(final WindowEvent e) {
           requestStop(true);
         }

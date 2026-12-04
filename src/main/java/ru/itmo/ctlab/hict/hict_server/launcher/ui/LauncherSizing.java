@@ -7,6 +7,7 @@ import java.awt.Dimension;
 import java.awt.GraphicsConfiguration;
 import java.awt.GraphicsEnvironment;
 import java.awt.Component;
+import java.awt.Container;
 import java.awt.Insets;
 import java.awt.MouseInfo;
 import java.awt.Rectangle;
@@ -15,6 +16,7 @@ import java.awt.Window;
 import java.util.function.BiFunction;
 import javax.swing.JButton;
 import javax.swing.Icon;
+import javax.swing.JFrame;
 import javax.swing.UIManager;
 import javax.swing.border.AbstractBorder;
 import javax.swing.plaf.FontUIResource;
@@ -213,6 +215,17 @@ public final class LauncherSizing {
 
   private static Dimension pack(Window window, double contentWidth, float size, int maxWidth, int maxHeight) {
     apply(size);
+    if (window instanceof JFrame frame) {
+      // Measure the Java content before creating an on-screen peer or changing its native bounds.
+      var root = frame.getRootPane();
+      var decoration = frame.getInsets();
+      int width = Math.min(Math.max(em(contentWidth), frame.getMinimumSize().width), maxWidth);
+      int decorationHeight = decoration.top + decoration.bottom;
+      root.setSize(Math.max(1, width - decoration.left - decoration.right),
+        Math.max(1, maxHeight - decorationHeight));
+      layoutContents(root);
+      return new Dimension(width, root.getPreferredSize().height + decorationHeight);
+    }
     window.pack();
     int width = Math.min(Math.max(em(contentWidth), window.getMinimumSize().width), maxWidth);
     window.setSize(width, Math.min(window.getHeight(), maxHeight));
@@ -220,5 +233,12 @@ public final class LauncherSizing {
     // Width-dependent text can calculate its height after the first layout.
     var preferred = window.getPreferredSize();
     return new Dimension(width, preferred.height);
+  }
+
+  private static void layoutContents(Container parent) {
+    parent.doLayout();
+    for (var child : parent.getComponents()) {
+      if (child.isVisible() && child instanceof Container nested) layoutContents(nested);
+    }
   }
 }
