@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Inspect the Windows installer test folder after restoring its permissions to verify that failed unpacking left it empty.
+
 - Verify the documented installer commands and the signed installed and portable update through the previous Windows Launcher.
 
 - Refresh colour changes when an older workspace resumes and offer a reload if it loses its connection.

@@ -462,7 +462,6 @@ class InstallerAcceptance(unittest.TestCase):
             try:
                 result = self.invocation(mode, ["--portable", str(denied)], expected=4)
                 self.assertIn("Check that you can write there", result.stderr)
-                self.assertFalse(list(denied.iterdir()))
                 downloads = self.home / "Downloads"
                 archive, = downloads.iterdir()
                 self.assert_verified_package(downloads, archive.name.split("-portable.zip")[0].removesuffix(".run"))
@@ -472,6 +471,7 @@ class InstallerAcceptance(unittest.TestCase):
                     subprocess.run(["icacls", denied, "/remove:d", user], check=True, capture_output=True)
                 else:
                     denied.chmod(0o700)
+            self.assertFalse(list(denied.iterdir()))
 
     def assert_verified_package(self, folder, package):
         files = list(folder.glob(f"{package}*.zip")) + list(folder.glob(f"{package}.run"))
