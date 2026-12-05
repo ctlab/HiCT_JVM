@@ -114,6 +114,16 @@ public final class ReinforcementHdf5Fixture {
   }
 
   public static void main(String[] args) throws Exception {
+    if (args.length == 2 && args[0].equals("layer-half")) {
+      var contacts = new ArrayList<long[]>();
+      for (int row = 0; row < 1_280; row += 3) {
+        for (int col = row; col < 1_280; col += 3) {
+          contacts.add(new long[]{row * 1000L, col * 1000L, 2 + (row + col) % 17});
+        }
+      }
+      create(Path.of(args[1]), "layer-half", List.of(1000L, 4000L), 1_280_000L, contacts.toArray(long[][]::new));
+      return;
+    }
     if (args.length == 2 && args[0].equals("zero-bin")) {
       zeroBin(Path.of(args[1]));
       return;

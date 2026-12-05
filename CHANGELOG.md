@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep map tiles complete when switching between Full, Above and Below, and synchronize Shown across attached windows.
+
 - Retry temporary Git failures while building the pinned WebUI revision.
 
 - Skip damaged BigWig blocks, mark affected track ranges, and report the damage while healthy data stays visible.

@@ -34,7 +34,6 @@ import io.vertx.core.shareddata.LocalMap;
 import io.vertx.ext.web.Router;
 import ru.itmo.ctlab.hict.hict_server.dto.RequestJson;
 import lombok.NonNull;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -86,16 +85,39 @@ import java.util.WeakHashMap;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-@RequiredArgsConstructor
 @Slf4j
 public class TileHandlersHolder extends HandlersHolder {
   private final Vertx vertx;
+  private final Runnable afterLayerTileAcquired;
   private final RenderCaptureRegistry renderCaptures = new RenderCaptureRegistry();
   private final Map<SourceHandle, LinkedHashMap<LayerTileKey, TileResponsePayload>> layerTileCache = new WeakHashMap<>();
   private static final int LAYER_CACHE_ENTRIES = 16;
   private static final int LAYER_CACHE_MAX_PNG_BYTES = 160 * 1024;
 
-  private record LayerTileKey(long sourceVersion, long tileGeneration, String query) {}
+  private record LayerTileKey(long sourceVersion, long tileGeneration, Half half, String query) {}
+
+  public TileHandlersHolder(Vertx vertx) {
+    this(vertx, testTileDelay());
+  }
+
+  public TileHandlersHolder(Vertx vertx, Runnable afterLayerTileAcquired) {
+    this.vertx = vertx;
+    this.afterLayerTileAcquired = afterLayerTileAcquired;
+  }
+
+  private static Runnable testTileDelay() {
+    var configured = System.getenv("HICT_TEST_TILE_DELAY_MS");
+    if (configured == null) return () -> {};
+    var delay = Math.clamp(Long.parseLong(configured), 0, 1000);
+    return () -> {
+      try {
+        Thread.sleep(delay);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new java.util.concurrent.CancellationException("Tile interrupted");
+      }
+    };
+  }
   private final java.util.concurrent.Semaphore captureFitting = new java.util.concurrent.Semaphore(1);
   private final String statisticsInstance = java.util.UUID.randomUUID().toString();
   private record StatisticsExpectedProfile(String revision, long bpResolution,
@@ -913,17 +935,19 @@ public class TileHandlersHolder extends HandlersHolder {
       return null;
     }
     try (var lease = registry.acquire(sourceId)) {
+      afterLayerTileAcquired.run();
       var source = lease.source();
+      var defaultHalf = half == null ? lease.half() : null;
+      var placement = defaultHalf == null ? Half.parse(half) : defaultHalf;
       var format = TileFormat.valueOf(ctx.request().getParam("format", "JSON_PNG_WITH_RANGES"));
       var key = new LayerTileKey(lease.version(),
-        getScheduler(ctx).currentGeneration(RequestTaskScheduler.CancellationDomain.TILE), ctx.request().query());
+        getScheduler(ctx).currentGeneration(RequestTaskScheduler.CancellationDomain.TILE), placement, ctx.request().query());
       boolean cacheable = capture == null && format != TileFormat.JSON_PNG_WITH_RANGES;
       var response = cacheable ? readLayerTile(source, key) : null;
       if (response == null) {
-        response = measurement.describe(renderTile(ctx, capture, source,
-          half == null ? source.half() : Half.parse(half), measurement));
+        response = measurement.describe(renderTile(ctx, capture, source, placement, measurement));
       }
-      lease.requireCurrent();
+      lease.requireCurrent(defaultHalf);
       if (response == null) return null;
       if (cacheable && response.binaryBody() != null && response.binaryBody().length() <= LAYER_CACHE_MAX_PNG_BYTES) {
         cacheLayerTile(source, key, response);
@@ -931,6 +955,7 @@ public class TileHandlersHolder extends HandlersHolder {
       var headers = new HashMap<>(response.headers());
       headers.put("x-hict-source-id", source.id());
       headers.put("x-hict-source-version", Long.toString(lease.version()));
+      if (defaultHalf != null) headers.put("x-hict-source-default-half", defaultHalf.name());
       return new TileResponsePayload(response.contentType(), response.jsonBody(), response.binaryBody(), Map.copyOf(headers));
     }
   }
@@ -954,7 +979,9 @@ public class TileHandlersHolder extends HandlersHolder {
     var source = response.headers().get("x-hict-source-id");
     if (source == null) return true;
     var map = vertx.sharedData().<String, Object>getLocalMap("hict_server");
-    return SourceRegistry.get(map).isCurrent(source, Long.parseLong(response.headers().get("x-hict-source-version")));
+    var defaultHalf = response.headers().get("x-hict-source-default-half");
+    return SourceRegistry.get(map).isCurrent(source, Long.parseLong(response.headers().get("x-hict-source-version")),
+      defaultHalf == null ? null : Half.parse(defaultHalf));
   }
 
   private TileResponsePayload renderTile(final @NotNull io.vertx.ext.web.RoutingContext ctx,

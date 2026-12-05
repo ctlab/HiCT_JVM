@@ -134,6 +134,56 @@ class ApiHttpIntegrationTest {
   }
 
   @Test
+  void layerPlacementAndNamePreserveAnInFlightExplicitHalfTile() throws Exception {
+    var sourceFile = ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture.create(tempDataDir, "shown", List.of(4L));
+    var acquired = new CountDownLatch(1);
+    var resume = new CountDownLatch(1);
+    var pauseOnce = new AtomicBoolean(true);
+    startServerWithInfoAndFileHandlers(router -> {}, () -> {
+      if (!pauseOnce.getAndSet(false)) return;
+      acquired.countDown();
+      try {
+        if (!resume.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Tile was not released");
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new java.util.concurrent.CancellationException();
+      }
+    });
+    vertx.sharedData().getLocalMap("hict_server").put("visualizationOptions",
+      new ShareableWrappers.SimpleVisualizationOptionsWrapper(new SimpleVisualizationOptions(
+        0, 0, false, false, false,
+        new SimpleLinearGradient(32, java.awt.Color.WHITE, java.awt.Color.RED, 0, 10))));
+    assertEquals(200, post("/open", new JsonObject().put("filename", sourceFile.getFileName().toString()).encode()).statusCode());
+    var before = new JsonObject(post("/sources/list", "{}").body()).getJsonArray("sources").getJsonObject(0);
+    var id = before.getString("id");
+    var path = "/get_tile?source=" + id + "&bpResolution=4&row=0&col=0&tile_size=4";
+    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path + "&half=full")).GET().build();
+    var explicit = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+    try {
+      assertTrue(acquired.await(10, TimeUnit.SECONDS));
+      var body = new JsonObject().put("id", id).put("half", "UPPER");
+      assertEquals(200, post("/sources/update", body.encode()).statusCode());
+      assertEquals(200, post("/sources/update", new JsonObject().put("id", id).put("displayName", "Renamed map").encode()).statusCode());
+      var current = new JsonObject(post("/sources/list", "{}").body()).getJsonArray("sources").getJsonObject(0);
+      assertEquals("UPPER", current.getString("half"));
+      assertEquals("Renamed map", current.getString("displayName"));
+      assertEquals(before.getLong("version"), current.getLong("version"));
+      assertEquals(before.getLong("contentVersion"), current.getLong("contentVersion"));
+      assertEquals(before.getLong("visualizationVersion") + 2, current.getLong("visualizationVersion"));
+    } finally {
+      resume.countDown();
+    }
+    var tile = explicit.get(10, TimeUnit.SECONDS);
+    assertEquals(200, tile.statusCode(), tile.body());
+    assertTrue(tile.headers().firstValue("x-hict-cancelled").isEmpty());
+    var fullImage = new JsonObject(tile.body()).getString("image");
+    assertEquals(fullImage, new JsonObject(get(path + "&half=full").body()).getString("image"));
+    var implicit = new JsonObject(get(path).body()).getString("image");
+    assertEquals(new JsonObject(get(path + "&half=upper").body()).getString("image"), implicit);
+    assertFalse(fullImage.equals(implicit));
+  }
+
+  @Test
   void bothOverlayToolsGenerateFineLevelsAcrossAnOmittedContig() throws Exception {
     var adapter = System.getenv("HICT_MODDOTPLOT_BIN");
     var aligner = System.getenv("HICT_MINIMAP2_BIN");
@@ -1625,6 +1675,11 @@ class ApiHttpIntegrationTest {
   }
 
   private void startServerWithInfoAndFileHandlers(java.util.function.Consumer<Router> configure) throws Exception {
+    startServerWithInfoAndFileHandlers(configure, null);
+  }
+
+  private void startServerWithInfoAndFileHandlers(java.util.function.Consumer<Router> configure,
+                                                   Runnable afterLayerTileAcquired) throws Exception {
     vertx = Vertx.vertx();
     scheduler = new RequestTaskScheduler(vertx, schedulerConfig());
 
@@ -1646,7 +1701,9 @@ class ApiHttpIntegrationTest {
     new FSHandlersHolder(vertx).addHandlersToRouter(router);
     conversionHandlers.apply(vertx).addHandlersToRouter(router);
     new FileOpHandlersHolder(vertx).addHandlersToRouter(router);
-    new TileHandlersHolder(vertx).addHandlersToRouter(router);
+    var tileHandlers = afterLayerTileAcquired == null
+      ? new TileHandlersHolder(vertx) : new TileHandlersHolder(vertx, afterLayerTileAcquired);
+    tileHandlers.addHandlersToRouter(router);
     new ApiDocsHandlersHolder().addHandlersToRouter(router);
 
     server = vertx.createHttpServer();

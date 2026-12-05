@@ -123,7 +123,8 @@ public final class SourceRegistry implements Shareable {
     }
 
     public synchronized void invalidateVisualization(boolean signalChanged) {
-      visualizationVersion = ++version;
+      visualizationVersion++;
+      version++;
       if (signalChanged) contentVersion = version;
     }
 
@@ -136,11 +137,13 @@ public final class SourceRegistry implements Shareable {
     }
 
     public synchronized void update(String name, Half placement) {
-      if (name != null) displayName = name;
-      if (placement != null && placement != half) {
-        half = placement;
-        invalidate();
-      }
+      boolean renamed = name != null && !displayName.equals(name);
+      boolean moved = placement != null && half != placement;
+      if (renamed) displayName = name;
+      if (moved) half = placement;
+      // Display names and default placement are presentation state.
+      // Explicit-half tiles still render the same pixels.
+      if (renamed || moved) visualizationVersion++;
     }
 
     public synchronized void invalidate() {
@@ -149,7 +152,7 @@ public final class SourceRegistry implements Shareable {
 
     private synchronized Lease acquire() {
       if (retired) throw new CancellationException("Layer was detached");
-      var lease = new Lease(this, version);
+      var lease = new Lease(this, version, half);
       readers.add(lease);
       return lease;
     }
@@ -190,18 +193,27 @@ public final class SourceRegistry implements Shareable {
   public static final class Lease implements AutoCloseable {
     private final SourceHandle source;
     private final long version;
+    private final Half half;
 
-    private Lease(SourceHandle source, long version) {
+    private Lease(SourceHandle source, long version, Half half) {
       this.source = source;
       this.version = version;
+      this.half = half;
     }
 
     public SourceHandle source() { return source; }
     public long version() { return version; }
+    public Half half() { return half; }
 
     public void requireCurrent() {
+      requireCurrent(null);
+    }
+
+    public void requireCurrent(Half defaultHalf) {
       synchronized (source) {
-        if (source.retired || source.version != version) throw new CancellationException("Layer changed");
+        if (source.retired || source.version != version || (defaultHalf != null && source.half != defaultHalf)) {
+          throw new CancellationException("Layer changed");
+        }
       }
     }
 
@@ -279,9 +291,12 @@ public final class SourceRegistry implements Shareable {
     return require(id).acquire();
   }
 
-  public synchronized boolean isCurrent(String id, long version) {
+  public synchronized boolean isCurrent(String id, long version, Half defaultHalf) {
     var source = sources.get(id);
-    return source != null && source.version() == version;
+    if (source == null) return false;
+    synchronized (source) {
+      return source.version == version && (defaultHalf == null || source.half == defaultHalf);
+    }
   }
 
   public synchronized void requireRoom() {

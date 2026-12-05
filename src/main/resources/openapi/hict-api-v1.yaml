@@ -3302,7 +3302,9 @@ components:
         half: { $ref: '#/components/schemas/SourceHalf' }
         assembly: { type: boolean }
         pipelineMode: {type: string, enum: [STANDARD, CUSTOM]}
-        version: { type: integer, format: int64 }
+        version: { type: integer, format: int64, description: Tile revision. Changing the layer name or its default half leaves explicit-half tiles valid. }
+        contentVersion: { type: integer, format: int64, description: Changes when matrix or rendered-signal values change. }
+        visualizationVersion: { type: integer, format: int64, description: Changes when shared presentation or visualization settings change. }
         compatibility: { $ref: '#/components/schemas/GenericMap' }
         capabilities: { $ref: '#/components/schemas/GenericMap' }
         comparison: { $ref: '#/components/schemas/SourceComparison' }

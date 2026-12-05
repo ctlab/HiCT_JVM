@@ -61,6 +61,7 @@ def main():
         "check_figure_print_size_browser.py": False,
         "check_visualization_transactions_browser.py": True,
         "check_tracks_workspace_browser.py": True,
+        "check_layer_half_switch_browser.py": True,
         "check_track_formats_browser.py": True,
         "check_signal_track_range_browser.py": True,
         "check_automatic_session_attach.py": True,

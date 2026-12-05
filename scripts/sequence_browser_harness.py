@@ -16,13 +16,14 @@ from urllib.request import Request, urlopen
 
 
 class HictTestServer:
-    def __init__(self, jar, data, log):
+    def __init__(self, jar, data, log, *, environment=None):
         self.jar = Path(jar).resolve()
         self.data = Path(data).resolve()
         self.log = Path(log).resolve()
         self.process = None
         self.stream = None
         self.artifact = None
+        self.environment = environment or {}
 
     def __enter__(self):
         with socket.socket() as reservation:
@@ -37,6 +38,7 @@ class HictTestServer:
             "VXPORT": str(port),
             "HICT_BIND_HOST": "127.0.0.1",
             "SERVE_WEBUI": "false",
+            **self.environment,
         }
         self.artifact = self._snapshot_artifact()
         try:

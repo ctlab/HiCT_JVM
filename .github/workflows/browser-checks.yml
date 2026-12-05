@@ -71,6 +71,8 @@ jobs:
           python scripts/run_browser_checks.py --jar "${artifacts[0]}" \
             --webui src/main/resources/webui --webui-source build/webui/HiCT_WebUI \
             --output browser-results
+          jq --exit-status '.status == "passed" and .delayMs > 0' \
+            browser-results/run-1/check_layer_half_switch_browser/screens/results.json
       - name: Read the nightly Borrelia fixture pin
         id: borrelia
         if: github.event_name == 'schedule'
