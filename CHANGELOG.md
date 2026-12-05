@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Draw large BigWig tracks from their indexed zoom summaries and keep memory bounded when querying dense tracks.
+
 - Refresh tiles, histograms, and statistics after a pipeline changes signal values, including in another window.
 
 - Drive the signed Windows Launcher's actual command line in the update test and retry Apple Silicon qualification after a GitHub API rate limit.

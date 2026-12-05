@@ -34,12 +34,15 @@ import htsjdk.samtools.SAMSequenceDictionary;
 import htsjdk.samtools.SamReader;
 import htsjdk.samtools.SamReaderFactory;
 import htsjdk.samtools.ValidationStringency;
+import htsjdk.samtools.seekablestream.SeekableFileStream;
 import htsjdk.samtools.util.CloseableIterator;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.broad.igv.bbfile.BBFileReader;
-import org.broad.igv.bbfile.BigWigIterator;
+import org.broad.igv.bbfile.BBFileHeader;
+import org.broad.igv.bbfile.BBTotalSummaryBlock;
+import org.broad.igv.bbfile.BPTree;
 import org.broad.igv.bbfile.WigItem;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -97,6 +100,7 @@ public class Track1DManager implements AutoCloseable {
     "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#bab0ab"
   );
   private static final int MAX_FEATURES_PER_QUERY = 250_000;
+  private static final int MAX_VIEWPORT_BUCKETS = 8192;
   private static final int FEATURE_DIRECT_RENDER_MAX_FEATURES = 12_000;
   private static final int FEATURE_DENSITY_MAX_BINS = 2_500;
   private static final String COOLER_WEIGHTS_SOURCE_FILE = "__internal__/cooler_weights";
@@ -807,7 +811,7 @@ public class Track1DManager implements AutoCloseable {
                                                   long startBp, long endBp, int widthPx, long sourceBpResolution) {
     if (!primary.getResolutionToIndex().containsKey(sourceBpResolution) || sourceBpResolution <= 0)
       throw new IllegalArgumentException("Unsupported source resolution for sequence tracks: " + sourceBpResolution);
-    if (widthPx < 1 || widthPx > 8192)
+    if (widthPx < 1 || widthPx > MAX_VIEWPORT_BUCKETS)
       throw new IllegalArgumentException("Sequence track width must be between 1 and 8192 pixels");
     if (Math.subtractExact(Math.max(startBp,endBp),Math.min(startBp,endBp)) > 1_048_576)
       throw new IllegalArgumentException("Sequence track query must span at most 1048576 bases");
@@ -937,7 +941,7 @@ public class Track1DManager implements AutoCloseable {
                                                  final int widthPx,
                                                  final long bpResolution,
                                                  final @NotNull QueryLengthUnit units) {
-    final var safeWidth = Math.max(1, widthPx);
+    final var safeWidth = Math.clamp(widthPx, 1, MAX_VIEWPORT_BUCKETS);
     final var segmentsBuildResult =
       buildSourceToAssemblySegments(primaryChunkedFile, this.linkedFastaAliasesBySource, bpResolution);
     final var totalVisiblePixels = segmentsBuildResult.totalVisiblePixels();
@@ -978,7 +982,7 @@ public class Track1DManager implements AutoCloseable {
                                                  final long endPx,
                                                  final int widthPx,
                                                  final long bpResolution) {
-    final var safeWidth = Math.max(1, widthPx);
+    final var safeWidth = Math.clamp(widthPx, 1, MAX_VIEWPORT_BUCKETS);
     final var segmentsBuildResult =
       buildSourceToAssemblySegments(primaryChunkedFile, this.linkedFastaAliasesBySource, bpResolution);
     final var totalVisiblePixels = segmentsBuildResult.totalVisiblePixels();
@@ -1321,6 +1325,10 @@ public class Track1DManager implements AutoCloseable {
                 bpResolution
               ));
             }
+          } catch (java.util.concurrent.CancellationException cancelled) {
+            throw cancelled;
+          } catch (TrackQueryLimitException limited) {
+            trackRenders.add(track.toErrorRender(limited.getMessage()));
           } catch (final RuntimeException ex) {
             final var message = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
             log.error("Failed to query 1D track {} ({})", track.name(), track.trackId(), ex);
@@ -1413,7 +1421,7 @@ public class Track1DManager implements AutoCloseable {
   private @Nullable TrackPrecomputeRuntime maybeScheduleTrackPrecomputeFromQuery(final @NotNull ChunkedFile chunkedFile,
                                                                                  final @NotNull TrackState track) {
     // These weights are already resident and change with the active normalization.
-    if (track.type() == TrackType.COOLER_WEIGHTS) return null;
+    if (usesViewportQueriesOnly(track)) return null;
     final var runtime = this.precomputeRuntimeByTrackId.get(track.trackId());
     if (runtime != null && (runtime.isActive() || "cancelled".equals(runtime.status))) {
       return runtime;
@@ -1429,7 +1437,7 @@ public class Track1DManager implements AutoCloseable {
   private void scheduleTrackPrecompute(final @NotNull ChunkedFile chunkedFile,
                                        final @NotNull TrackState track,
                                        final boolean force) {
-    if (track.type() == TrackType.COOLER_WEIGHTS) return;
+    if (usesViewportQueriesOnly(track)) return;
     synchronized (this.precomputeRuntimeByTrackId) {
       final var previous = this.precomputeRuntimeByTrackId.get(track.trackId());
       if (previous != null && previous.isActive()) return;
@@ -1438,6 +1446,11 @@ public class Track1DManager implements AutoCloseable {
       this.precomputeRuntimeByTrackId.put(track.trackId(), runtime);
       runtime.setJob(this.precomputeJobExecutor.submit(() -> runTrackPrecompute(chunkedFile, track, force, runtime)));
     }
+  }
+
+  private static boolean usesViewportQueriesOnly(TrackState track) {
+    return track.type() == TrackType.COOLER_WEIGHTS
+      || track.dataSource() instanceof BigWigTrackDataSource bigWig && bigWig.useViewportQueriesOnly;
   }
 
   private void runTrackPrecompute(final @NotNull ChunkedFile chunkedFile,
@@ -1573,7 +1586,7 @@ public class Track1DManager implements AutoCloseable {
                                                           final int widthPx,
                                                           final long bpResolution,
                                                           final @NotNull String assemblySignature) {
-    if (track.type() == TrackType.COOLER_WEIGHTS || track.dataSource().renderStyle() == RenderStyle.FEATURE) {
+    if (usesViewportQueriesOnly(track) || track.dataSource().renderStyle() == RenderStyle.FEATURE) {
       return null;
     }
     final var totalVisiblePixels = orderedSegments.isEmpty() ? 0L : orderedSegments.get(orderedSegments.size() - 1).visiblePxEnd();
@@ -3064,84 +3077,6 @@ public class Track1DManager implements AutoCloseable {
     return bins;
   }
 
-  private static @NotNull List<TrackBin> aggregateBigWigFeatures(final @NotNull List<ProjectedFeature> projectedFeatures,
-                                                                 final long queryStartPx,
-                                                                 final long queryEndPx,
-                                                                 final int widthPx,
-                                                                 final @NotNull BigWigAggregationMode mode,
-                                                                 final @NotNull List<AssemblySegment> orderedSegments,
-                                                                 final long bpResolution) {
-    final var bucketCount = Math.max(1, widthPx);
-    final var span = Math.max(1L, queryEndPx - queryStartPx);
-    final var bucketSpan = Math.max(1.0d, span / (double) bucketCount);
-    final var nativeAggregation = projectedFeatures.stream().anyMatch(f -> f.value() < 0) ? null : tryAggregateProjectedFeaturesNative(
-      projectedFeatures,
-      queryStartPx,
-      queryEndPx,
-      bucketCount,
-      nativeIntervalModeCode(mode),
-      true
-    );
-    if (nativeAggregation != null) {
-      return finalizeNativeAggregationBins(
-        nativeAggregation,
-        queryStartPx,
-        queryEndPx,
-        bucketSpan,
-        orderedSegments,
-        bpResolution
-      );
-    }
-    final double[] maxValues = new double[bucketCount];
-    final double[] weightedSums = new double[bucketCount];
-    final double[] overlapSums = new double[bucketCount];
-    final long[] counts = new long[bucketCount];
-    Arrays.fill(maxValues, Double.NEGATIVE_INFINITY);
-    for (final var feature : projectedFeatures) {
-      int left = (int) Math.floor((feature.startPx() - queryStartPx) / bucketSpan);
-      int right = (int) Math.ceil((feature.endPx() - queryStartPx) / bucketSpan) - 1;
-      left = Math.max(0, Math.min(left, bucketCount - 1));
-      right = Math.max(0, Math.min(right, bucketCount - 1));
-      for (int i = left; i <= right; i++) {
-        final var bucketStart = queryStartPx + (long) Math.floor(i * bucketSpan);
-        final var bucketEnd = Math.min(queryEndPx, queryStartPx + (long) Math.ceil((i + 1) * bucketSpan));
-        final var overlap = Math.min(feature.endPx(), bucketEnd) - Math.max(feature.startPx(), bucketStart);
-        if (overlap <= 0L) {
-          continue;
-        }
-        maxValues[i] = Math.max(maxValues[i], feature.value());
-        weightedSums[i] += feature.value() * overlap;
-        overlapSums[i] += overlap;
-        counts[i]++;
-      }
-    }
-    final var bins = new ArrayList<TrackBin>(bucketCount);
-    for (int i = 0; i < bucketCount; i++) {
-      if (counts[i] <= 0) {
-        continue;
-      }
-      final var startPx = queryStartPx + (long) Math.floor(i * bucketSpan);
-      final var endPx = Math.min(queryEndPx, queryStartPx + (long) Math.ceil((i + 1) * bucketSpan));
-      final var safeEndPx = Math.max(startPx + 1L, endPx);
-      final var bucketWidth = Math.max(1.0d, safeEndPx - startPx);
-      final double value = switch (mode) {
-        case MAX -> maxValues[i];
-        case MEAN -> overlapSums[i] > 0.0d ? weightedSums[i] / overlapSums[i] : 0.0d;
-        case SUM -> weightedSums[i] / bucketWidth;
-      };
-      bins.add(aggregateSignalBin(
-        orderedSegments,
-        bpResolution,
-        startPx,
-        safeEndPx,
-        value,
-        counts[i],
-        null
-      ));
-    }
-    return bins;
-  }
-
   private static @NotNull List<TrackBin> aggregateCoverageFeatures(final @NotNull List<ProjectedFeature> projectedFeatures,
                                                                    final long queryStartPx,
                                                                    final long queryEndPx,
@@ -3301,14 +3236,6 @@ public class Track1DManager implements AutoCloseable {
     );
   }
 
-  private static int nativeIntervalModeCode(final @NotNull BigWigAggregationMode mode) {
-    return switch (mode) {
-      case MAX -> 1;
-      case MEAN -> 2;
-      case SUM -> 3;
-    };
-  }
-
   private static void accumulateBigWigValue(final long featureStart,
                                             final long featureEnd,
                                             final double featureValue,
@@ -3352,8 +3279,8 @@ public class Track1DManager implements AutoCloseable {
     }
     for (var segment : segments) {
       if (segment.visiblePxEnd() <= queryStart || segment.visiblePxStart() >= queryEnd) continue;
-      int first = Math.max(0, (int) Math.floor((segment.visiblePxStart() - queryStart) / bucketSpan));
-      int last = Math.min(bucketCount - 1, (int) Math.ceil((segment.visiblePxEnd() - queryStart) / bucketSpan) - 1);
+      int first = Math.max(0, (int) Math.floor((segment.visiblePxStart() - queryStart) / bucketSpan) - 1);
+      int last = Math.min(bucketCount - 1, (int) Math.ceil((segment.visiblePxEnd() - queryStart) / bucketSpan));
       for (int i = first; i <= last; i++) {
         long start = queryStart + (long) Math.floor(i * bucketSpan);
         long end = Math.min(queryEnd, queryStart + (long) Math.ceil((i + 1) * bucketSpan));
@@ -3384,24 +3311,43 @@ public class Track1DManager implements AutoCloseable {
     }
   }
 
-  private static void accumulateBigWigBpValue(ProjectedFeature feature, AssemblySegment segment,
-                                              long sourceStart, long sourceEnd, long queryStart, long queryEnd,
-                                              double bucketSpan, long resolution, double[] maxima,
-                                              double[] weightedSums, double[] overlapSums, long[] counts) {
-    int first = Math.max(0, (int) Math.floor((feature.startPx() - queryStart) / bucketSpan));
-    int last = Math.min(counts.length - 1, (int) Math.ceil((feature.endPx() - queryStart) / bucketSpan) - 1);
+  private static void accumulateBigWigRecord(AssemblySegment segment, long sourceStart, long sourceEnd,
+                                              double maximum, double mean, double coveredFraction,
+                                              long queryStart, long queryEnd, double bucketSpan, long resolution,
+                                              double[] maxima, double[] weightedSums, double[] overlapSums,
+                                              long[] counts) {
+    final long clippedStart = Math.max(sourceStart, segment.sourceStart());
+    final long clippedEnd = Math.min(sourceEnd, segment.sourceEnd());
+    if (clippedEnd <= clippedStart) return;
+    final long assemblyStart = segment.assemblyStart() + (segment.reversed()
+      ? segment.sourceEnd() - clippedEnd : clippedStart - segment.sourceStart());
+    final long assemblyEnd = segment.assemblyStart() + (segment.reversed()
+      ? segment.sourceEnd() - clippedStart : clippedEnd - segment.sourceStart());
+    final long startPx = segment.visiblePxStart() + assemblyBpToLocalPx(segment, assemblyStart, resolution);
+    final long endPx = segment.visiblePxStart() + assemblyBpToLocalPx(segment, assemblyEnd - 1, resolution) + 1;
+    // Bucket ends are rounded outwards. Test the neighboring buckets as well
+    // so floating-point rounding at a nominally integral boundary loses no base.
+    final int first = Math.max(0, (int) Math.floor((startPx - queryStart) / bucketSpan) - 1);
+    final int last = Math.min(counts.length - 1, (int) Math.ceil((endPx - queryStart) / bucketSpan));
     for (int i = first; i <= last; i++) {
       long start = queryStart + (long) Math.floor(i * bucketSpan);
       long end = Math.min(queryEnd, queryStart + (long) Math.ceil((i + 1) * bucketSpan));
-      var interval = mapVisiblePxIntervalToSegmentSource(segment, start, end, resolution);
-      if (interval.isEmpty()) continue;
-      long overlap = Math.min(sourceEnd, interval.get().end()) - Math.max(sourceStart, interval.get().start());
-      if (overlap > 0) {
-        maxima[i] = Math.max(maxima[i], feature.value());
-        weightedSums[i] += feature.value() * overlap;
-        overlapSums[i] += overlap;
-        counts[i]++;
+      long overlap;
+      if (resolution == 1) {
+        overlap = Math.min(endPx, end) - Math.max(startPx, start);
+      } else {
+        var interval = mapVisiblePxIntervalToSegmentSource(segment, start, end, resolution);
+        if (interval.isEmpty()) continue;
+        overlap = Math.min(clippedEnd, interval.get().end()) - Math.max(clippedStart, interval.get().start());
       }
+      if (overlap <= 0) continue;
+      // A summary cut by a bucket or an assembly edit has no finer distribution.
+      // Apportion its covered bases and sum by the intersected fraction.
+      double coveredBases = overlap * coveredFraction;
+      maxima[i] = Math.max(maxima[i], maximum);
+      weightedSums[i] += mean * coveredBases;
+      overlapSums[i] += coveredBases;
+      counts[i]++;
     }
   }
 
@@ -4264,6 +4210,7 @@ public class Track1DManager implements AutoCloseable {
       }
 
       if (this.hasSignalValues()) {
+        final var budget = new TrackQueryBudget();
         final double[] maxValues = new double[bucketCount];
         final double[] weightedSums = new double[bucketCount];
         final double[] overlapSums = new double[bucketCount];
@@ -4273,19 +4220,14 @@ public class Track1DManager implements AutoCloseable {
           queryStartPx,
           queryEndPx,
           bpResolution,
-          feature -> accumulateBigWigValue(
-            feature.startPx(),
-            feature.endPx(),
-            feature.value(),
-            queryStartPx,
-            queryEndPx,
-            bucketSpan,
-            maxValues,
-            weightedSums,
-            overlapSums,
-            counts
-          ),
-          Integer.MAX_VALUE
+          feature -> {
+            budget.visit();
+            accumulateBigWigValue(
+              feature.startPx(), feature.endPx(), feature.value(), queryStartPx, queryEndPx, bucketSpan,
+              maxValues, weightedSums, overlapSums, counts
+            );
+          },
+          MAX_FEATURES_PER_QUERY + 1
         );
         return finalizeBigWigBins(
           queryStartPx,
@@ -4304,21 +4246,19 @@ public class Track1DManager implements AutoCloseable {
 
       final double[] values = new double[bucketCount];
       final long[] counts = new long[bucketCount];
+      final var budget = new TrackQueryBudget();
       forEachProjectedFeature(
         sourceToAssemblySegments,
         queryStartPx,
         queryEndPx,
         bpResolution,
-        feature -> accumulateCoverageValue(
-          feature.startPx(),
-          feature.endPx(),
-          queryStartPx,
-          queryEndPx,
-          bucketSpan,
-          values,
-          counts
-        ),
-        Integer.MAX_VALUE
+        feature -> {
+          budget.visit();
+          accumulateCoverageValue(
+            feature.startPx(), feature.endPx(), queryStartPx, queryEndPx, bucketSpan, values, counts
+          );
+        },
+        MAX_FEATURES_PER_QUERY + 1
       );
       return finalizeBins(
         queryStartPx,
@@ -4343,6 +4283,7 @@ public class Track1DManager implements AutoCloseable {
         for (var segment : sourceToAssemblySegments.getOrDefault(source, List.of())) {
           var interval = mapVisiblePxIntervalToSegmentSource(segment, queryStartPx, queryEndPx, bpResolution);
           if (interval.isPresent()) overlaps += countOverlaps(featureIndex.get(source), interval.get());
+          if (overlaps > MAX_FEATURES_PER_QUERY) throw new TrackQueryLimitException();
         }
       }
       if (overlaps <= FEATURE_DIRECT_RENDER_MAX_FEATURES) {
@@ -4447,6 +4388,7 @@ public class Track1DManager implements AutoCloseable {
           final int until = lowerBoundByStart(sourceFeatures, sourceInterval.end());
           for (int i = index.nextOverlap(0, until, sourceInterval.start()); i < until;
                i = index.nextOverlap(i + 1, until, sourceInterval.start())) {
+            if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
             final var feature = sourceFeatures.get(i);
             final var projected = projectSourceFeatureOnSegment(
               segment,
@@ -4609,33 +4551,108 @@ public class Track1DManager implements AutoCloseable {
     }
   }
 
+  private static final class TrackQueryLimitException extends RuntimeException {
+    private TrackQueryLimitException() {
+      super("Zoom in to see individual features");
+    }
+  }
+
+  private static final class TrackQueryBudget {
+    private int records;
+
+    private void visit() {
+      if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+      if (++records > MAX_FEATURES_PER_QUERY) throw new TrackQueryLimitException();
+    }
+  }
+
   private static final class BigWigTrackDataSource implements TrackDataSource {
+    private static final int MAX_BLOCK_BYTES = 8 * 1024 * 1024;
+    private static final long MAX_PRECOMPUTE_BIGWIG_BYTES = 32L * 1024 * 1024;
     private final @NotNull Path path;
-    private final @NotNull BBFileReader reader;
     private final @NotNull Set<String> sourceNames;
+    private final boolean useViewportQueriesOnly;
+    private @Nullable BBFileReader reader;
 
     private BigWigTrackDataSource(final @NotNull Path path) {
       this.path = path;
-      try {
-        this.reader = new BBFileReader(path.toString());
-        if (!this.reader.isBigWigFile()) {
-          closeQuietly();
+      // BBFileReader constructs all the interval indexes. Defer that until the
+      // first query and keep the track-open path limited to metadata.
+      try (var stream = new SeekableFileStream(path.toFile())) {
+        final var header = new BBFileHeader(path.toString(), stream, 0);
+        if (!header.isHeaderOK() || !header.isBigWig()) {
           throw new IllegalArgumentException("File " + path + " is not a BigWig");
         }
-        this.sourceNames = new HashSet<>(this.reader.getChromosomeNames());
-      } catch (final IOException e) {
-        throw new RuntimeException("Failed to open BigWig " + path, e);
+        if (header.getUncompressBuffSize() < 0 || header.getUncompressBuffSize() > MAX_BLOCK_BYTES) {
+          throw new IllegalArgumentException("BigWig data blocks exceed HiCT's 8 MiB per-block limit.");
+        }
+        final var chromosomes = new BPTree(stream, header.getChromosomeTreeOffset(), header.isLowToHigh());
+        this.sourceNames = Set.copyOf(chromosomes.getChromosomeNames());
+        long coveredBases = header.getVersion() >= 2 && header.getTotalSummaryOffset() > 0
+          ? new BBTotalSummaryBlock(stream, header.getTotalSummaryOffset(), header.isLowToHigh()).getBasesCovered() : 0;
+        this.useViewportQueriesOnly = coveredBases > MAX_FEATURES_PER_QUERY || stream.length() > MAX_PRECOMPUTE_BIGWIG_BYTES;
+      } catch (IOException e) {
+        throw new java.io.UncheckedIOException("Failed to open BigWig " + path, e);
       }
     }
 
-    private double finiteValue(WigItem item) {
-      double value = item.getWigValue();
+    private @NotNull BBFileReader reader() {
+      if (reader != null) return reader;
+      try {
+        var stream = new SeekableFileStream(path.toFile());
+        try {
+          reader = new BBFileReader(path.toString(), stream);
+          return reader;
+        } catch (RuntimeException failure) {
+          try { stream.close(); }
+          catch (IOException closeFailure) { failure.addSuppressed(closeFailure); }
+          throw failure;
+        }
+      } catch (IOException e) {
+        throw new java.io.UncheckedIOException("Failed to open BigWig " + path, e);
+      }
+    }
+
+    private static int selectZoomLevel(BBFileReader reader, double basesPerPixel) {
+      if (reader.getZoomLevelCount() == 0) return 0;
+      int level = 0;
+      int reduction = 0;
+      for (var header : reader.getZoomLevels().getZoomLevelHeaders()) {
+        int candidate = header.getReductionLevel();
+        if (candidate > reduction && candidate <= basesPerPixel) {
+          level = header.getZoomLevel();
+          reduction = candidate;
+        }
+      }
+      return level;
+    }
+
+    private static double finiteValue(double value, String chromosome, long start, long end) {
       if (!Double.isFinite(value)) {
-        throw new IllegalArgumentException("BigWig contains a non-finite value at " + item.getChromosome()
-          + ":" + item.getStartBase() + "-" + item.getEndBase()
-          + ". Remove invalid values from the source and add the corrected file.");
+        throw new IllegalArgumentException("BigWig contains a non-finite value at " + chromosome
+          + ":" + start + "-" + end + ". Remove invalid values from the source and add the corrected file.");
       }
       return value;
+    }
+
+    private record ViewportBins(long start, long end, long resolution, double span, double[] maxima,
+                                double[] sums, double[] overlap, long[] counts) {
+      private void add(AssemblySegment segment, long left, long right, double maximum, double mean, double coverage) {
+        accumulateBigWigRecord(segment, left, right, maximum, mean, coverage, start, end, span, resolution,
+          maxima, sums, overlap, counts);
+      }
+    }
+
+    private static void readRaw(BBFileReader reader, String chromosome, int start, int end,
+                                AssemblySegment segment, ViewportBins bins, TrackQueryBudget budget) {
+      if (end <= start) return;
+      final var items = reader.getBigWigIterator(chromosome, start, chromosome, end, false);
+      while (items != null && items.hasNext()) {
+        budget.visit();
+        final WigItem item = items.next();
+        final double value = finiteValue(item.getWigValue(), chromosome, item.getStartBase(), item.getEndBase());
+        bins.add(segment, Math.max(start, item.getStartBase()), Math.min(end, item.getEndBase()), value, value, 1);
+      }
     }
 
     @Override
@@ -4649,65 +4666,9 @@ public class Track1DManager implements AutoCloseable {
     }
 
     @Override
-    public synchronized @NotNull List<ProjectedFeature> projectFeatures(final @NotNull Map<String, List<AssemblySegment>> sourceToAssemblySegments,
-                                                                        final long queryStartPx,
-                                                                        final long queryEndPx,
-                                                                        final long bpResolution) {
-      final var projected = new ArrayList<ProjectedFeature>();
-      for (final var entry : sourceToAssemblySegments.entrySet()) {
-        final var sourceName = entry.getKey();
-        if (!this.sourceNames.contains(sourceName)) {
-          continue;
-        }
-        for (final var segment : entry.getValue()) {
-          final var sourceIntervalOptional = mapVisiblePxIntervalToSegmentSource(
-            segment,
-            queryStartPx,
-            queryEndPx,
-            bpResolution
-          );
-          if (sourceIntervalOptional.isEmpty()) {
-            continue;
-          }
-          final var sourceInterval = sourceIntervalOptional.get();
-          final var queryStartClamped = clampToInt(sourceInterval.start());
-          final var queryEndClamped = clampToInt(sourceInterval.end());
-          if (queryEndClamped <= queryStartClamped) {
-            continue;
-          }
-          final BigWigIterator iterator = this.reader.getBigWigIterator(
-            sourceName,
-            queryStartClamped,
-            sourceName,
-            queryEndClamped,
-            false
-          );
-          if (iterator == null) {
-            continue;
-          }
-          while (iterator.hasNext()) {
-            final WigItem item = iterator.next();
-            final var itemStart = item.getStartBase();
-            final var itemEnd = item.getEndBase();
-            projectSourceIntervalOnSegment(
-              segment,
-              itemStart,
-              itemEnd,
-              finiteValue(item),
-              null,
-              queryStartPx,
-              queryEndPx,
-              bpResolution
-            ).ifPresent(projected::add);
-            if (projected.size() > MAX_FEATURES_PER_QUERY) {
-              projected.sort(Comparator.comparingLong(ProjectedFeature::startPx));
-              return projected;
-            }
-          }
-        }
-      }
-      projected.sort(Comparator.comparingLong(ProjectedFeature::startPx));
-      return projected;
+    public @NotNull List<ProjectedFeature> projectFeatures(Map<String, List<AssemblySegment>> segments,
+                                                           long start, long end, long resolution) {
+      throw new UnsupportedOperationException("Use the BigWig viewport query");
     }
 
     public synchronized @NotNull List<TrackBin> queryBins(final @NotNull Map<String, List<AssemblySegment>> sourceToAssemblySegments,
@@ -4717,6 +4678,8 @@ public class Track1DManager implements AutoCloseable {
                                                           final int widthPx,
                                                           final long bpResolution,
                                                           final @NotNull BigWigAggregationMode mode) {
+      // Viewport queries use at most 8192 buckets. Only small tracks can use
+      // the separate, bounded native-bin sidecar path.
       final var bucketCount = Math.max(1, widthPx);
       final var span = Math.max(1L, queryEndPx - queryStartPx);
       final var bucketSpan = Math.max(1.0d, span / (double) bucketCount);
@@ -4725,111 +4688,64 @@ public class Track1DManager implements AutoCloseable {
       final double[] weightedSums = new double[bucketCount];
       final double[] overlapSums = new double[bucketCount];
       final long[] counts = new long[bucketCount];
-      final long[] bpWidths = representedBpWidths(orderedSegments, queryStartPx, queryEndPx, bucketCount, bpResolution);
+      final long[] bpWidths = mode == BigWigAggregationMode.SUM
+        ? representedBpWidths(orderedSegments, queryStartPx, queryEndPx, bucketCount, bpResolution) : null;
+      final var bins = new ViewportBins(queryStartPx, queryEndPx, bpResolution, bucketSpan,
+        maxValues, weightedSums, overlapSums, counts);
+      final var budget = new TrackQueryBudget();
       for (final var entry : sourceToAssemblySegments.entrySet()) {
         final var sourceName = entry.getKey();
-        if (!this.sourceNames.contains(sourceName)) {
-          continue;
-        }
+        if (!this.sourceNames.contains(sourceName)) continue;
         for (final var segment : entry.getValue()) {
-          final var sourceIntervalOptional = mapVisiblePxIntervalToSegmentSource(
-            segment,
-            queryStartPx,
-            queryEndPx,
-            bpResolution
-          );
-          if (sourceIntervalOptional.isEmpty()) {
-            continue;
-          }
-          final var sourceInterval = sourceIntervalOptional.get();
-          final var queryStartClamped = clampToInt(sourceInterval.start());
-          final var queryEndClamped = clampToInt(sourceInterval.end());
-          if (queryEndClamped <= queryStartClamped) {
-            continue;
-          }
-          final BigWigIterator iterator = this.reader.getBigWigIterator(
-            sourceName,
-            queryStartClamped,
-            sourceName,
-            queryEndClamped,
-            false
-          );
-          if (iterator == null) {
-            continue;
-          }
-          while (iterator.hasNext()) {
-            final WigItem item = iterator.next();
-            final var projectedFeature = projectSourceIntervalOnSegment(
-              segment,
-              item.getStartBase(),
-              item.getEndBase(),
-              finiteValue(item),
-              null,
-              queryStartPx,
-              queryEndPx,
-              bpResolution
-            );
-            if (projectedFeature.isEmpty()) {
-              continue;
+          final var sourceInterval = mapVisiblePxIntervalToSegmentSource(segment, queryStartPx, queryEndPx, bpResolution);
+          if (sourceInterval.isEmpty()) continue;
+          final int start = clampToInt(sourceInterval.get().start());
+          final int end = clampToInt(sourceInterval.get().end());
+          if (end <= start) continue;
+          if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+
+          final var reader = reader();
+          final int zoom = selectZoomLevel(reader, bucketSpan * bpResolution);
+          if (zoom == 0) {
+            readRaw(reader, sourceName, start, end, segment, bins, budget);
+          } else {
+            final var records = reader.getZoomLevelIterator(zoom, sourceName, start, sourceName, end, false);
+            while (records != null && records.hasNext()) {
+              budget.visit();
+              final var record = records.next();
+              final int length = record.getChromEnd() - record.getChromStart();
+              final int covered = record.getBasesCovered();
+              if (length <= 0 || covered <= 0) continue;
+              final double maximum = finiteValue(record.getMaxVal(), sourceName, record.getChromStart(), record.getChromEnd());
+              final double minimum = finiteValue(record.getMinVal(), sourceName, record.getChromStart(), record.getChromEnd());
+              // Some writers leave both moment fields zero despite reporting
+              // nonzero extrema. Read that record's range directly in this case.
+              if (record.getSumSquares() == 0 && (minimum != 0 || maximum != 0)) {
+                readRaw(reader, sourceName, Math.max(start, record.getChromStart()), Math.min(end, record.getChromEnd()),
+                  segment, bins, budget);
+                continue;
+              }
+              final double sum = finiteValue(record.getSumData(), sourceName, record.getChromStart(), record.getChromEnd());
+              bins.add(segment, record.getChromStart(), record.getChromEnd(), maximum, sum / covered,
+                covered / (double) length);
             }
-            final var feature = projectedFeature.get();
-            if (bpResolution > 1) {
-              accumulateBigWigBpValue(feature, segment, item.getStartBase(), item.getEndBase(),
-                queryStartPx, queryEndPx, bucketSpan, bpResolution, maxValues, weightedSums, overlapSums, counts);
-              continue;
-            }
-            accumulateBigWigValue(
-              feature.startPx(),
-              feature.endPx(),
-              feature.value(),
-              queryStartPx,
-              queryEndPx,
-              bucketSpan,
-              maxValues,
-              weightedSums,
-              overlapSums,
-              counts
-            );
           }
         }
       }
-      return finalizeBigWigBins(
-        queryStartPx,
-        queryEndPx,
-        bucketSpan,
-        maxValues,
-        weightedSums,
-        overlapSums,
-        counts,
-        mode,
-        orderedSegments,
-        bpResolution,
-        bpWidths
-      );
+      return finalizeBigWigBins(queryStartPx, queryEndPx, bucketSpan, maxValues, weightedSums, overlapSums, counts,
+        mode, orderedSegments, bpResolution, bpWidths);
     }
 
     @Override
-    public void close() throws Exception {
-      if (this.reader.getBBFis() != null) {
-        this.reader.getBBFis().close();
+    public synchronized void close() throws IOException {
+      if (reader != null) {
+        reader.getBBFis().close();
+        reader = null;
       }
     }
 
-    private void closeQuietly() {
-      try {
-        close();
-      } catch (final Exception ignored) {
-      }
-    }
-
-    private static int clampToInt(final long value) {
-      if (value <= 0L) {
-        return 0;
-      }
-      if (value >= Integer.MAX_VALUE) {
-        return Integer.MAX_VALUE;
-      }
-      return (int) value;
+    private static int clampToInt(long value) {
+      return (int) Math.clamp(value, 0L, Integer.MAX_VALUE);
     }
   }
 
@@ -4943,6 +4859,7 @@ public class Track1DManager implements AutoCloseable {
       final long[] counts = new long[bucketCount];
       final long[] bpWidths = mode == BamRenderMode.COVERAGE && bpResolution > 1
         ? representedBpWidths(orderedSegments, queryStartPx, queryEndPx, bucketCount, bpResolution) : null;
+      final var budget = new TrackQueryBudget();
       for (final var entry : sourceToAssemblySegments.entrySet()) {
         final var sourceName = entry.getKey();
         if (!this.sequenceNames.contains(sourceName)) {
@@ -4963,6 +4880,7 @@ public class Track1DManager implements AutoCloseable {
           final int endInclusive1 = Math.max(startInclusive1, clampToInt(sourceInterval.end()));
           try (final CloseableIterator<SAMRecord> iterator = this.reader.query(sourceName, startInclusive1, endInclusive1, false)) {
             while (iterator.hasNext()) {
+              budget.visit();
               final SAMRecord record = iterator.next();
               if (record.getReadUnmappedFlag()) {
                 continue;

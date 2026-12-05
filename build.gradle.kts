@@ -803,6 +803,19 @@ tasks.withType<Test> {
   }
 }
 
+val testLargeBigWig by tasks.registering(Test::class) {
+  description = "Checks a generated 100+ MiB BigWig with a 256 MiB heap."
+  testClassesDirs = sourceSets.test.get().output.classesDirs
+  classpath = sourceSets.test.get().runtimeClasspath
+  maxHeapSize = "256m"
+  filter.includeTestsMatching("*.LargeBigWigViewportTest")
+}
+
+tasks.named<Test>("test") {
+  dependsOn(testLargeBigWig)
+  filter.excludeTestsMatching("*.LargeBigWigViewportTest")
+}
+
 nativeProcessingVariants.forEach { variant ->
   tasks.register<Exec>("compileNativeProcessing${variant.taskSuffix}") {
     group = "build"
