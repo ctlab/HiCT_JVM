@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry temporary Git failures while building the pinned WebUI revision.
+
 - Skip damaged BigWig blocks, mark affected track ranges, and report the damage while healthy data stays visible.
 
 - Draw large BigWig tracks from their indexed zoom summaries and keep memory bounded when querying dense tracks.

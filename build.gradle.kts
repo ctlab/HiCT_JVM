@@ -1204,6 +1204,24 @@ fun resolveWebUIRef(): String {
   return getCurrentJvmRefName() ?: webUIFallbackRef
 }
 
+fun retryWebUIGit(directory: File, vararg arguments: String): Boolean {
+  for (attempt in 1..3) {
+    val result = project.exec {
+      commandLine(listOf("git") + arguments)
+      workingDir = directory
+      environment("GIT_TERMINAL_PROMPT", "0")
+      standardOutput = System.out
+      isIgnoreExitValue = true
+    }
+    if (result.exitValue == 0) return true
+    if (attempt < 3) {
+      logger.warn("WebUI git ${arguments.first()} failed on attempt ${attempt}/3. Retrying.")
+      Thread.sleep(attempt * 1000L)
+    }
+  }
+  return false
+}
+
 fun verifyWebUIConverterDtoRegression(webUIDir: File) {
   val requestSource = webUIDir.resolve("src/app/core/net/api/request.ts")
   val requestDtoSource = webUIDir.resolve("src/app/core/net/dto/requestDTO.ts")
@@ -1305,28 +1323,16 @@ tasks.register("buildWebUI") {
 
       println("Preparing HiCT_WebUI ref '${requestedWebUIRef}' (fallback '${webUIFallbackRef}')")
       Files.createDirectories(webUICloneDirectory.asFile.toPath())
-      val cloneResult = project.exec {
-        commandLine("git", "clone", webUIRepositoryAddress)
-        workingDir = webUICloneDirectory.asFile
-        standardOutput = System.out
-        isIgnoreExitValue = true
-      }
-
-
-      if (cloneResult.exitValue != 0) {
-        if (!webUIRepositoryDirectory.asFile.resolve(".git").exists()) {
+      if (!webUIRepositoryDirectory.asFile.resolve(".git").exists()) {
+        if (!retryWebUIGit(webUICloneDirectory.asFile, "clone", webUIRepositoryAddress)) {
           handleMissingWebUI("Failed to clone WebUI repository. Proceeding without baked-in WebUI.")
           return@doLast
         }
+      } else {
         println("HiCT_WebUI clone already exists; fetching requested ref.")
       }
 
-      project.exec {
-        commandLine("git", "fetch", "origin", "--tags", "--prune")
-        workingDir = webUIRepositoryDirectory.asFile
-        standardOutput = System.out
-        isIgnoreExitValue = true
-      }
+      retryWebUIGit(webUIRepositoryDirectory.asFile, "fetch", "origin", "--tags", "--prune")
 
       var checkedOutRef = requestedWebUIRef
       var checkOutResult = project.exec {
