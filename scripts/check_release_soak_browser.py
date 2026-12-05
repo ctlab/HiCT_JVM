@@ -576,7 +576,7 @@ def main():
                 ) as close_response:
                     page.get_by_role("link", name="Close map", exact=True).click()
                     page.wait_for_function("""() => !window.__hictBenchmark.manager() ||
-                        document.querySelector('.confirm-action [role="alertdialog"]')""")
+                        document.querySelector('.confirm-action [role="alertdialog"]') !== null""")
                     if discard.is_visible():
                         discard.get_by_role("button", name="Discard", exact=True).click()
                         result["autosaveDiscards"] = result.get("autosaveDiscards", 0) + 1

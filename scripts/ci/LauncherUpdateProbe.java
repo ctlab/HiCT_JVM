@@ -162,6 +162,7 @@ public final class LauncherUpdateProbe {
 
   private static void click(String text, Robot robot) throws Exception {
     var center = new AtomicReference<Point>();
+    var pointerRest = new AtomicReference<Point>();
     SwingUtilities.invokeAndWait(() -> {
       for (var window : visibleWindows().reversed()) {
         for (var component : components(window)) {
@@ -171,12 +172,22 @@ public final class LauncherUpdateProbe {
             var point = button.getLocationOnScreen();
             point.translate(button.getWidth() / 2, button.getHeight() / 2);
             center.set(point);
+            if ("Settings".equals(text)) {
+              var bounds = window.getBounds();
+              pointerRest.set(new Point((int) bounds.getCenterX(), (int) bounds.getCenterY()));
+            }
             return;
           }
         }
       }
     });
     if (center.get() == null) throw new IllegalStateException("Missing enabled button " + text);
+    if (pointerRest.get() != null) {
+      // The cursor can land over the new title bar after restart and open Windows Snap Layouts.
+      // Move it away before clicking Settings, which the operating system popup can cover.
+      robot.mouseMove(pointerRest.get().x, pointerRest.get().y);
+      robot.delay(500);
+    }
     clickAt(center.get(), robot);
   }
 
