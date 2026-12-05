@@ -373,6 +373,49 @@ def run(args):
             check_pixel=True)}
         expect(peer_palette).to_have_value("White–Blue–Red", timeout=5000)
         no_workspace_conflict()
+        layer_id = modplot["id"]
+        histogram_state = """id => {
+            const manager = window.__hictBenchmark.manager().viewAndLayersManager;
+            const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia;
+            const layer = pinia._s.get('layersStore').layers.find(layer => layer.id === id);
+            return { version: layer?.contentVersion, mode: layer?.pipelineMode,
+                     max: manager.getLayerVisibleSignalHistogram(id)?.max ?? null };
+        }"""
+        peer.wait_for_function(f"id => ({histogram_state})(id).max > 0", arg=layer_id)
+        before_pipeline = peer.evaluate(histogram_state, layer_id)
+        held = []
+
+        def hold_pipeline_tiles(route):
+            if parse_qs(urlsplit(route.request.url).query).get("source") == [layer_id]:
+                held.append(route)
+            else:
+                route.fallback()
+
+        peer.route("**/get_tile?*", hold_pipeline_tiles)
+        try:
+            post("/render_pipeline/set", {"layerOutput": {"id": layer_id, "mode": "CUSTOM",
+                "expression": {"type": "binary", "op": "MUL", "left": {"type": "source", "source": "PRIMARY"},
+                               "right": {"type": "constant", "value": 2}}}})
+            peer.wait_for_function(f"([id, version]) => ({histogram_state})(id).version > version",
+                                   arg=[layer_id, before_pipeline["version"]], timeout=10_000)
+            fetching = peer.evaluate(histogram_state, layer_id)
+            assert fetching["mode"] == "CUSTOM" and fetching["max"] is None, fetching
+        finally:
+            peer.unroute("**/get_tile?*", hold_pipeline_tiles)
+            for route in held:
+                route.fallback()
+        peer.wait_for_function(f"([id, max]) => ({histogram_state})(id).max === max * 2",
+                               arg=[layer_id, before_pipeline["max"]])
+        after_pipeline = peer.evaluate(histogram_state, layer_id)
+        post("/render_pipeline/set", {"layerOutput": {"id": layer_id, "mode": "STANDARD"}})
+        peer.wait_for_function(f"([id, max]) => {{ const state = ({histogram_state})(id);"
+                               "return state.mode === 'STANDARD' && state.max === max; }",
+                               arg=[layer_id, before_pipeline["max"]], timeout=10_000)
+        page.evaluate("window.__hictBenchmark.manager().viewAndLayersManager.refreshRegisteredLayers()")
+        settle_detail_tiles()
+        (args.output / "pipeline-histogram.json").write_text(json.dumps({
+            "before": before_pipeline, "awaitingTiles": fetching, "after": after_pipeline,
+        }, indent=2))
         assert not peer_check.errors, peer_check.errors
         peer.close()
         replacement = painted_pixel()

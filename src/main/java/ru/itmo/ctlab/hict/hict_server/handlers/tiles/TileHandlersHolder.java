@@ -125,6 +125,18 @@ public class TileHandlersHolder extends HandlersHolder {
     return wrapper == null ? RenderPipelineConfig.disabled() : wrapper.getRenderPipelineConfig();
   }
 
+  private static void invalidatePipelineVisualization(SourceRegistry registry, RenderPipelineConfig previous,
+                                                       RenderPipelineConfig updated) {
+    final var sharedSignalChanged = !updated.hasSameSignal(previous);
+    for (var layer : registry.ordered()) {
+      final var before = previous.customLayerOutput(layer.id());
+      final var after = updated.customLayerOutput(layer.id());
+      final boolean signalChanged = before == null && after == null ? sharedSignalChanged
+        : before == null || after == null || !after.hasSameSignal(before);
+      layer.invalidateVisualization(signalChanged);
+    }
+  }
+
   private static JsonObject describePipeline(RenderPipelineConfig config, LocalMap<String, Object> map) {
     return config.toJson(SourceRegistry.get(map).ordered().stream().map(SourceHandle::id).toList());
   }
@@ -199,8 +211,9 @@ public class TileHandlersHolder extends HandlersHolder {
             throw new IllegalStateException("A map must be open before applying visualization options");
           }
           final var chunkedFile = chunkedFileWrapper.getChunkedFile();
+          final var previousPipeline = currentPipeline(map);
           final var explicitPipeline = requestedPipeline == null ? null : RenderPipelineConfig.fromJson(requestedPipeline)
-            .keepLayerOutputs(currentPipeline(map));
+            .keepLayerOutputs(previousPipeline);
           if (explicitPipeline != null) validatePipelineResources(explicitPipeline, map);
           map.put("visualizationOptions", new ShareableWrappers.SimpleVisualizationOptionsWrapper(optionsEntity));
           if (optionsEntity.getSignalDisplayMode() == SignalDisplayMode.OBSERVED) {
@@ -209,10 +222,6 @@ public class TileHandlersHolder extends HandlersHolder {
           if (explicitPipeline != null) {
             map.put(RenderPipelineConfig.LOCAL_MAP_KEY, new ShareableWrappers.RenderPipelineConfigWrapper(explicitPipeline));
           } else if (!preserveRenderPipeline) {
-            final var previousPipelineWrapper =
-              (ShareableWrappers.RenderPipelineConfigWrapper) map.get(RenderPipelineConfig.LOCAL_MAP_KEY);
-            final var previousPipeline =
-              previousPipelineWrapper != null ? previousPipelineWrapper.getRenderPipelineConfig() : RenderPipelineConfig.disabled();
             final var syncedPipeline = RenderPipelineConfig.fromVisualizationOptions(
               optionsEntity,
               previousPipeline.enabled(),
@@ -224,7 +233,9 @@ public class TileHandlersHolder extends HandlersHolder {
             );
           }
           map.put("TileStatisticHolder", TileStatisticHolder.resetRangesKeepingVersion(stats, chunkedFile.getResolutions().length));
-          SourceRegistry.get(map).ordered().forEach(SourceRegistry.SourceHandle::invalidateStyle);
+          final var registry = SourceRegistry.get(map);
+          if (explicitPipeline == null) registry.ordered().forEach(SourceRegistry.SourceHandle::invalidateStyle);
+          else invalidatePipelineVisualization(registry, previousPipeline, explicitPipeline);
           scheduler.bumpGeneration(RequestTaskScheduler.CancellationDomain.TILE);
           final var visualizationOptionsWrapper = ((ShareableWrappers.SimpleVisualizationOptionsWrapper) (map.get("visualizationOptions")));
           if (visualizationOptionsWrapper == null) {
@@ -411,7 +422,11 @@ public class TileHandlersHolder extends HandlersHolder {
             final var renderer = updated.customLayerOutput(layer.id());
             if (renderer != null) validatePipelineResources(renderer, map);
             map.put(RenderPipelineConfig.LOCAL_MAP_KEY, new ShareableWrappers.RenderPipelineConfigWrapper(updated));
-            layer.invalidateStyle();
+            final var oldRenderer = previous.customLayerOutput(layer.id());
+            final boolean signalChanged = renderer == null ? oldRenderer != null
+              : oldRenderer == null || !renderer.hasSameSignal(oldRenderer);
+            layer.invalidateVisualization(signalChanged);
+            if (signalChanged) scheduler.bumpGeneration(RequestTaskScheduler.CancellationDomain.TILE);
             registry.invalidateComparisonsUsing(layer);
             return describePipeline(updated, map);
           }
@@ -429,7 +444,6 @@ public class TileHandlersHolder extends HandlersHolder {
                 final var renderer = parsed.customLayerOutput(id);
                 if (renderer != null) validatePipelineResources(renderer, map);
               }
-              registry.invalidateAll();
               config = parsed;
             } else {
               config = parsed.keepLayerOutputs(previous);
@@ -452,7 +466,7 @@ public class TileHandlersHolder extends HandlersHolder {
               )
             );
           }
-          SourceRegistry.get(map).ordered().forEach(SourceRegistry.SourceHandle::invalidateStyle);
+          invalidatePipelineVisualization(SourceRegistry.get(map), previous, config);
           scheduler.bumpGeneration(RequestTaskScheduler.CancellationDomain.TILE);
           return requestBody.containsKey("layerOutputs") ? describePipeline(config, map) : config.toJson();
         },
@@ -474,7 +488,8 @@ public class TileHandlersHolder extends HandlersHolder {
         null,
         () -> {
           final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
-          final var config = RenderPipelineConfig.disabled().keepLayerOutputs(currentPipeline(map));
+          final var previous = currentPipeline(map);
+          final var config = RenderPipelineConfig.disabled().keepLayerOutputs(previous);
           map.put(
             RenderPipelineConfig.LOCAL_MAP_KEY,
             new ShareableWrappers.RenderPipelineConfigWrapper(config)
@@ -490,7 +505,7 @@ public class TileHandlersHolder extends HandlersHolder {
               )
             );
           }
-          SourceRegistry.get(map).ordered().forEach(SourceRegistry.SourceHandle::invalidateStyle);
+          invalidatePipelineVisualization(SourceRegistry.get(map), previous, config);
           scheduler.bumpGeneration(RequestTaskScheduler.CancellationDomain.TILE);
           return config.toJson();
         },
@@ -1303,6 +1318,7 @@ public class TileHandlersHolder extends HandlersHolder {
         : readComparisonInput(map, b.source(), grid, resolution, rowStart, colStart, rowEnd, colEnd);
       if (left != null && right != null) {
         var pixel = new RenderPipelineConfig.MutablePixelContext();
+        pixel.signalStatistics = ownPipeline == null ? null : signals;
         for (int row = 0; row < height; row++) {
           for (int col = 0; col < width; col++) {
             pixel.primaryValue = left.valueAt(rowStart + row, colStart + col);
@@ -1310,8 +1326,8 @@ public class TileHandlersHolder extends HandlersHolder {
             if (!Double.isFinite(pixel.primaryValue) || !Double.isFinite(pixel.secondaryValue)) continue;
             var value = pipeline.evaluate(true, pixel);
             signals.raw.accept(value);
-            displayValues.accept(Math.abs(value));
             if (ownPipeline == null) {
+              displayValues.accept(Math.abs(value));
               image.setRGB(col, row, comparisonColor(value, options));
             } else {
               pixel.primaryValue = value;
@@ -1398,7 +1414,13 @@ public class TileHandlersHolder extends HandlersHolder {
       image = new BufferedImage(Math.toIntExact(colEndBp-colStartBp), Math.toIntExact(rowEndBp-rowStartBp), BufferedImage.TYPE_INT_ARGB);
     } else {
       final java.util.function.Function<SequenceGridProjector.Projection, BufferedImage> painter = projection -> {
-        if (pipeline.enabled() && (customLayerOutput || !"PRIMARY".equals(source) || options.getSignalDisplayMode() == SignalDisplayMode.OBSERVED)) {
+        if (customLayerOutput) {
+          // Both triangles use the same layer expression. Count each native cell once.
+          return projection.render(matrix -> renderPipelineSingleSourceTile(
+            file, declaredUnits ? layerSignalInDeclaredUnits(file, matrix) : matrix, options, pipeline,
+            source, true, tracks, nativeSignals, 1, QueryLengthUnit.BINS, null, null));
+        }
+        if (pipeline.enabled() && (!"PRIMARY".equals(source) || options.getSignalDisplayMode() == SignalDisplayMode.OBSERVED)) {
           return projection.renderTriangles((matrix, upper) -> renderPipelineSingleSourceTile(
             file, declaredUnits ? layerSignalInDeclaredUnits(file, matrix) : matrix, options, pipeline,
             source, customLayerOutput, tracks, null, 1, QueryLengthUnit.BINS, upper, null));

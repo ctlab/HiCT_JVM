@@ -118,8 +118,13 @@ public final class SourceRegistry implements Shareable {
       invalidateStyle();
     }
 
-    public synchronized void invalidateStyle() {
+    public void invalidateStyle() {
+      invalidateVisualization(false);
+    }
+
+    public synchronized void invalidateVisualization(boolean signalChanged) {
       visualizationVersion = ++version;
+      if (signalChanged) contentVersion = version;
     }
 
     public synchronized void setCompatibility(JsonObject next) {

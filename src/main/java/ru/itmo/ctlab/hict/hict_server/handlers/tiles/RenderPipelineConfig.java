@@ -149,6 +149,26 @@ public final class RenderPipelineConfig {
     return customLayerOutputs.get(id);
   }
 
+  boolean hasSameSignal(RenderPipelineConfig other) {
+    return enabled == other.enabled && swapUpperLower == other.swapUpperLower
+      && signalNodes(upperExpressionJson).equals(signalNodes(other.upperExpressionJson))
+      && signalNodes(lowerExpressionJson).equals(signalNodes(other.lowerExpressionJson));
+  }
+
+  private static JsonObject signalNodes(JsonObject expression) {
+    var signal = new JsonObject();
+    boolean colormap = "colormap".equalsIgnoreCase(expression.getString("type", "source").trim());
+    for (var entry : expression) {
+      if (colormap && switch (entry.getKey()) {
+        case "mode", "startColor", "endColor", "gamma", "curve", "curveMode" -> true;
+        default -> false;
+      }) continue;
+      var value = entry.getValue();
+      signal.put(entry.getKey(), value instanceof JsonObject child ? signalNodes(child) : value);
+    }
+    return signal;
+  }
+
   public RenderPipelineConfig keepLayerOutputs(RenderPipelineConfig previous) {
     return previous.customLayerOutputs.isEmpty() ? this
       : new RenderPipelineConfig(enabled, swapUpperLower, upperExpressionJson, lowerExpressionJson, previous.customLayerOutputs);
@@ -1320,6 +1340,7 @@ public final class RenderPipelineConfig {
         return this.colorExpression.evalArgb(context);
       }
       final var value = evalSignal(context);
+      if (context.signalStatistics != null) context.signalStatistics.signal("").accept(value);
       final var color = options.getColormap().mapSignal(value);
       return toArgb(color.getRed(), color.getGreen(), color.getBlue(), color.getAlpha());
     }

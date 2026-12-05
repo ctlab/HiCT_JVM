@@ -107,6 +107,77 @@ final class SourceLayersHttpTest {
   }
 
   @Test
+  void pipelineSignalChangesInvalidateTilesAndStatistics() throws Exception {
+    create("contact", 12, SourceMetadata.Units.CONTACT_COUNT);
+    var api = start();
+    try {
+      open(api);
+      var primary = layers(api).getJsonObject(0).getString("id");
+      var source = new JsonObject().put("type", "source").put("source", "PRIMARY");
+      var colormap = new JsonObject().put("type", "colormap").put("input", source)
+        .put("minSignal", 0).put("maxSignal", 100).put("endColor", "#a50026ff");
+      var values = new JsonObject().put("type", "binary").put("op", "MUL").put("left", source)
+        .put("right", new JsonObject().put("type", "constant").put("value", 3));
+      var readStatistics = new JsonObject().put("bpResolution", 4).put("signalMode", "PIPELINE_SIGNAL");
+
+      request(api, "/render_pipeline/set", new JsonObject().put("enabled", true)
+        .put("upperExpression", colormap).put("lowerExpression", colormap));
+      var before = layer(api, primary);
+      var stats = request(api, "/matrix/statistics", readStatistics);
+      assertEquals(12.0, stats.getDouble("max"));
+      var recolored = colormap.copy().put("endColor", "#2166acff");
+      request(api, "/render_pipeline/set", new JsonObject().put("enabled", true)
+        .put("upperExpression", recolored).put("lowerExpression", recolored));
+      var afterColor = layer(api, primary);
+      assertEquals(before.getLong("contentVersion"), afterColor.getLong("contentVersion"));
+      assertTrue(afterColor.getLong("visualizationVersion") > before.getLong("visualizationVersion"));
+
+      var scaled = colormap.copy().put("input", values);
+      request(api, "/render_pipeline/set", new JsonObject().put("enabled", true)
+        .put("upperExpression", scaled).put("lowerExpression", scaled));
+      var afterGlobalSignal = layer(api, primary);
+      assertTrue(afterGlobalSignal.getLong("contentVersion") > afterColor.getLong("contentVersion"));
+      assertTrue(afterGlobalSignal.getLong("visualizationVersion") > afterColor.getLong("visualizationVersion"));
+      var afterStats = request(api, "/matrix/statistics", readStatistics);
+      assertEquals(36.0, afterStats.getDouble("max"));
+      assertNotEquals(stats.getString("revision"), afterStats.getString("revision"));
+
+      request(api, "/render_pipeline/set", new JsonObject().put("layerOutput", new JsonObject()
+        .put("id", primary).put("mode", "CUSTOM").put("expression", values)));
+      var afterLayerSignal = layer(api, primary);
+      assertTrue(afterLayerSignal.getLong("contentVersion") > afterGlobalSignal.getLong("contentVersion"));
+      assertTrue(afterLayerSignal.getLong("visualizationVersion") > afterGlobalSignal.getLong("visualizationVersion"));
+      assertEquals(409, api.post("/matrix/statistics",
+        readStatistics.copy().put("revision", afterStats.getString("revision")).encode()).statusCode());
+      var diagnostic = request(api, "/matrix/statistics", readStatistics.copy().put("expression", values));
+      assertEquals(36.0, diagnostic.getDouble("max"));
+
+      var tileResponse = api.get("/get_tile?source=" + primary + "&bpResolution=4&tile_size=4&half=full");
+      assertEquals(200, tileResponse.statusCode(), tileResponse.body());
+      var tileSignals = new JsonObject(tileResponse.body()).getJsonObject("signals");
+      assertEquals(12.0, tileSignals.getJsonObject("raw").getDouble("max"));
+      var processed = tileSignals.getJsonArray("processed").getJsonObject(0).getJsonObject("range");
+      assertEquals(36.0, processed.getDouble("max"));
+      assertEquals(16, processed.getLong("count"));
+
+      var sequenceTile = api.get("/get_tile?source=" + primary + "&bpResolution=4&sequenceScale=true&tile_size=16&half=full");
+      assertEquals(200, sequenceTile.statusCode(), sequenceTile.body());
+      var nativeSignals = new JsonObject(sequenceTile.body()).getJsonObject("nativeSignals");
+      assertEquals("NATIVE_SOURCE_CELLS", nativeSignals.getString("countSemantics"));
+      assertEquals(processed, nativeSignals.getJsonArray("processed").getJsonObject(0).getJsonObject("range"));
+
+      request(api, "/render_pipeline/set", new JsonObject().put("layerOutput", new JsonObject()
+        .put("id", primary).put("mode", "STANDARD")));
+      var beforeReset = layer(api, primary).getLong("contentVersion");
+      request(api, "/render_pipeline/reset", new JsonObject());
+      assertTrue(layer(api, primary).getLong("contentVersion") > beforeReset);
+    } finally {
+      try { api.post("/close", "{}"); }
+      finally { api.tearDown(); }
+    }
+  }
+
+  @Test
   void comparisonAndHalfRenderExpectedPixelsAndCancelOnDetach() throws Exception {
     create("contact", 8, SourceMetadata.Units.CONTACT_COUNT);
     create("comparison-input", 6, SourceMetadata.Units.CONTACT_COUNT);
