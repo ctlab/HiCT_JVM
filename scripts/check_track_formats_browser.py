@@ -13,6 +13,7 @@ import http.server
 import json
 import math
 from pathlib import Path
+import struct
 import subprocess
 import threading
 import time
@@ -62,6 +63,17 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
     oracle = [None if math.isnan(value) else value for value in independent]
     assert oracle == ([-7, None, -9, -4, -4, None, None, 6, 6, None, 0] + [None] * 6
                       if args.signed else [7, None, 9, 4, 4] + [None] * 12)
+    damaged_file = data / 'damaged.bw'
+    with pyBigWig.open(str(damaged_file), 'w') as handle:
+        handle.addHeader([('tiny', 17)], maxZooms=0)
+        handle.addEntries(['tiny'], [2], ends=[14], values=[5.0])
+    with damaged_file.open('r+b') as handle:
+        handle.seek(16)
+        raw_offset, = struct.unpack('<Q', handle.read(8))
+        handle.seek(raw_offset + 8)
+        assert handle.read(1) == b'\x78'
+        handle.seek(raw_offset + 8)
+        handle.write(b'\x00')
     hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
               for p in data.iterdir() if p.is_file()}
 
@@ -300,7 +312,9 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
                                 const range=linear.resolveSignalRange(summary,track.bins,viewport,1);
                                 const transform=linear.buildScaleTransform(range.min,range.max,log,10);
                                 // The plot reserves a 16 px title strip and a 2 px inset on both edges.
-                                result.push({orientation,fills,zero:cross-2-(cross-20)*transform.normalize(0),range,
+                                const baseline=transform.normalize(0);
+                                const zero=orientation==='horizontal'?cross-2-(cross-20)*baseline:18+(cross-20)*baseline;
+                                result.push({orientation,fills,zero,range,
                                     png:canvas.toDataURL('image/png')});
                             }
                             return result;
@@ -318,13 +332,67 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
                                 assert len(bars) == 1, (position, value, bars)
                                 rect = bars[0]
                                 start, size = (rect['y'], rect['h']) if axis['orientation'] == 'horizontal' else (rect['x'], rect['w'])
-                                assert start >= axis['zero'] - 1e-9 if value < 0 else start + size <= axis['zero'] + 1e-9, (value, axis)
+                                extends_left = (value < 0) == (axis['orientation'] == 'vertical')
+                                if extends_left:
+                                    assert start + size <= axis['zero'] + 1e-9, (value, rect, axis['zero'])
+                                else:
+                                    assert start >= axis['zero'] - 1e-9, (value, rect, axis['zero'])
                             png = axis.pop('png').split(',', 1)[1]
                             (case / f"signed-{'log' if log else 'linear'}-{axis['orientation']}.png").write_bytes(base64.b64decode(png))
                         drawings.append({'log': log, 'axes': drawing})
                         check.step('signed-' + ('log' if log else 'linear') + '-both-axis-bars', lambda: None)
                         page.screenshot(path=str(case / f"signed-{'log' if log else 'linear'}-restored.png"))
                     (case / 'signed-drawing-results.json').write_text(json.dumps(drawings, indent=2))
+                def verify_damage():
+                    add_file('damaged.bw', 'Damaged signal')
+                    focus(9)
+                    for _ in range(3):
+                        state = query()['Damaged signal']
+                        assert state['error'] is None and not state['bins'], state
+                        affected = {px for span in state['damagedRanges']
+                                    for px in range(span['startPx'], span['endPx'])}
+                        assert affected == set(range(3, 15)), state
+                        assert state['damageWarning'] == ('1 block of this file is damaged (regions tiny 2–14). '
+                            'The rest is shown. Re-copy or re-download the file to fix it.'), state
+                        assert app.http('/tracks/list', {})
+
+                    page.get_by_role('img', name=state['damageWarning'], exact=True).first.wait_for()
+                    drawn = page.evaluate('''track=>{
+                        const linear=window.__hictBenchmark.manager().linearTrackManager;
+                        return ['horizontal','vertical'].map(orientation=>{
+                            const horizontal=orientation==='horizontal',canvas=document.createElement('canvas');
+                            canvas.width=horizontal?340:84;
+                            canvas.height=horizontal?84:340;
+                            const ctx=canvas.getContext('2d'),viewport={startPx:0,endPx:17,startBp:0,endBp:17,
+                                bpResolution:1,visibleWidthPx:340,scopeStartPx:0,scopeEndPx:17,pxToScreen:p=>p*20};
+                            linear.drawTrackCanvas(canvas,orientation,{tracks:[track]},viewport,undefined,false);
+                            const colors=new Set();
+                            for(let axis=65;axis<150;axis++){
+                                const [x,y]=horizontal?[axis,40]:[40,axis];
+                                colors.add(ctx.getImageData(x,y,1,1).data.join(','));
+                            }
+                            return {colors:colors.size,
+                                hover:linear.getTrackHoverAt(orientation,100,40,{tracks:[track],
+                                    viewport,laneBounds:[{start:0,end:84}],featureHits:[]})?.message,
+                                png:canvas.toDataURL('image/png')};
+                        });
+                    }''', state)
+                    for orientation, result in zip(('horizontal', 'vertical'), drawn):
+                        assert result['colors'] > 1, (orientation, result['colors'])
+                        assert result['hover'] == "This part of the file is damaged and can't be shown", result['hover']
+                        (case / f'damaged-{orientation}.png').write_bytes(base64.b64decode(result['png'].split(',', 1)[1]))
+                    open_manager()
+                    row = dialog.get_by_role('group', name='Track Damaged signal', exact=True)
+                    warning = row.get_by_text(state['damageWarning'], exact=True)
+                    warning.wait_for()
+                    assert warning.count() == 1
+                    close_manager()
+                    messages = (case / 'server.log').read_text()
+                    assert messages.count('Skipped damaged BigWig block') == 1, messages
+                    assert 'BBCompressionUtils' not in messages, messages
+
+                if sequence:
+                    check.step('damaged-bigwig-block-hatches-and-warns-once', verify_damage)
                 assert not check.errors, check.errors
                 results.append({'grid': 'sequence' if sequence else 'native', 'checks': check.rows,
                     'aggregates': aggregates, 'coordinates': coordinates, 'modeDescriptions': mode_descriptions,

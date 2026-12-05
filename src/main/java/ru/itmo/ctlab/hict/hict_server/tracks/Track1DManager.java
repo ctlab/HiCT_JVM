@@ -43,7 +43,8 @@ import org.broad.igv.bbfile.BBFileReader;
 import org.broad.igv.bbfile.BBFileHeader;
 import org.broad.igv.bbfile.BBTotalSummaryBlock;
 import org.broad.igv.bbfile.BPTree;
-import org.broad.igv.bbfile.WigItem;
+import org.broad.igv.bbfile.RPChromosomeRegion;
+import org.broad.igv.bbfile.RPTreeLeafNodeItem;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
@@ -512,6 +513,7 @@ public class Track1DManager implements AutoCloseable {
     final var summary = track.toSummary().withImportWarnings(this.trackImportWarnings.getOrDefault(
       track.trackId(), track.dataSource().importReport().warnings()));
     summary.fileSizeBytes = this.trackFileSizes.get(track.trackId());
+    if (track.dataSource() instanceof BigWigTrackDataSource bigWig) summary.damageWarning = bigWig.damageWarning();
     return summary;
   }
 
@@ -1423,7 +1425,7 @@ public class Track1DManager implements AutoCloseable {
     // These weights are already resident and change with the active normalization.
     if (usesViewportQueriesOnly(track)) return null;
     final var runtime = this.precomputeRuntimeByTrackId.get(track.trackId());
-    if (runtime != null && (runtime.isActive() || "cancelled".equals(runtime.status))) {
+    if (runtime != null && (runtime.isActive() || "cancelled".equals(runtime.status) || "failed".equals(runtime.status))) {
       return runtime;
     }
     if (track.dataSource().renderStyle() == RenderStyle.FEATURE
@@ -1450,7 +1452,7 @@ public class Track1DManager implements AutoCloseable {
 
   private static boolean usesViewportQueriesOnly(TrackState track) {
     return track.type() == TrackType.COOLER_WEIGHTS
-      || track.dataSource() instanceof BigWigTrackDataSource bigWig && bigWig.useViewportQueriesOnly;
+      || track.dataSource() instanceof BigWigTrackDataSource bigWig && (bigWig.useViewportQueriesOnly || !bigWig.damagedBlocks.isEmpty());
   }
 
   private void runTrackPrecompute(final @NotNull ChunkedFile chunkedFile,
@@ -1524,8 +1526,13 @@ public class Track1DManager implements AutoCloseable {
     } catch (final Exception ex) {
       if (runtime.cancelled.get()) runtime.markCancelled();
       else {
-        runtime.markFailed(ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
-        log.error("Failed to precompute track {}", track.trackId(), ex);
+        final var damage = track.dataSource() instanceof BigWigTrackDataSource bigWig ? bigWig.damageWarning() : null;
+        if (damage != null) {
+          runtime.markFailed(damage);
+        } else {
+          runtime.markFailed(ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+          log.error("Failed to precompute track {}", track.trackId(), ex);
+        }
       }
     } finally {
       runtime.cancelTasks();
@@ -1657,6 +1664,9 @@ public class Track1DManager implements AutoCloseable {
       bamRenderMode,
       bigWigAggregationMode
     );
+    if (track.dataSource() instanceof BigWigTrackDataSource bigWig && !bigWig.damagedBlocks.isEmpty()) {
+      throw new IllegalStateException(bigWig.damageWarning());
+    }
     final var values = new double[totalVisiblePixels];
     final boolean zeroFilledBigWig = track.type() == TrackType.BIGWIG && bigWigAggregationMode == BigWigAggregationMode.SUM;
     final boolean representedBpSupport = zeroFilledBigWig || (track.type() == TrackType.BAM && bamRenderMode == BamRenderMode.COVERAGE);
@@ -3537,7 +3547,7 @@ public class Track1DManager implements AutoCloseable {
         widthPx,
         bpResolution,
         bigWigAggregationMode
-      );
+      ).bins();
     }
     if (type == TrackType.COOLER_WEIGHTS && dataSource instanceof CoolerWeightsTrackDataSource coolerWeightsTrackDataSource) {
       return coolerWeightsTrackDataSource.queryBins(
@@ -4558,7 +4568,14 @@ public class Track1DManager implements AutoCloseable {
   }
 
   private static final class TrackQueryBudget {
+    private static final int MAX_BIGWIG_BLOCKS = 16_384;
+    private int blocks;
     private int records;
+
+    private void visitBigWigBlock() {
+      if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+      if (++blocks > MAX_BIGWIG_BLOCKS) throw new TrackQueryLimitException();
+    }
 
     private void visit() {
       if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
@@ -4567,12 +4584,16 @@ public class Track1DManager implements AutoCloseable {
   }
 
   private static final class BigWigTrackDataSource implements TrackDataSource {
-    private static final int MAX_BLOCK_BYTES = 8 * 1024 * 1024;
     private static final long MAX_PRECOMPUTE_BIGWIG_BYTES = 32L * 1024 * 1024;
     private final @NotNull Path path;
     private final @NotNull Set<String> sourceNames;
     private final boolean useViewportQueriesOnly;
     private @Nullable BBFileReader reader;
+    private final ConcurrentMap<Long, String> damagedBlocks = new ConcurrentHashMap<>();
+    private volatile DamageSummary damageSummary = new DamageSummary(0, null);
+
+    private record BigWigQuery(List<TrackBin> bins, List<TrackDamagedRange> damagedRanges) { }
+    private record DamageSummary(int count, @Nullable String message) { }
 
     private BigWigTrackDataSource(final @NotNull Path path) {
       this.path = path;
@@ -4583,7 +4604,7 @@ public class Track1DManager implements AutoCloseable {
         if (!header.isHeaderOK() || !header.isBigWig()) {
           throw new IllegalArgumentException("File " + path + " is not a BigWig");
         }
-        if (header.getUncompressBuffSize() < 0 || header.getUncompressBuffSize() > MAX_BLOCK_BYTES) {
+        if (header.getUncompressBuffSize() < 0 || header.getUncompressBuffSize() > BigWigBlockData.MAX_BLOCK_BYTES) {
           throw new IllegalArgumentException("BigWig data blocks exceed HiCT's 8 MiB per-block limit.");
         }
         final var chromosomes = new BPTree(stream, header.getChromosomeTreeOffset(), header.isLowToHigh());
@@ -4643,16 +4664,69 @@ public class Track1DManager implements AutoCloseable {
       }
     }
 
-    private static void readRaw(BBFileReader reader, String chromosome, int start, int end,
-                                AssemblySegment segment, ViewportBins bins, TrackQueryBudget budget) {
+    @FunctionalInterface
+    private interface BlockConsumer {
+      void accept(java.nio.ByteBuffer data) throws java.util.zip.DataFormatException;
+    }
+
+    private @Nullable String damageWarning() {
+      var previous = damageSummary;
+      int count = damagedBlocks.size();
+      if (count == previous.count()) return previous.message();
+      String regions = damagedBlocks.entrySet().stream()
+        .sorted(Map.Entry.comparingByKey()).limit(6).map(Map.Entry::getValue)
+        .collect(java.util.stream.Collectors.joining(", "));
+      if (count > 6) regions += ", …";
+      var message = count + (count == 1 ? " block of this file is damaged" : " blocks of this file are damaged")
+        + " (regions " + regions + "). The rest is shown. Re-copy or re-download the file to fix it.";
+      damageSummary = new DamageSummary(count, message);
+      return message;
+    }
+
+    private void recordDamage(BBFileReader reader, RPTreeLeafNodeItem block, Exception error) {
+      String first = reader.getChromosomeName(block.getStartChromID());
+      String last = reader.getChromosomeName(block.getEndChromID());
+      String region = Objects.equals(first, last)
+        ? first + " " + block.getStartBase() + "–" + block.getEndBase()
+        : first + " " + block.getStartBase() + "–" + last + " " + block.getEndBase();
+      if (damagedBlocks.putIfAbsent(block.getDataOffset(), region) != null) return;
+      log.warn("Skipped damaged BigWig block at byte {} in {} ({}): {}",
+        block.getDataOffset(), path.getFileName(), region, error.getMessage());
+    }
+
+    private void readBlocks(BBFileReader reader, int zoom, int chromosome, int start, int end,
+                            AssemblySegment segment, ViewportBins bins, Set<TrackDamagedRange> damaged,
+                            TrackQueryBudget budget, BlockConsumer consume) {
       if (end <= start) return;
-      final var items = reader.getBigWigIterator(chromosome, start, chromosome, end, false);
-      while (items != null && items.hasNext()) {
-        budget.visit();
-        final WigItem item = items.next();
-        final double value = finiteValue(item.getWigValue(), chromosome, item.getStartBase(), item.getEndBase());
-        bins.add(segment, Math.max(start, item.getStartBase()), Math.min(end, item.getEndBase()), value, value, 1);
+      var tree = zoom == 0 ? reader.getChromosomeDataTree() : reader.getZoomLevels().getZoomLevelRPTree(zoom);
+      var region = new RPChromosomeRegion(chromosome, start, chromosome, end);
+      for (var block : tree.getChromosomeDataHits(region, false)) {
+        budget.visitBigWigBlock();
+        if (!damagedBlocks.containsKey(block.getDataOffset())) {
+          try {
+            var data = BigWigBlockData.read(reader.getBBFis(), block, tree.getUncompressBuffSize(), reader.isLowToHigh());
+            consume.accept(data);
+            continue;
+          } catch (IOException | java.util.zip.DataFormatException invalid) {
+            recordDamage(reader, block, invalid);
+          }
+        }
+        long left = chromosome == block.getStartChromID() ? Math.max(start, block.getStartBase()) : start;
+        long right = chromosome == block.getEndChromID() ? Math.min(end, block.getEndBase()) : end;
+        projectSourceIntervalOnSegment(segment, left, right, 0, null, bins.start(), bins.end(), bins.resolution())
+          .ifPresent(span -> damaged.add(new TrackDamagedRange(span.startPx(), span.endPx())));
       }
+    }
+
+    private void readRaw(BBFileReader reader, String sourceName, int chromosome, int start, int end,
+                         AssemblySegment segment, ViewportBins bins, Set<TrackDamagedRange> damaged,
+                         TrackQueryBudget budget) {
+      readBlocks(reader, 0, chromosome, start, end, segment, bins, damaged, budget,
+        data -> BigWigBlockData.raw(data, chromosome, start, end, (left, right, sample) -> {
+          budget.visit();
+          double value = finiteValue(sample, sourceName, left, right);
+          bins.add(segment, Math.max(start, left), Math.min(end, right), value, value, 1);
+        }));
     }
 
     @Override
@@ -4671,7 +4745,7 @@ public class Track1DManager implements AutoCloseable {
       throw new UnsupportedOperationException("Use the BigWig viewport query");
     }
 
-    public synchronized @NotNull List<TrackBin> queryBins(final @NotNull Map<String, List<AssemblySegment>> sourceToAssemblySegments,
+    public synchronized @NotNull BigWigQuery queryBins(final @NotNull Map<String, List<AssemblySegment>> sourceToAssemblySegments,
                                                           final @NotNull List<AssemblySegment> orderedSegments,
                                                           final long queryStartPx,
                                                           final long queryEndPx,
@@ -4693,6 +4767,7 @@ public class Track1DManager implements AutoCloseable {
       final var bins = new ViewportBins(queryStartPx, queryEndPx, bpResolution, bucketSpan,
         maxValues, weightedSums, overlapSums, counts);
       final var budget = new TrackQueryBudget();
+      final Set<TrackDamagedRange> damaged = new LinkedHashSet<>();
       for (final var entry : sourceToAssemblySegments.entrySet()) {
         final var sourceName = entry.getKey();
         if (!this.sourceNames.contains(sourceName)) continue;
@@ -4705,35 +4780,32 @@ public class Track1DManager implements AutoCloseable {
           if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
 
           final var reader = reader();
+          final int chromosome = reader.getChromosomeID(sourceName);
+          if (chromosome < 0) continue;
           final int zoom = selectZoomLevel(reader, bucketSpan * bpResolution);
           if (zoom == 0) {
-            readRaw(reader, sourceName, start, end, segment, bins, budget);
+            readRaw(reader, sourceName, chromosome, start, end, segment, bins, damaged, budget);
           } else {
-            final var records = reader.getZoomLevelIterator(zoom, sourceName, start, sourceName, end, false);
-            while (records != null && records.hasNext()) {
-              budget.visit();
-              final var record = records.next();
-              final int length = record.getChromEnd() - record.getChromStart();
-              final int covered = record.getBasesCovered();
-              if (length <= 0 || covered <= 0) continue;
-              final double maximum = finiteValue(record.getMaxVal(), sourceName, record.getChromStart(), record.getChromEnd());
-              final double minimum = finiteValue(record.getMinVal(), sourceName, record.getChromStart(), record.getChromEnd());
-              // Some writers leave both moment fields zero despite reporting
-              // nonzero extrema. Read that record's range directly in this case.
-              if (record.getSumSquares() == 0 && (minimum != 0 || maximum != 0)) {
-                readRaw(reader, sourceName, Math.max(start, record.getChromStart()), Math.min(end, record.getChromEnd()),
-                  segment, bins, budget);
-                continue;
-              }
-              final double sum = finiteValue(record.getSumData(), sourceName, record.getChromStart(), record.getChromEnd());
-              bins.add(segment, record.getChromStart(), record.getChromEnd(), maximum, sum / covered,
-                covered / (double) length);
-            }
+            readBlocks(reader, zoom, chromosome, start, end, segment, bins, damaged, budget,
+              data -> BigWigBlockData.zoom(data, chromosome, start, end, (left, right, covered, min, max, sum, squares) -> {
+                budget.visit();
+                final double maximum = finiteValue(max, sourceName, left, right);
+                final double minimum = finiteValue(min, sourceName, left, right);
+                // Some writers leave both moment fields zero despite reporting
+                // nonzero extrema. Read that record's range directly in this case.
+                if (squares == 0 && (minimum != 0 || maximum != 0)) {
+                  readRaw(reader, sourceName, chromosome, Math.max(start, left), Math.min(end, right),
+                    segment, bins, damaged, budget);
+                } else {
+                  final double weight = covered / (double) (right - left);
+                  bins.add(segment, left, right, maximum, finiteValue(sum, sourceName, left, right) / covered, weight);
+                }
+              }));
           }
         }
       }
-      return finalizeBigWigBins(queryStartPx, queryEndPx, bucketSpan, maxValues, weightedSums, overlapSums, counts,
-        mode, orderedSegments, bpResolution, bpWidths);
+      return new BigWigQuery(finalizeBigWigBins(queryStartPx, queryEndPx, bucketSpan, maxValues, weightedSums,
+        overlapSums, counts, mode, orderedSegments, bpResolution, bpWidths), List.copyOf(damaged));
     }
 
     @Override
@@ -5612,6 +5684,8 @@ public class Track1DManager implements AutoCloseable {
     private @NotNull List<String> importWarnings = List.of();
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long fileSizeBytes;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String damageWarning;
 
     @NotNull TrackSummary withImportWarnings(final @NotNull List<String> warnings) {
       this.importWarnings = List.copyOf(warnings);
@@ -5633,10 +5707,16 @@ public class Track1DManager implements AutoCloseable {
     private String statusMessage;
     private String analysisWarning;
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String damageWarning;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    private List<TrackDamagedRange> damagedRanges = List.of();
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Integer editedJoinCount;
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long samplingBpResolution;
   }
+
+  public record TrackDamagedRange(long startPx, long endPx) { }
 
   @Getter
   public static final class TrackBin {
@@ -5873,7 +5953,10 @@ public class Track1DManager implements AutoCloseable {
                               final long queryEndPx,
                               final int widthPx,
                               final long bpResolution) {
-      final var bins = queryBinsForTrack(
+      final var bigWig = dataSource instanceof BigWigTrackDataSource source ? source : null;
+      final var bigWigQuery = bigWig == null ? null : bigWig.queryBins(sourceToAssemblySegments, orderedSegments,
+        queryStartPx, queryEndPx, widthPx, bpResolution, bigWigAggregationMode);
+      final var bins = bigWigQuery != null ? bigWigQuery.bins() : queryBinsForTrack(
         type,
         chunkedFile,
         dataSource,
@@ -5897,6 +5980,10 @@ public class Track1DManager implements AutoCloseable {
         maxValue,
         null
       );
+      if (bigWigQuery != null) {
+        rendered.damagedRanges = bigWigQuery.damagedRanges();
+        rendered.damageWarning = bigWig.damageWarning();
+      }
       if (dataSource instanceof InMemoryTrackDataSource memory && sourceToAssemblySegments instanceof SourceSegmentMap sourceMap) {
         var first = memory.featuresBySource().values().stream().filter(v -> !v.isEmpty()).findFirst().orElse(List.of());
         var metadata = first.isEmpty() ? null : first.getFirst().searchMetadata();

@@ -214,6 +214,9 @@
       "template": "'Stop ' + (index + 1) + ' position'"
     }
   },
+  "Track Damaged signal": {
+    "check_track_formats_browser.py": "Track group includes the name assigned to the damaged BigWig fixture."
+  },
   "Track Reads": {
     "check_track_formats_browser.py": "Track group includes the fixture-assisted BAM display name."
   },

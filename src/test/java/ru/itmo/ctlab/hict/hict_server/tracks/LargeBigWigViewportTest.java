@@ -1,7 +1,12 @@
 package ru.itmo.ctlab.hict.hict_server.tracks;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
 import ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.domain.QueryLengthUnit;
@@ -13,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.Deflater;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -28,7 +34,7 @@ class LargeBigWigViewportTest {
   @Test void indexedOverviewAndRawDetailFitIn256MiB() throws Exception {
     assertTrue(Runtime.getRuntime().maxMemory() <= 256L * 1024 * 1024, "Run with testLargeBigWig");
     var track = directory.resolve("large.bw");
-    writeBigWig(track);
+    writeBigWig(track, false);
     assertTrue(Files.size(track) > 100L * 1024 * 1024);
     var map = ReinforcementHdf5Fixture.create(directory, "overview", List.of(1000L, 256_000L), LENGTH,
       new long[][]{{0, 0, 1}, {1000, LENGTH - 1, 2}});
@@ -82,6 +88,44 @@ class LargeBigWigViewportTest {
     }
   }
 
+  @Test @Timeout(30) void damagedRawBlocksAreSkippedOnceAndRemainVisibleAsMissingRanges() throws Exception {
+    var track = directory.resolve("damaged.bw");
+    writeBigWig(track, true);
+    var map = ReinforcementHdf5Fixture.create(directory, "damaged", List.of(1000L, 256_000L), LENGTH,
+      new long[][]{{0, 0, 1}, {1000, LENGTH - 1, 2}});
+    var logger = (Logger) LoggerFactory.getLogger(Track1DManager.class);
+    var messages = new ListAppender<ILoggingEvent>();
+    messages.start();
+    logger.addAppender(messages);
+    try (var file = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(map, 1, 2));
+         var tracks = new Track1DManager(directory, directory.resolve("processed"))) {
+      tracks.openTrack("damaged.bw", "Damaged signal", null);
+      var overview = tracks.queryVisibleTracks(file, 0, LENGTH, 96, 256_000, QueryLengthUnit.BASE_PAIRS).getTracks().getFirst();
+      assertNull(overview.getError());
+      assertNull(overview.getDamageWarning());
+      assertTrue(overview.getDamagedRanges().isEmpty());
+      assertEquals(96, overview.getBins().size());
+      for (int number : new int[]{3, 6, 3, 6}) {
+        int boundary = number * RECORDS_PER_BLOCK * 2;
+        var raw = tracks.querySequenceTracks(file, null, boundary - 24, boundary + 24, 48, 1000).getTracks().getFirst();
+        assertNull(raw.getError());
+        assertEquals(List.of(new Track1DManager.TrackDamagedRange(boundary, boundary + 24)), raw.getDamagedRanges());
+        assertEquals(12, raw.getBins().size());
+        assertTrue(raw.getBins().stream().allMatch(bin -> bin.getEndBp() <= boundary));
+      }
+      var warning = tracks.listTracks().getFirst().getDamageWarning();
+      assertTrue(warning.startsWith("2 blocks of this file are damaged"), warning);
+      assertTrue(warning.contains("tiny 168000–224000"), warning);
+      assertTrue(warning.contains("tiny 336000–392000"), warning);
+      assertEquals(2, messages.list.stream().filter(line -> line.getFormattedMessage().startsWith("Skipped damaged BigWig block")).count());
+      assertEquals(96, tracks.queryVisibleTracks(file, 0, LENGTH, 96, 256_000, QueryLengthUnit.BASE_PAIRS)
+        .getTracks().getFirst().getBins().size());
+    } finally {
+      logger.detachAppender(messages);
+      messages.stop();
+    }
+  }
+
   private static float score(int item) {
     return -8 + 2 * (item % 4);
   }
@@ -91,7 +135,8 @@ class LargeBigWigViewportTest {
 
   // A minimal BigWig v4 fixture with actual 1 bp observations, gaps, signed
   // values, three zoom indexes and no external writer or downloaded data.
-  private static void writeBigWig(Path path) throws Exception {
+  private static void writeBigWig(Path path, boolean damaged) throws Exception {
+    var deflater = new Deflater();
     try (var file = new RandomAccessFile(path.toFile(), "rw")) {
       final long summary = 64 + REDUCTIONS.length * 24L;
       file.seek(summary);
@@ -115,8 +160,10 @@ class LargeBigWigViewportTest {
         rawBlock.putInt(0).putInt(start).putInt(end).putInt(2).putInt(1)
           .put((byte) 3).put((byte) 0).putShort((short) RECORDS_PER_BLOCK);
         for (int item = 0; item < RECORDS_PER_BLOCK; item++) rawBlock.putFloat(score(item));
-        blocks.add(new Block(start, end, file.getFilePointer(), rawBlock.position()));
-        file.write(rawBlock.array());
+        var bytes = damaged ? compress(deflater, rawBlock.array()) : rawBlock.array();
+        if (damaged && (block == 3 || block == 6)) bytes[0] = 0;
+        blocks.add(new Block(start, end, file.getFilePointer(), bytes.length));
+        file.write(bytes);
       }
       final long rawIndex = writeIndex(file, blocks);
 
@@ -134,8 +181,9 @@ class LargeBigWigViewportTest {
             zoomBlock.putInt(0).putInt(left).putInt(right).putInt(count)
               .putFloat(-8).putFloat(-2).putFloat(-5 * count).putFloat(30 * count);
           }
-          blocks.add(new Block(start, end, file.getFilePointer(), zoomBlock.position()));
-          file.write(zoomBlock.array());
+          var bytes = damaged ? compress(deflater, zoomBlock.array()) : zoomBlock.array();
+          blocks.add(new Block(start, end, file.getFilePointer(), bytes.length));
+          file.write(bytes);
           start = end;
         }
         zooms.add(new Zoom(reduction, data, writeIndex(file, blocks)));
@@ -144,11 +192,21 @@ class LargeBigWigViewportTest {
       file.seek(0);
       file.write(little(64).putInt(BIGWIG_MAGIC).putShort((short) 4).putShort((short) zooms.size())
         .putLong(chromosomes).putLong(rawData).putLong(rawIndex).putInt(0).putLong(0)
-        .putLong(summary).putInt(0).putLong(0).array());
+        .putLong(summary).putInt(damaged ? rawBlock.capacity() : 0).putLong(0).array());
       for (var zoom : zooms) {
         file.write(little(24).putInt(zoom.reduction).putInt(0).putLong(zoom.data).putLong(zoom.index).array());
       }
-    }
+    } finally { deflater.end(); }
+  }
+
+  private static byte[] compress(Deflater deflater, byte[] input) {
+    deflater.reset();
+    deflater.setInput(input);
+    deflater.finish();
+    var bytes = new byte[input.length + 128];
+    int length = deflater.deflate(bytes);
+    assertTrue(deflater.finished());
+    return java.util.Arrays.copyOf(bytes, length);
   }
 
   private static long writeIndex(RandomAccessFile file, List<Block> blocks) throws Exception {

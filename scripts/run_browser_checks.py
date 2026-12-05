@@ -61,6 +61,7 @@ def main():
         "check_figure_print_size_browser.py": False,
         "check_visualization_transactions_browser.py": True,
         "check_tracks_workspace_browser.py": True,
+        "check_track_formats_browser.py": True,
         "check_signal_track_range_browser.py": True,
         "check_automatic_session_attach.py": True,
         "check_bed_strand_arrows_browser.py": True,
@@ -132,6 +133,8 @@ def main():
                         out.mkdir(parents=True)
                         command = [sys.executable, str(SCRIPTS / name), "--jar", str(args.jar.resolve()),
                             "--webui", str(args.webui.resolve())]
+                        if name == "check_track_formats_browser.py":
+                            command += ["--signed"]
                         if separate_data:
                             command += ["--data-dir", str(scratch / Path(name).stem)]
                         command += ["--output", str(scratch / (Path(name).stem + "-results"))]

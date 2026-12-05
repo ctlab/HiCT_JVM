@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip damaged BigWig blocks, mark affected track ranges, and report the damage while healthy data stays visible.
+
 - Draw large BigWig tracks from their indexed zoom summaries and keep memory bounded when querying dense tracks.
 
 - Refresh tiles, histograms, and statistics after a pipeline changes signal values, including in another window.
