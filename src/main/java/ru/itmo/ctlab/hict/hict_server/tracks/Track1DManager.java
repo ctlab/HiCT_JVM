@@ -34,13 +34,11 @@ import ru.itmo.ctlab.hict.hict_server.workers.WorkerProgress;
 import ch.systemsx.cisd.hdf5.HDF5FloatStorageFeatures;
 import ch.systemsx.cisd.hdf5.HDF5Factory;
 import ch.systemsx.cisd.hdf5.HDF5IntStorageFeatures;
-import htsjdk.samtools.SAMRecord;
 import htsjdk.samtools.SAMSequenceDictionary;
 import htsjdk.samtools.SamReader;
 import htsjdk.samtools.SamReaderFactory;
 import htsjdk.samtools.ValidationStringency;
 import htsjdk.samtools.seekablestream.SeekableFileStream;
-import htsjdk.samtools.util.CloseableIterator;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -513,7 +511,7 @@ public class Track1DManager implements AutoCloseable {
     final var summary = track.toSummary().withImportWarnings(this.trackImportWarnings.getOrDefault(
       track.trackId(), track.dataSource().importReport().warnings()));
     summary.fileSizeBytes = this.trackFileSizes.get(track.trackId());
-    if (track.dataSource() instanceof BigWigTrackDataSource bigWig) summary.damageWarning = bigWig.damageWarning();
+    summary.damageWarning = track.dataSource().damageWarning();
     return summary;
   }
 
@@ -1459,7 +1457,8 @@ public class Track1DManager implements AutoCloseable {
 
   private static boolean usesViewportQueriesOnly(TrackState track) {
     return track.type() == TrackType.COOLER_WEIGHTS
-      || track.dataSource() instanceof BigWigTrackDataSource bigWig && (bigWig.useViewportQueriesOnly || !bigWig.damagedBlocks.isEmpty());
+      || track.dataSource() instanceof BigWigTrackDataSource bigWig && (bigWig.useViewportQueriesOnly || !bigWig.damagedBlocks.isEmpty())
+      || track.dataSource() instanceof BamTrackDataSource bam && bam.damageWarning() != null;
   }
 
   private void runTrackPrecompute(final @NotNull ChunkedFile chunkedFile,
@@ -1502,7 +1501,7 @@ public class Track1DManager implements AutoCloseable {
     } catch (final Exception ex) {
       if (runtime.cancelled.get()) runtime.markCancelled();
       else {
-        final var damage = track.dataSource() instanceof BigWigTrackDataSource bigWig ? bigWig.damageWarning() : null;
+        final var damage = track.dataSource().damageWarning();
         if (damage != null) {
           runtime.markFailed(damage);
         } else {
@@ -1700,9 +1699,8 @@ public class Track1DManager implements AutoCloseable {
       bamRenderMode,
       bigWigAggregationMode
     );
-    if (data instanceof BigWigTrackDataSource bigWig && !bigWig.damagedBlocks.isEmpty()) {
-      throw new IllegalStateException(bigWig.damageWarning());
-    }
+    final var damageWarning = data.damageWarning();
+    if (damageWarning != null) throw new IllegalStateException(damageWarning);
     final var values = new double[totalVisiblePixels];
     final boolean zeroFilledBigWig = type == TrackType.BIGWIG && bigWigAggregationMode == BigWigAggregationMode.SUM;
     final boolean representedBpSupport = zeroFilledBigWig || (type == TrackType.BAM && bamRenderMode == BamRenderMode.COVERAGE);
@@ -3611,7 +3609,7 @@ public class Track1DManager implements AutoCloseable {
         widthPx,
         bpResolution,
         bamRenderMode
-      );
+      ).bins();
     }
     if (type == TrackType.BIGWIG && dataSource instanceof BigWigTrackDataSource bigWigDataSource) {
       return bigWigDataSource.queryBins(
@@ -3797,6 +3795,10 @@ public class Track1DManager implements AutoCloseable {
 
   private interface TrackDataSource extends AutoCloseable {
     long featureCountHint();
+
+    default @Nullable String damageWarning() {
+      return null;
+    }
 
     @NotNull
     default ParseReport importReport() {
@@ -4829,7 +4831,6 @@ public class Track1DManager implements AutoCloseable {
     private final ConcurrentMap<Long, String> damagedBlocks = new ConcurrentHashMap<>();
     private volatile DamageSummary damageSummary = new DamageSummary(0, null);
 
-    private record BigWigQuery(List<TrackBin> bins, List<TrackDamagedRange> damagedRanges) { }
     private record DamageSummary(int count, @Nullable String message) { }
 
     private BigWigTrackDataSource(final @NotNull Path path) {
@@ -4906,7 +4907,7 @@ public class Track1DManager implements AutoCloseable {
       void accept(java.nio.ByteBuffer data) throws java.util.zip.DataFormatException;
     }
 
-    private @Nullable String damageWarning() {
+    @Override public @Nullable String damageWarning() {
       var previous = damageSummary;
       int count = damagedBlocks.size();
       if (count == previous.count()) return previous.message();
@@ -4982,7 +4983,7 @@ public class Track1DManager implements AutoCloseable {
       throw new UnsupportedOperationException("Use the BigWig viewport query");
     }
 
-    public synchronized @NotNull BigWigQuery queryBins(final @NotNull Map<String, List<AssemblySegment>> sourceToAssemblySegments,
+    public synchronized @NotNull SignalQuery queryBins(final @NotNull Map<String, List<AssemblySegment>> sourceToAssemblySegments,
                                                           final @NotNull List<AssemblySegment> orderedSegments,
                                                           final long queryStartPx,
                                                           final long queryEndPx,
@@ -5041,7 +5042,7 @@ public class Track1DManager implements AutoCloseable {
           }
         }
       }
-      return new BigWigQuery(finalizeBigWigBins(queryStartPx, queryEndPx, bucketSpan, maxValues, weightedSums,
+      return new SignalQuery(finalizeBigWigBins(queryStartPx, queryEndPx, bucketSpan, maxValues, weightedSums,
         overlapSums, counts, mode, orderedSegments, bpResolution, bpWidths), List.copyOf(damaged));
     }
 
@@ -5059,31 +5060,36 @@ public class Track1DManager implements AutoCloseable {
   }
 
   private static final class BamTrackDataSource implements TrackDataSource {
-    private final @NotNull Path path;
     private final @NotNull SamReader reader;
+    private final @NotNull BamViewportReader viewportReader;
     private final @NotNull Set<String> sequenceNames;
 
     private BamTrackDataSource(final @NotNull Path path) {
-      this.path = path;
       final SamReaderFactory factory = SamReaderFactory.makeDefault().validationStringency(ValidationStringency.SILENT);
       if (System.getProperty("os.name", "").startsWith("Windows")) {
         // HTSJDK's mapped index buffer is released by GC, not reader.close().
         // Regular index I/O lets Windows release and replace a closed BAM track.
         factory.enable(SamReaderFactory.Option.DONT_MEMORY_MAP_INDEX);
       }
+      SamReader opened = null;
       try {
-        this.reader = factory.open(path.toFile());
-        if (!this.reader.hasIndex()) {
-          this.reader.close();
+        opened = factory.open(path.toFile());
+        if (!opened.hasIndex()) {
           throw new IllegalArgumentException(
             "Failed to open BAM " + path.getFileName() + ": BAM index (.bai) is required and must be readable."
           );
         }
-      } catch (final RuntimeException ex) {
-        throw new RuntimeException("Failed to open BAM " + path + ". Ensure BAM index (.bai) is present and readable.", ex);
-      } catch (final IOException ex) {
-        throw new RuntimeException("Failed to open BAM " + path + ". Ensure BAM index (.bai) is present and readable.", ex);
+        this.viewportReader = new BamViewportReader(path, opened);
+      } catch (IOException | RuntimeException failure) {
+        try {
+          if (opened != null) opened.close();
+        } catch (IOException cleanup) {
+          failure.addSuppressed(cleanup);
+        }
+        throw new IllegalArgumentException("Failed to open BAM " + path.getFileName()
+          + ". Ensure the BAM and its index are readable.", failure);
       }
+      this.reader = opened;
       final SAMSequenceDictionary dictionary = this.reader.getFileHeader().getSequenceDictionary();
       final var names = new HashSet<String>();
       dictionary.getSequences().forEach(seq -> names.add(seq.getSequenceName()));
@@ -5098,6 +5104,11 @@ public class Track1DManager implements AutoCloseable {
     @Override
     public @NotNull Set<String> sourceNames() {
       return this.sequenceNames;
+    }
+
+    @Override
+    public @Nullable String damageWarning() {
+      return this.viewportReader.damageWarning();
     }
 
     @Override
@@ -5124,29 +5135,16 @@ public class Track1DManager implements AutoCloseable {
           final var sourceInterval = sourceIntervalOptional.get();
           final int startInclusive1 = Math.max(1, clampToInt(sourceInterval.start()) + 1);
           final int endInclusive1 = Math.max(startInclusive1, clampToInt(sourceInterval.end()));
-          try (final CloseableIterator<SAMRecord> iterator = this.reader.query(sourceName, startInclusive1, endInclusive1, false)) {
-            while (iterator.hasNext()) {
-              final SAMRecord record = iterator.next();
-              if (record.getReadUnmappedFlag()) {
-                continue;
-              }
-              final long recordStart = Math.max(0L, record.getAlignmentStart() - 1L);
-              final long recordEnd = Math.max(recordStart + 1L, record.getAlignmentEnd());
-              projectSourceIntervalOnSegment(
-                segment,
-                recordStart,
-                recordEnd,
-                1.0d,
-                null,
-                queryStartPx,
-                queryEndPx,
-                bpResolution
-              ).ifPresent(projected::add);
-              if (projected.size() > MAX_FEATURES_PER_QUERY) {
-                projected.sort(Comparator.comparingLong(ProjectedFeature::startPx));
-                return projected;
-              }
-            }
+          this.viewportReader.visit(sourceName, startInclusive1, endInclusive1, record -> {
+            final long recordStart = Math.max(0L, record.getAlignmentStart() - 1L);
+            final long recordEnd = Math.max(recordStart + 1L, record.getAlignmentEnd());
+            projectSourceIntervalOnSegment(segment, recordStart, recordEnd, 1.0d, null,
+              queryStartPx, queryEndPx, bpResolution).ifPresent(projected::add);
+            return projected.size() <= MAX_FEATURES_PER_QUERY;
+          });
+          if (projected.size() > MAX_FEATURES_PER_QUERY) {
+            projected.sort(Comparator.comparingLong(ProjectedFeature::startPx));
+            return projected;
           }
         }
       }
@@ -5154,7 +5152,7 @@ public class Track1DManager implements AutoCloseable {
       return projected;
     }
 
-    public synchronized @NotNull List<TrackBin> queryBins(final @NotNull Map<String, List<AssemblySegment>> sourceToAssemblySegments,
+    public synchronized @NotNull SignalQuery queryBins(final @NotNull Map<String, List<AssemblySegment>> sourceToAssemblySegments,
                                                           final @NotNull List<AssemblySegment> orderedSegments,
                                                           final long queryStartPx,
                                                           final long queryEndPx,
@@ -5169,6 +5167,7 @@ public class Track1DManager implements AutoCloseable {
       final long[] bpWidths = mode == BamRenderMode.COVERAGE && bpResolution > 1
         ? representedBpWidths(orderedSegments, queryStartPx, queryEndPx, bucketCount, bpResolution) : null;
       final var budget = new TrackQueryBudget();
+      final Set<TrackDamagedRange> damagedRanges = new LinkedHashSet<>();
       for (final var entry : sourceToAssemblySegments.entrySet()) {
         final var sourceName = entry.getKey();
         if (!this.sequenceNames.contains(sourceName)) {
@@ -5187,61 +5186,61 @@ public class Track1DManager implements AutoCloseable {
           final var sourceInterval = sourceIntervalOptional.get();
           final int startInclusive1 = Math.max(1, clampToInt(sourceInterval.start()) + 1);
           final int endInclusive1 = Math.max(startInclusive1, clampToInt(sourceInterval.end()));
-          try (final CloseableIterator<SAMRecord> iterator = this.reader.query(sourceName, startInclusive1, endInclusive1, false)) {
-            while (iterator.hasNext()) {
-              budget.visit();
-              final SAMRecord record = iterator.next();
-              if (record.getReadUnmappedFlag()) {
-                continue;
-              }
-              if (mode == BamRenderMode.READ_DENSITY) {
-                // Choose one source-base center before clipping to assembly
-                // fragments or the viewport. Cuts must not create extra reads.
-                final long start = Math.max(0L, record.getAlignmentStart() - 1L);
-                final long end = Math.max(start + 1L, record.getAlignmentEnd());
-                final long center = start + ((end - start) >>> 1);
-                final var projected = projectSourceIntervalOnSegment(segment, center, center + 1,
+          final var damaged = this.viewportReader.visit(sourceName, startInclusive1, endInclusive1, record -> {
+            budget.visit();
+            if (mode == BamRenderMode.READ_DENSITY) {
+              // Choose one source-base center before clipping to assembly
+              // fragments or the viewport. Cuts must not create extra reads.
+              final long start = Math.max(0L, record.getAlignmentStart() - 1L);
+              final long end = Math.max(start + 1L, record.getAlignmentEnd());
+              final long center = start + ((end - start) >>> 1);
+              final var projected = projectSourceIntervalOnSegment(segment, center, center + 1,
+                1.0d, null, queryStartPx, queryEndPx, bpResolution);
+              if (projected.isEmpty()) return true;
+              final var feature = projected.get();
+              accumulateReadDensityValue(
+                feature.startPx(),
+                feature.endPx(),
+                queryStartPx,
+                bucketSpan,
+                values,
+                counts
+              );
+            } else {
+              // Alignment blocks contain M/= /X only: neither CIGAR N/D
+              // nor insertions or clipping supply an aligned reference base.
+              for (final var block : record.getAlignmentBlocks()) {
+                final long start = block.getReferenceStart() - 1L;
+                final var projected = projectSourceIntervalOnSegment(segment, start, start + block.getLength(),
                   1.0d, null, queryStartPx, queryEndPx, bpResolution);
                 if (projected.isEmpty()) continue;
                 final var feature = projected.get();
-                accumulateReadDensityValue(
+                if (bpWidths != null) {
+                  accumulateBpCoverage(feature, segment, start, start + block.getLength(), queryStartPx,
+                    queryEndPx, bucketSpan, bpResolution, bpWidths, values, counts);
+                  continue;
+                }
+                accumulateCoverageValue(
                   feature.startPx(),
                   feature.endPx(),
                   queryStartPx,
+                  queryEndPx,
                   bucketSpan,
                   values,
                   counts
                 );
-              } else {
-                // Alignment blocks contain M/= /X only: neither CIGAR N/D
-                // nor insertions or clipping supply an aligned reference base.
-                for (final var block : record.getAlignmentBlocks()) {
-                  final long start = block.getReferenceStart() - 1L;
-                  final var projected = projectSourceIntervalOnSegment(segment, start, start + block.getLength(),
-                    1.0d, null, queryStartPx, queryEndPx, bpResolution);
-                  if (projected.isEmpty()) continue;
-                  final var feature = projected.get();
-                  if (bpWidths != null) {
-                    accumulateBpCoverage(feature, segment, start, start + block.getLength(), queryStartPx,
-                      queryEndPx, bucketSpan, bpResolution, bpWidths, values, counts);
-                    continue;
-                  }
-                  accumulateCoverageValue(
-                    feature.startPx(),
-                    feature.endPx(),
-                    queryStartPx,
-                    queryEndPx,
-                    bucketSpan,
-                    values,
-                    counts
-                  );
-                }
               }
             }
+            return true;
+          });
+          for (var range : damaged) {
+            projectSourceIntervalOnSegment(segment, range.startBp(), range.endBp(), 0.0d, null,
+              queryStartPx, queryEndPx, bpResolution)
+              .ifPresent(spanPx -> damagedRanges.add(new TrackDamagedRange(spanPx.startPx(), spanPx.endPx())));
           }
         }
       }
-      return finalizeBins(
+      final var bins = finalizeBins(
         queryStartPx,
         queryEndPx,
         bucketSpan,
@@ -5250,11 +5249,16 @@ public class Track1DManager implements AutoCloseable {
         orderedSegments,
         bpResolution
       );
+      return new SignalQuery(bins, List.copyOf(damagedRanges));
     }
 
     @Override
     public void close() throws Exception {
-      this.reader.close();
+      try {
+        this.viewportReader.close();
+      } finally {
+        this.reader.close();
+      }
     }
 
     private static int clampToInt(final long value) {
@@ -5267,6 +5271,8 @@ public class Track1DManager implements AutoCloseable {
       return (int) value;
     }
   }
+
+  private record SignalQuery(List<TrackBin> bins, List<TrackDamagedRange> damagedRanges) { }
 
   private record SourceInterval(long start, long end) {
   }
@@ -6184,10 +6190,17 @@ public class Track1DManager implements AutoCloseable {
                               final long queryEndPx,
                               final int widthPx,
                               final long bpResolution) {
-      final var bigWig = dataSource instanceof BigWigTrackDataSource source ? source : null;
-      final var bigWigQuery = bigWig == null ? null : bigWig.queryBins(sourceToAssemblySegments, orderedSegments,
-        queryStartPx, queryEndPx, widthPx, bpResolution, bigWigAggregationMode);
-      final var bins = bigWigQuery != null ? bigWigQuery.bins() : queryBinsForTrack(
+      final SignalQuery signal;
+      if (dataSource instanceof BigWigTrackDataSource bigWig) {
+        signal = bigWig.queryBins(sourceToAssemblySegments, orderedSegments, queryStartPx, queryEndPx,
+          widthPx, bpResolution, bigWigAggregationMode);
+      } else if (dataSource instanceof BamTrackDataSource bam) {
+        signal = bam.queryBins(sourceToAssemblySegments, orderedSegments, queryStartPx, queryEndPx,
+          widthPx, bpResolution, bamRenderMode);
+      } else {
+        signal = null;
+      }
+      final var bins = signal != null ? signal.bins() : queryBinsForTrack(
         type,
         chunkedFile,
         dataSource,
@@ -6211,9 +6224,9 @@ public class Track1DManager implements AutoCloseable {
         maxValue,
         null
       );
-      if (bigWigQuery != null) {
-        rendered.damagedRanges = bigWigQuery.damagedRanges();
-        rendered.damageWarning = bigWig.damageWarning();
+      if (signal != null) {
+        rendered.damagedRanges = signal.damagedRanges();
+        rendered.damageWarning = dataSource.damageWarning();
       }
       if (dataSource instanceof InMemoryTrackDataSource memory && sourceToAssemblySegments instanceof SourceSegmentMap sourceMap) {
         var first = memory.featuresBySource().values().stream().filter(v -> !v.isEmpty()).findFirst().orElse(List.of());
