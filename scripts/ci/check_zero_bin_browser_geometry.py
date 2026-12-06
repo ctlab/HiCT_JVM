@@ -116,19 +116,28 @@ class GeometryProbe:
         # piece. A hidden fragment can precede it without consuming screen space.
         _, raw, compact = visible[1]
         letters = axis.sequence(self.sequences, compact=True)
-        page.evaluate("""async ([bp]) => {
+        cleared = page.evaluate("""async ([bp]) => {
             const m = window.__hictBenchmark.manager();
             const l = m.viewAndLayersManager;
             const attached = await m.networkManager.requestManager.attachSession();
             m.eventManager.applyAssemblyInfo(attached.response.assemblyInfo);
+            const previousBasesVisible = [...document.querySelectorAll('canvas.sequence-axis')]
+                .some(axis => axis.dataset.bases);
             await l.refreshRegisteredLayers();
             await m.linearTrackManager.refreshTrackList();
             const coordinateBase = l.coordinateBaseBp;
             l.restoreViewPosition({centerBp:[bp, bp], resolution:1/(20*coordinateBase)});
             m.getMap().renderSync();
             await m.linearTrackManager.render();
+            return !previousBasesVisible;
         }""", [raw])
+        assert cleared, (label, "The sequence strip still displays the previous assembly after refresh")
         self.check.settle()
+        page.wait_for_function("""() => {
+            const api = window.__hictBenchmark.manager().networkManager.requestManager;
+            const strip = document.querySelector('canvas.sequence-axis.horizontal')?.dataset;
+            return strip?.bases && strip.sequenceRevision === String(api.sequenceRevision);
+        }""")
         sample = page.evaluate("""() => {
             const b = window.__hictBenchmark, m = b.manager(), map = m.getMap();
             const layerManager = m.viewAndLayersManager, descriptor = layerManager.currentViewState.resolutionDesciptor;
