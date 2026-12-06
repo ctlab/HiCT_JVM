@@ -148,13 +148,22 @@ def main():
             check_outcome(summary, "primary-fasta", "succeeded")
             if not args.matrix:
                 weights = check_outcome(summary, "primary-conversion-weights", "failed")
-                expect(weights).to_contain_text("The map was saved, and those resolutions show raw contacts.")
+                toolchain = page.request.post(args.api + "/convert/toolchain", data={})
+                assert toolchain.ok, toolchain.text()
+                expect(weights).to_contain_text(
+                    "The map was saved, and those resolutions show raw contacts."
+                    if toolchain.json()["hictkAvailable"] else
+                    "hictk was unavailable. The map was saved with any existing weights."
+                )
             agp = check_outcome(summary, "primary-agp", "failed")
             expect(agp).to_contain_text("The gap length on line 2 must be a positive whole number.")
             check_outcome(summary, "track-skipped-0", "skipped")
             for filename in tracks:
                 row = summary.locator('[data-outcome^="track-file-"]').filter(has_text=filename)
                 expect(row).to_have_attribute("data-status", "failed" if filename == tracks[0] and not args.matrix else "succeeded")
+            order = summary.locator("[data-outcome]").evaluate_all("rows=>rows.map(row=>row.dataset.outcome)")
+            if "primary-conversion-weights" in order:
+                assert order.index("primary-conversion-weights") > order.index("track-skipped-0"), order
 
             assert converted.stat().st_size > 0
             assert requests[0]["path"] == "/convert/jobs" and not requests[0]["payload"].get("assemblyFilename"), requests

@@ -165,7 +165,12 @@ def main():
                     target.wait_for_function('''() => Array.from(document.querySelectorAll('[data-sonner-toast]')).filter(e=>e.textContent.includes('excluded bins masked')).every(e=>getComputedStyle(e).visibility==='hidden')''')
                     result['guidanceWhileOpen'] = 'excluded-bin notice yields to modal controls'
                     if case['id'] == 'menu-08':
-                        target.wait_for_function("document.querySelector('#pipeline-enabled')?.checked")
+                        enabled = target.locator('#pipeline-enabled')
+                        expect(enabled).to_be_checked()
+                        # Hydration can change which buttons are tabbable. Wait
+                        # for the editor to finish loading before taking the
+                        # focus order snapshot below.
+                        expect(enabled).to_be_enabled()
                         result['pipelineEnabled'] = 'matches server'
                     if case['id'] in ('menu-12', 'menu-13', 'menu-14'):
                         link = target.get_by_role('dialog').get_by_role('button', name='Link FASTA…', exact=True)

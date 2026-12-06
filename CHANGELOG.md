@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Explain when hictk is unavailable during wizard conversion and check pipeline keyboard navigation after the controls finish loading.
+
 - Open the converted map before applying optional files, report each result with recovery actions, and offer to reuse the saved conversion.
 
 - Authenticate the pinned WebUI checkout in hosted builds to avoid anonymous Git failures during packaging.
