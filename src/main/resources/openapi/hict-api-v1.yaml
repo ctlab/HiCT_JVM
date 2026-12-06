@@ -1781,6 +1781,30 @@ paths:
             text/plain:
               schema:
                 type: string
+  /check_agp:
+    post:
+      tags: [Files]
+      summary: Check an AGP against the open assembly without applying it
+      operationId: checkAgp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoadAgpRequest' }
+      responses:
+        '200':
+          description: Physical input line diagnostics and compatibility with the selected map.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [agpCheck]
+                properties:
+                  agpCheck: { $ref: '#/components/schemas/AgpCheck' }
+        '400':
+          description: Missing or unreadable assembly file.
+        '409':
+          description: Open a map before checking an AGP.
   /load_agp:
     post:
       tags: [Files]
@@ -1792,6 +1816,8 @@ paths:
         omitted or explicitly unscaffolded (a single component object named unscaffolded_*)
         and no policy was supplied, returns requiresMissingComponentsChoice
         and importReport without changing the assembly; retry with an explicit policy.
+        Returns agpCheck diagnostics. Malformed rows are skipped only on explicit request
+        and when the remaining layout is consistent and matches the open map.
       operationId: loadAgp
       requestBody:
         required: true
@@ -1803,11 +1829,14 @@ paths:
           description: Updated assembly info and tile version, or a request for an omission-policy choice.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/GenericMap' }
+              schema: { $ref: '#/components/schemas/LoadAgpResponse' }
         '400':
-          description: Missing or invalid AGP input. The assembly is unchanged.
+          description: Missing, invalid or incompatible AGP input. The assembly is unchanged. Parsed inputs include agpCheck diagnostics.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoadAgpResponse' }
         '409':
-          description: Open a map before applying AGP.
+          description: No map is open, or the AGP differs from the checked SHA-256.
   /apply_juicebox_assembly:
     post:
       tags: [Files]
@@ -4170,6 +4199,14 @@ components:
     LoadAgpRequest:
       type: object
       properties:
+        skipProblemLines:
+          type: boolean
+          default: false
+          description: Explicitly skip invalid rows only if the remaining layout can be applied.
+        checkedSha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 returned by check_agp. If supplied, applying a changed file is rejected.
         missingComponentsPolicy:
           type: string
           enum: [REQUIRE_CHOICE, APPEND_UNPLACED, EXCLUDE, SCAFFOLDED_ONLY]
@@ -4188,6 +4225,47 @@ components:
           type: string
           enum: [PRIMARY, SECONDARY]
       required: []
+
+    AgpCheck:
+      type: object
+      required: [sha256, rowsRead, objectCount, componentCount, warningCount, errorCount, problemLineCount, matchingComponents, matchingObjects, unknownNames, objectsAreMapContigs, objectNames, finestResolutionBp, collapsedComponents, canApply, problems]
+      properties:
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        rowsRead: { type: integer, minimum: 0, description: Data rows including invalid rows. }
+        objectCount: { type: integer, minimum: 0 }
+        componentCount: { type: integer, minimum: 0 }
+        warningCount: { type: integer, minimum: 0, description: Distinct warning types. }
+        errorCount: { type: integer, minimum: 0 }
+        problemLineCount: { type: integer, minimum: 0, description: Distinct lines containing errors. }
+        matchingComponents: { type: integer, minimum: 0 }
+        matchingObjects: { type: integer, minimum: 0 }
+        unknownNames: { type: integer, minimum: 0, description: Unique component names absent from the map. }
+        objectsAreMapContigs: { type: boolean }
+        objectNames: { type: array, items: { type: string } }
+        finestResolutionBp: { type: integer, format: int64, minimum: 1 }
+        collapsedComponents: { type: integer, minimum: 0, description: Components that would disappear when their object boundaries round to the same finest bin boundary. }
+        canApply: { type: boolean }
+        applyError: { type: string, nullable: true }
+        problems:
+          type: array
+          items:
+            type: object
+            required: [severity, kind, line, lineText, message]
+            properties:
+              severity: { type: string, enum: [WARNING, ERROR] }
+              kind: { type: string }
+              line: { type: integer, minimum: 1 }
+              lineText: { type: string }
+              message: { type: string }
+
+    LoadAgpResponse:
+      type: object
+      additionalProperties: true
+      properties:
+        agpCheck: { $ref: '#/components/schemas/AgpCheck' }
+        error: { type: string }
+        requiresMissingComponentsChoice: { type: boolean }
+        importReport: { $ref: '#/components/schemas/GenericMap' }
 
     RenameContigRequest:
       type: object

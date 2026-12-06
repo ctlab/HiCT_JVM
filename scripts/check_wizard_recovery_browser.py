@@ -2,6 +2,7 @@
 """Open a converted map with independent optional-file failures and retry in place."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -29,7 +30,7 @@ def synthetic_files(data):
         "wizard-replaced.fa": ">one\n" + "TGCA" * 80 + "\n",
         "wizard-secondary.fa": ">one\n" + "AGCT" * 80 + "\n",
         "wizard-bad.agp": "test\t1\t100\t1\tW\tone\t1\t100\t+\n"
-                          "test\t101\t110\t2\tN\tcontig\t10\tno\tna\n",
+                          "test\t101\t110\t2\tN\tcontig\tmissing\tno\tna\n",
         "wizard-valid.agp": "test\t1\t320\t1\tW\tone\t1\t320\t+\n",
         "wizard-interrupted.bed": "one\t10\t20\tInterrupted\n",
         "wizard-good.bedGraph": "one\t20\t30\t2.5\n",
@@ -79,7 +80,7 @@ def main():
 
         def capture(request):
             path = request.url.removeprefix(args.api)
-            if request.method == "POST" and path in ("/convert/jobs", "/link_fasta", "/load_agp", "/tracks/open"):
+            if request.method == "POST" and path in ("/convert/jobs", "/link_fasta", "/check_agp", "/load_agp", "/tracks/open"):
                 requests.append({"path": path, "payload": request.post_data_json, "conversionExists": converted.is_file()})
 
         page.on("request", capture)
@@ -95,10 +96,14 @@ def main():
             choose("Select primary matrix source", matrix)
             return wizard
 
-        def open_map(wizard, *, discard_applied_layout=False):
+        def open_map(wizard, *, discard_applied_layout=False, agp_decision=None):
             wizard.get_by_role("button", name="Open map", exact=True).click()
             if discard_applied_layout:
                 page.get_by_role("button", name="Discard edits", exact=True).click()
+            if agp_decision:
+                check_agp = page.get_by_role("dialog", name="Check AGP", exact=True)
+                expect(check_agp).to_be_visible(timeout=720000)
+                check_agp.get_by_role("button", name=agp_decision, exact=True).click()
             summary = page.get_by_role("dialog", name="Map opened", exact=True)
             expect(summary).to_be_visible(timeout=720000)
             return summary
@@ -183,7 +188,7 @@ def main():
             if not args.matrix:
                 page.route("**/tracks/open", interrupt_track)
 
-            summary = open_map(wizard)
+            summary = open_map(wizard, agp_decision="Keep the map as it is" if args.matrix else "Cancel")
             check_outcome(summary, "primary-conversion", "succeeded")
             check_outcome(summary, "primary-fasta", "succeeded")
             if not args.matrix:
@@ -195,8 +200,9 @@ def main():
                     if toolchain.json()["hictkAvailable"] else
                     "hictk was unavailable. The map was saved with any existing weights."
                 )
-            agp = check_outcome(summary, "primary-agp", "failed")
-            expect(agp).to_contain_text("The gap length on line 2 must be a positive whole number.")
+            agp = check_outcome(summary, "primary-agp", "skipped" if args.matrix else "failed")
+            expect(agp).to_contain_text("The AGP objects are already contigs in the map." if args.matrix else
+                                       "The gap length on line 2 must be a positive whole number.")
             check_outcome(summary, "track-skipped-0", "skipped")
             for filename in tracks:
                 row = summary.locator('[data-outcome^="track-file-"]').filter(has_text=filename)
@@ -214,20 +220,21 @@ def main():
                 assert [request["payload"]["fastaFilename"] for request in requests
                         if request["path"] == "/link_fasta"] == [fasta], requests
                 assert [request["payload"]["agpFilename"] for request in requests
-                        if request["path"] == "/load_agp"] == [bad_agp], requests
+                        if request["path"] == "/check_agp"] == [bad_agp], requests
+                assert not any(request["path"] == "/load_agp" for request in requests), requests
                 assert sorted(request["payload"]["filename"] for request in requests
                               if request["path"] == "/tracks/open") == sorted(tracks), requests
                 report["checks"].append("Only final primary FASTA, assembly and tracks are sent after keyboard removal")
             summary.screenshot(path=output / "wizard-summary.png")
             report["checks"].append("Published conversion before any optional steps; reported AGP and BEDPE and opened healthy tracks")
 
-            agp.get_by_role("button", name="Retry", exact=True).click()
-            expect(agp).to_have_attribute("data-status", "failed")
-            if args.matrix:
-                agp.get_by_role("button", name="Skip", exact=True).click()
-                expect(agp).to_have_attribute("data-status", "skipped")
-            else:
-                agp.get_by_role("button", name="Choose another file…", exact=True).click()
+            if not args.matrix:
+                check_agp = page.get_by_role("dialog", name="Check AGP", exact=True)
+                agp.get_by_role("button", name="Retry", exact=True).click()
+                check_agp.get_by_role("button", name="Cancel", exact=True).click()
+                expect(agp).to_have_attribute("data-status", "failed")
+                agp.get_by_role("button", name="Retry", exact=True).click()
+                check_agp.get_by_role("button", name="Choose another file…", exact=True).click()
                 choose("Select primary assembly file", "wizard-valid.agp")
                 expect(agp).to_have_attribute("data-status", "succeeded")
                 page.unroute("**/tracks/open", interrupt_track)
@@ -281,7 +288,9 @@ def main():
                 optional_requests = [(event["path"], event["payload"]) for event in requests[start:]]
                 assert optional_requests == [
                     ("/link_fasta", {"fastaFilename": "wizard-secondary.fa", "allowMismatch": True, "source": "SECONDARY"}),
-                    ("/load_agp", {"agpFilename": "wizard-valid.agp", "source": "SECONDARY"}),
+                    ("/check_agp", {"agpFilename": "wizard-valid.agp", "source": "SECONDARY"}),
+                    ("/load_agp", {"agpFilename": "wizard-valid.agp", "source": "SECONDARY",
+                                  "checkedSha256": hashlib.sha256((data / "wizard-valid.agp").read_bytes()).hexdigest()}),
                 ], optional_requests
                 summary.get_by_role("button", name="Done", exact=True).click()
                 report["checks"].append("Only final secondary FASTA and assembly are sent after keyboard removal")

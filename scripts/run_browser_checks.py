@@ -52,6 +52,8 @@ def main():
         "check_failed_primary_open_browser.py": [],
         "check_export_guidance_browser.py": ["--file", "structural.hict.hdf5"],
         "check_error_feedback_browser.py": ["--file", "structural.hict.hdf5"],
+        "check_agp_preflight_browser.py": ["--file", "structural.hict.hdf5", "--objects-agp", "objects.agp",
+                                           "--skippable-agp", "skip-invalid.agp"],
         "check_sqrt_zoom_fit_browser.py": ["--files", "structural.hict.hdf5"],
         "check_batch_conversion_browser.py": [],
         "check_wizard_recovery_browser.py": [],
@@ -103,6 +105,15 @@ def main():
             for name in ("one", "two", "three", "four")
         ))
         (fixtures / "invalid.agp").write_text("# malformed\none\t1\twrong\n")
+        (fixtures / "objects.agp").write_text("one 1 300000 1 W former-a 1 300000 +\none 300001 400000 2 W former-b 1 100000 -\n")
+        (fixtures / "skip-invalid.agp").write_text(
+            "repaired 1 400000 1 W one 1 400000 +\n"
+            "repaired 400001 400100 2 N contig 100 no na\n"
+            "repaired 400101 800100 3 W two 1 400000 +\n"
+            "three-layout 1 400000 1 W three 1 400000 +\n"
+            "four-layout 1 400000 1 W four 1 400000 +\n"
+            "broken row\n"
+        )
         (fixtures / "broken.hict.hdf5").write_text("This is not an HDF5 file.\n")
         handler = functools.partial(QuietHandler, directory=args.webui.resolve())
         with ThreadingHTTPServer(("127.0.0.1", 0), handler) as web:

@@ -5,6 +5,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.StringReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
@@ -59,8 +62,76 @@ class AGPProcessorTest {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"1.1", "2.0", "2.1"})
+  void readsLegacyColumnsAndReportsNormalizationWithPhysicalLineNumbers(String version) throws Exception {
+    final var text = "\uFEFF##agp-version " + version + "\r\n# header\r"
+      + "obj 1 10 1 W a 1 10\t\t\r\n"
+      + "obj\t11\t86\t2\tU\tUnfamiliar gap\t76\tyes\tPaired Ends;unknown method\t\n"
+      + "obj 87 96 3 W b 1 10 -\r"
+      + "obj 97 106 4 N 10 contig no\n";
+    final var checked = AGPInput.read(new StringReader(text));
+    assertEquals(4, checked.rowsRead());
+    assertTrue(checked.hasConsistentLayout());
+    assertFalse(checked.hasErrors());
+    assertEquals(List.of(3, 4, 4, 4), checked.problems().stream().map(AGPInput.Problem::line).toList());
+    assertEquals(List.of(AGPInput.Kind.DEFAULT_ORIENTATION, AGPInput.Kind.GAP_COLUMNS_SWAPPED,
+      AGPInput.Kind.GAP_TYPE, AGPInput.Kind.LINKAGE_EVIDENCE), checked.problems().stream().map(AGPInput.Problem::kind).toList());
+    final var gap = (AGPProcessor.GapAGPRecord) checked.records().get(1);
+    assertEquals(76, gap.getGapLength());
+    assertEquals(AGPProcessor.AGPComponentType.GAP_OF_UNKNOWN_SIZE, gap.getComponentType());
+    assertEquals(AGPProcessor.AGPGapType.OTHER, gap.getGapType());
+    assertEquals(List.of(AGPProcessor.LinkageEvidence.PAIRED_ENDS, AGPProcessor.LinkageEvidence.OTHER), gap.getLinkageEvidence());
+  }
+
+  @Test
+  void keepsSeparateErrorsAndChecksWhetherTheirRowsCanBeSkipped() throws Exception {
+    final String badGap = "one 11 20 2 N bad contig no na";
+    final String adjacent = "one 1 10 1 W a 1 10 +\n" + badGap + "\none 21 30 3 W b 1 10 -\n";
+    final var bad = AGPInput.read(new StringReader("# header\n" + adjacent + "broken row\n"));
+    assertEquals(4, bad.rowsRead());
+    assertEquals(List.of(3, 5), bad.problems().stream().map(AGPInput.Problem::line).toList());
+    assertEquals(badGap, bad.problems().getFirst().lineText());
+    assertFalse(bad.hasConsistentLayout());
+    final var skippable = AGPInput.read(new StringReader("one 1 10 1 W a 1 10 +\n"
+      + "broken row\none 11 20 2 W b 1 10 +\n"));
+    assertTrue(skippable.hasErrors());
+    assertTrue(skippable.hasConsistentLayout());
+    assertEquals(2, skippable.records().size());
+  }
+
+  @Test
+  void normalizesContinuedPartNumbersOnlyAtAnObjectBoundary() throws Exception {
+    final String layout = "one 1 10 1 W a 1 10 +\none 11 20 2 W b 1 10 +\n"
+      + "two 1 10 3 W c 1 10 +\ntwo 11 20 4 W d 1 10 -\n"
+      + "three 1 10 1 W e 1 10 +\n";
+    final var checked = AGPInput.read(new StringReader(layout));
+    assertTrue(checked.hasConsistentLayout());
+    assertFalse(checked.hasErrors());
+    assertEquals(List.of(1, 2, 1, 2, 1), checked.records().stream().map(AGPProcessor.AGPFileRecord::getPartNumber).toList());
+    assertEquals(List.of(AGPInput.Kind.CONTINUOUS_PART_NUMBERS), checked.problems().stream().map(AGPInput.Problem::kind).toList());
+    assertEquals(3, checked.problems().getFirst().line());
+
+    for (String invalid : List.of(layout.replace("two 11 20 4", "two 10 19 4"),
+      layout.replace("two 1 10 3", "two 1 10 7"), layout.replace("two 11 20 4", "two 11 20 5"))) {
+      assertThrows(IllegalArgumentException.class, () -> AGPProcessor.parseRecordsFromReader(new StringReader(invalid)));
+    }
+  }
+
+  @Test
+  void readsTheAatrFirstTwentyLinesWhenTheLocalFixtureIsProvided() throws Exception {
+    final String path = System.getenv("HICT_TEST_AATR_AGP_FIRST20");
+    org.junit.jupiter.api.Assumptions.assumeTrue(path != null && !path.isBlank(), "Local Aatr AGP fixture was not supplied");
+    try (var reader = Files.newBufferedReader(Path.of(path))) {
+      final var checked = AGPInput.read(reader);
+      assertEquals(20, checked.rowsRead());
+      assertFalse(checked.hasErrors(), checked.problems().toString());
+      assertTrue(checked.hasConsistentLayout());
+      assertTrue(checked.problems().stream().anyMatch(problem -> problem.kind() == AGPInput.Kind.GAP_COLUMNS_SWAPPED));
+    }
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {
-    "obj\t1\t101\t1\tU\t101\tscaffold\tyes\tmap",
     "obj\t1\t500\t1\tN\t500\tscaffold\tno\tna",
     "obj\t1\t500\t1\tN\t500\tcontig\tyes\tmap",
     "obj\t1\t500\t1\tN\t500\ttelomere\tyes\tmap",

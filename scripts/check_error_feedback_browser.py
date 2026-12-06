@@ -47,10 +47,13 @@ def main():
         check.menu("Assembly", "Load AGP…")
         picker = page.get_by_role("dialog", name="Load AGP")
         picker.locator(".file-name-cell").get_by_text(args.invalid_agp, exact=True).dblclick()
-        error_toast("line 2")
+        agp = page.get_by_role("dialog", name="Check AGP", exact=True)
+        expect(agp.get_by_role("heading", name="Problems found", exact=True)).to_be_visible()
+        expect(agp.locator("code")).to_contain_text("wrong")
+        expect(agp.get_by_role("button", name="Apply", exact=True)).to_have_count(0)
         assert snapshot() == initial
         page.screenshot(path=str(output / "invalid-agp.png"))
-        page.keyboard.press("Escape")
+        agp.get_by_role("button", name="Cancel", exact=True).click()
 
         defaults = page.request.post(args.api + "/sequence/settings", data={}).json()
         settings = {**defaults, "mapOpen": True, "fastaLinked": True,

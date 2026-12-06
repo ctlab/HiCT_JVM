@@ -43,6 +43,7 @@ import org.apache.commons.lang3.ArrayUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import ru.itmo.ctlab.hict.hict_library.assembly.AGPProcessor;
+import ru.itmo.ctlab.hict.hict_library.assembly.AGPInput;
 import ru.itmo.ctlab.hict.hict_library.assembly.AssemblyLayoutConverter;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.Initializers;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
@@ -54,6 +55,8 @@ import ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions;
 import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.MultiStopGradient;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
+import ru.itmo.ctlab.hict.hict_server.dto.request.fileop.LoadAgpRequestDTO;
+import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.AgpCheckDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.AssemblyInfoDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.fasta.FastaLinkResponseDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.fileop.OpenFileResponseDTO;
@@ -65,10 +68,14 @@ import ru.itmo.ctlab.hict.hict_server.tracks.Track1DManager;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
@@ -82,6 +89,7 @@ import ru.itmo.ctlab.hict.hict_server.sources.SourceRegistry.SourceHandle;
 
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -755,83 +763,8 @@ public class FileOpHandlersHolder extends HandlersHolder {
       );
     });
 
-    router.post("/load_agp").handler(ctx -> {
-      final var scheduler = getScheduler(ctx);
-      if (scheduler == null) {
-        return;
-      }
-      scheduler.submit(
-        ctx,
-        RequestTaskScheduler.RequestPriority.ASSEMBLY,
-        null,
-        () -> {
-          final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
-          log.debug("Got map");
-          final var chunkedFileWrapper = ((ShareableWrappers.ChunkedFileWrapper) (map.get("chunkedFile")));
-          if (chunkedFileWrapper == null) {
-            throw new NoOpenFileException("Chunked file is not present in the local map, maybe the file is not yet opened?");
-          }
-          final var chunkedFile = chunkedFileWrapper.getChunkedFile();
-          log.debug("Got ChunkedFile from map");
-
-          final var requestJSON = RequestJson.requireObject(ctx);
-          final var filenameField = requestJSON.getValue("agpFilename") == null ? "assemblyFilename" : "agpFilename";
-          final var agpFilename = RequestJson.requireString(requestJSON, filenameField);
-          final var requestedSource = String.valueOf(RequestJson.optionalString(requestJSON, "source", ASSEMBLY_SOURCE_PRIMARY))
-            .trim()
-            .toUpperCase();
-          final ShareableWrappers.ChunkedFileWrapper targetWrapper =
-            resolveChunkedFileWrapperBySource(map, requestedSource);
-          final var targetChunkedFile = targetWrapper.getChunkedFile();
-
-          final var dataDirectoryWrapper = (ShareableWrappers.PathWrapper) vertx.sharedData().getLocalMap("hict_server").get("dataDirectory");
-          if (dataDirectoryWrapper == null) {
-            throw new RuntimeException("Data directory is not present in local map");
-          }
-          final var dataDirectory = dataDirectoryWrapper.getPath();
-          final var sourceLayoutFile = resolveAssemblyLayoutFile(dataDirectory, agpFilename);
-          final var agpFile = materializeAgpLayoutFile(sourceLayoutFile);
-          final var policy = ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.MissingComponentsPolicy.valueOf(
-            RequestJson.optionalString(requestJSON, "missingComponentsPolicy", "REQUIRE_CHOICE"));
-          final ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.ImportReport importReport;
-          try (final var reader = Files.newBufferedReader(agpFile, StandardCharsets.UTF_8)) {
-            importReport = targetChunkedFile.importAGP(reader, policy);
-          } catch (NoSuchFieldException e) {
-            throw new IllegalArgumentException(e.getMessage());
-          }
-          if (importReport.requiresChoice()) return new io.vertx.core.json.JsonObject()
-            .put("requiresMissingComponentsChoice", true).put("importReport", io.vertx.core.json.JsonObject.mapFrom(importReport));
-          final var activeAssemblySource = String.valueOf(map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY));
-          if (requestedSource.equalsIgnoreCase(activeAssemblySource)) {
-            synchronizeOverlayAssembly(map, requestedSource);
-            refreshSecondaryCompatibility(map);
-          }
-          final var schedulerWrapper = (ShareableWrappers.RequestTaskSchedulerWrapper) map.get(RequestTaskScheduler.LOCAL_MAP_KEY);
-          if (schedulerWrapper != null) {
-            schedulerWrapper.getRequestTaskScheduler().bumpAssemblyGeneration();
-          }
-          final var previousStats = (TileStatisticHolder) map.get("TileStatisticHolder");
-          final var updatedStats = TileStatisticHolder.resetRangesWithIncrementedVersion(
-            previousStats, maxOpenResolutionCount(map, targetChunkedFile));
-          map.put("TileStatisticHolder", updatedStats);
-          TileHandlersHolder.clearExpectedProfileCache(map);
-          final var trackManagerWrapper = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
-          if (trackManagerWrapper != null) {
-            trackManagerWrapper.getTrack1DManager().invalidateInMemoryCache();
-          }
-          // Retain the DTO lists until the one final HTTP serialization. mapFrom
-          // recursively materializes the entire assembly as generic maps first.
-          final var assembly = AssemblyInfoDTO.generateFromChunkedFile(targetChunkedFile);
-          return new io.vertx.core.json.JsonObject()
-            .put("contigDescriptors", assembly.contigDescriptors())
-            .put("scaffoldDescriptors", assembly.scaffoldDescriptors())
-            .put("version", updatedStats.versionCounter().get())
-            .put("importReport", importReport)
-            .put("warning", String.join(" ", importReport.warnings()));
-        },
-        response -> ctx.response().end(Json.encode(response))
-      );
-    });
+    router.post("/check_agp").handler(ctx -> loadAgp(ctx, true));
+    router.post("/load_agp").handler(ctx -> loadAgp(ctx, false));
 
     router.post("/apply_juicebox_assembly").handler(ctx -> {
       final var scheduler = getScheduler(ctx);
@@ -846,6 +779,97 @@ public class FileOpHandlersHolder extends HandlersHolder {
         response -> ctx.response().end(Json.encode(response))
       );
     });
+  }
+
+  private void loadAgp(io.vertx.ext.web.RoutingContext ctx, boolean checkOnly) {
+    final var scheduler = getScheduler(ctx);
+    if (scheduler == null) {
+      return;
+    }
+    scheduler.submit(
+      ctx,
+      RequestTaskScheduler.RequestPriority.ASSEMBLY,
+      null,
+      () -> {
+        final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
+        if (map.get("chunkedFile") == null) throw new NoOpenFileException("Open a map before checking or applying an AGP.");
+        final var request = LoadAgpRequestDTO.fromJson(RequestJson.requireObject(ctx));
+        final String requestedSource = request.source();
+        final ShareableWrappers.ChunkedFileWrapper targetWrapper =
+          resolveChunkedFileWrapperBySource(map, requestedSource);
+        final var targetChunkedFile = targetWrapper.getChunkedFile();
+
+        final var dataDirectoryWrapper = (ShareableWrappers.PathWrapper) map.get("dataDirectory");
+        if (dataDirectoryWrapper == null) {
+          throw new RuntimeException("Data directory is not present in local map");
+        }
+        final var dataDirectory = dataDirectoryWrapper.getPath();
+        final var layout = readAgpInput(resolveAssemblyLayoutFile(dataDirectory, request.filename()));
+        final var check = AgpCheckDTO.inspect(layout.input(), targetChunkedFile, layout.sha256());
+        final var response = new JsonObject().put("agpCheck", check);
+        if (checkOnly) return new AgpLoadResult(200, response);
+        if (request.checkedSha256() != null && !request.checkedSha256().equals(check.sha256())) {
+          return new AgpLoadResult(409, response.put("error", "The AGP changed after it was checked. Open it again to review the current file."));
+        }
+        if (layout.input().hasErrors() && !request.skipProblemLines()) {
+          final var first = layout.input().problems().stream().filter(AGPInput.Problem::isError).findFirst().orElseThrow();
+          return new AgpLoadResult(400, response.put("error", first.summary()));
+        }
+        if (!check.canApply()) return new AgpLoadResult(400, response.put("error", check.applyError()));
+        final var importReport = targetChunkedFile.importAGPRecords(layout.input().records(), request.missingComponentsPolicy());
+        if (importReport.requiresChoice()) return new AgpLoadResult(200, response
+          .put("requiresMissingComponentsChoice", true).put("importReport", JsonObject.mapFrom(importReport)));
+        if (layout.convertedAgp() != null) {
+          AGPProcessor.writeRecordsAsAgp(layout.input().records(), layout.convertedAgp());
+        }
+        final var activeAssemblySource = String.valueOf(map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY));
+        if (requestedSource.equalsIgnoreCase(activeAssemblySource)) {
+          synchronizeOverlayAssembly(map, requestedSource);
+          refreshSecondaryCompatibility(map);
+        }
+        final var schedulerWrapper = (ShareableWrappers.RequestTaskSchedulerWrapper) map.get(RequestTaskScheduler.LOCAL_MAP_KEY);
+        if (schedulerWrapper != null) {
+          schedulerWrapper.getRequestTaskScheduler().bumpAssemblyGeneration();
+        }
+        final var previousStats = (TileStatisticHolder) map.get("TileStatisticHolder");
+        final var updatedStats = TileStatisticHolder.resetRangesWithIncrementedVersion(
+          previousStats, maxOpenResolutionCount(map, targetChunkedFile));
+        map.put("TileStatisticHolder", updatedStats);
+        TileHandlersHolder.clearExpectedProfileCache(map);
+        final var trackManagerWrapper = (ShareableWrappers.Track1DManagerWrapper) map.get("Track1DManager");
+        if (trackManagerWrapper != null) {
+          trackManagerWrapper.getTrack1DManager().invalidateInMemoryCache();
+        }
+        // Retain the DTO lists until the one final HTTP serialization. mapFrom
+        // recursively materializes the entire assembly as generic maps first.
+        final var assembly = AssemblyInfoDTO.generateFromChunkedFile(targetChunkedFile);
+        return new AgpLoadResult(200, response
+          .put("contigDescriptors", assembly.contigDescriptors())
+          .put("scaffoldDescriptors", assembly.scaffoldDescriptors())
+          .put("version", updatedStats.versionCounter().get())
+          .put("importReport", importReport)
+          .put("warning", String.join(" ", importReport.warnings())));
+      },
+      response -> ctx.response().setStatusCode(response.status()).putHeader("Content-Type", "application/json")
+        .end(Json.encode(response.body()))
+    );
+  }
+
+  private record AgpLoadResult(int status, JsonObject body) {}
+
+  private record AgpLayoutInput(AGPInput.Checked input, String sha256, Path convertedAgp) {}
+
+  private static AgpLayoutInput readAgpInput(Path path) throws IOException, NoSuchAlgorithmException {
+    final var digest = MessageDigest.getInstance("SHA-256");
+    try (var reader = new InputStreamReader(new DigestInputStream(Files.newInputStream(path), digest), StandardCharsets.UTF_8.newDecoder())) {
+      if (path.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".assembly")) {
+        final var records = AssemblyLayoutConverter.parseJuiceboxAssembly(reader);
+        return new AgpLayoutInput(new AGPInput.Checked(records.size(), records, List.of()),
+          HexFormat.of().formatHex(digest.digest()), deriveAgpOutputPath(path));
+      }
+      final var input = AGPInput.read(reader);
+      return new AgpLayoutInput(input, HexFormat.of().formatHex(digest.digest()), null);
+    }
   }
 
   private void restoreSession(io.vertx.ext.web.RoutingContext ctx, JsonObject document, Integer recoveredEdits) {

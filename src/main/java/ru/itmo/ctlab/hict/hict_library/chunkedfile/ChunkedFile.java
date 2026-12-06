@@ -681,7 +681,16 @@ public class ChunkedFile implements AutoCloseable {
 
   private ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.ImportReport importAGP(Reader tsvReader,
       ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.MissingComponentsPolicy policy, boolean sharedBins) throws IOException, NoSuchFieldException {
-    final var records = this.agpProcessor.parseRecords(tsvReader);
+    return importAGPRecords(this.agpProcessor.parseRecords(tsvReader), policy, sharedBins);
+  }
+
+  public ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.ImportReport importAGPRecords(List<AGPProcessor.AGPFileRecord> records,
+      ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.MissingComponentsPolicy policy) {
+    return importAGPRecords(records, policy, false);
+  }
+
+  private ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.ImportReport importAGPRecords(List<AGPProcessor.AGPFileRecord> records,
+      ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.MissingComponentsPolicy policy, boolean sharedBins) {
     final var contigLock = this.contigTree.getRootLock().writeLock();
     final var scaffoldLock = this.scaffoldTree.getRootLock().writeLock();
     contigLock.lock();

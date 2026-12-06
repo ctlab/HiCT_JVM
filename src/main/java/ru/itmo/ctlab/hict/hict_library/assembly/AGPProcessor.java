@@ -37,7 +37,6 @@ import ru.itmo.ctlab.hict.hict_library.domain.ScaffoldDescriptor;
 import ru.itmo.ctlab.hict.hict_library.trees.ContigTree;
 import ru.itmo.ctlab.hict.hict_library.trees.ScaffoldTree;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
@@ -109,207 +108,85 @@ public class AGPProcessor {
   }
 
   public static @NotNull List<@NotNull AGPFileRecord> parseRecordsFromReader(final @NotNull @NonNull Reader reader) throws IOException, NoSuchFieldException {
-    final var parsedRecords = new ArrayList<AGPFileRecord>();
-    try (final var br = new BufferedReader(reader)) {
-      int rowNumber = 0;
-      for (String line; (line = br.readLine()) != null; ) {
-        ++rowNumber;
-        final var trimmed = line.trim();
-        if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
-        final var row = new ArrayList<>(Arrays.asList(trimmed.split("\\s+")));
-        if (row.size() == 8 && switch (row.get(4)) {
-          case "W", "A", "D", "F", "G", "O", "P" -> true;
-          default -> false;
-        }) {
-          log.warn("AGP line " + rowNumber + " has 8 columns and omits sequence orientation; assuming '+': " + row);
-          row.add("+");
-        }
-        if (row.size() != 9) {
-          throw new NoSuchFieldException("Each AGP row must have exactly 9 columns, but line " + rowNumber + " has " + row.size());
-        }
-        final var objectName = row.get(0);
-        final var objectBeg = parseAgpNumber(row.get(1), rowNumber, Long::parseLong);
-        final var objectEnd = parseAgpNumber(row.get(2), rowNumber, Long::parseLong);
-        final var partNumber = parseAgpNumber(row.get(3), rowNumber, Integer::parseInt);
-        final var componentType = switch (row.get(4)) {
-          case "W" -> AGPComponentType.WGS_CONTIG;
-          case "N" -> AGPComponentType.GAP_WITH_SPECIFIED_SIZE;
-          case "U" -> AGPComponentType.GAP_OF_UNKNOWN_SIZE;
-          case "A" -> AGPComponentType.ACTIVE_FINISHING;
-          case "D" -> AGPComponentType.DRAFT_HTG;
-          case "F" -> AGPComponentType.FINISHED_HTG;
-          case "G" -> AGPComponentType.WHOLE_GENOME_FINISHING;
-          case "O" -> AGPComponentType.OTHER_SEQUENCE;
-          case "P" -> AGPComponentType.PRE_DRAFT;
-          default -> {
-            log.error("Unknown AGP component type " + row.get(4) + " at line " + rowNumber);
-            throw new IllegalArgumentException("Unknown AGP component type " + row.get(4) + " at line " + rowNumber);
-          }
-        };
-        final var agpFileRecord = switch (componentType) {
-          case WGS_CONTIG, ACTIVE_FINISHING, DRAFT_HTG, FINISHED_HTG, WHOLE_GENOME_FINISHING, OTHER_SEQUENCE, PRE_DRAFT -> {
-            final var componentId = row.get(5);
-            final var componentBeg = parseAgpNumber(row.get(6), rowNumber, Long::parseLong);
-            final var componentEnd = parseAgpNumber(row.get(7), rowNumber, Long::parseLong);
-            final var orientation = switch (row.get(8)) {
-              case "+" -> AGPContigOrientation.PLUS;
-              case "-" -> AGPContigOrientation.MINUS;
-              case "?", "0" -> AGPContigOrientation.UNKNOWN;
-              case "na" -> AGPContigOrientation.IRRELEVANT;
-              default -> {
-                log.error("Unknown AGP component orientation " + row.get(8) + " at line " + rowNumber);
-                throw new IllegalArgumentException("Unknown AGP component orientation " + row.get(8) + " at line " + rowNumber);
-              }
-            };
-            yield new ContigAGPRecord(
-              objectName,
-              objectBeg,
-              objectEnd,
-              partNumber,
-              componentId,
-              componentBeg,
-              componentEnd,
-              orientation,
-              componentType
-            );
-          }
-          case GAP_WITH_SPECIFIED_SIZE, GAP_OF_UNKNOWN_SIZE -> {
-            final long gapLength;
-            try {
-              gapLength = Long.parseLong(row.get(5));
-            } catch (NumberFormatException invalid) {
-              throw new IllegalArgumentException("The gap length on line " + rowNumber + " must be a positive whole number.");
-            }
-            if (gapLength <= 0) {
-              throw new IllegalArgumentException("The gap length on line " + rowNumber + " must be a positive whole number.");
-            }
-            final var gapType = switch (row.get(6)) {
-              case "scaffold" -> AGPGapType.SCAFFOLD;
-              case "contig" -> AGPGapType.CONTIG;
-              case "centromere" -> AGPGapType.CENTROMERE;
-              case "short_arm" -> AGPGapType.SHORT_ARM;
-              case "heterochromatin" -> AGPGapType.HETEROCHROMATIN;
-              case "telomere" -> AGPGapType.TELOMERE;
-              case "repeat" -> AGPGapType.REPEAT;
-              case "contamination" -> AGPGapType.CONTAMINATION;
-              default -> {
-                log.error("Unknown AGP gap type " + row.get(6) + " at line " + rowNumber);
-                throw new IllegalArgumentException("Unknown AGP gap type " + row.get(6) + " at line " + rowNumber);
-              }
-            };
-            final var linkage = switch (row.get(7)) {
-              case "yes" -> true;
-              case "no" -> false;
-              default -> {
-                log.error("Unknown AGP linkage " + row.get(7) + " at line " + rowNumber);
-                throw new IllegalArgumentException("Unknown AGP linkage " + row.get(7) + " at line " + rowNumber);
-              }
-            };
-            final var linkageEvidence = new ArrayList<LinkageEvidence>();
-            for (final var evidence : row.get(8).split(";", -1)) {
-              linkageEvidence.add(switch (evidence) {
-              case "proximity_ligation" -> LinkageEvidence.PROXIMITY_LIGATION;
-              case "na" -> LinkageEvidence.NA;
-              case "paired-ends", "paired_ends" -> LinkageEvidence.PAIRED_ENDS;
-              case "align_genus" -> LinkageEvidence.ALIGN_GENUS;
-              case "align_xgenus" -> LinkageEvidence.ALIGN_XGENUS;
-              case "align_trnscpt" -> LinkageEvidence.ALIGN_TRNSCPT;
-              case "within_clone" -> LinkageEvidence.WITHIN_CLONE;
-              case "clone_contig" -> LinkageEvidence.CLONE_CONTIG;
-              case "map" -> LinkageEvidence.MAP;
-              case "pcr" -> LinkageEvidence.PCR;
-              case "strobe" -> LinkageEvidence.STROBE;
-              case "unspecified" -> LinkageEvidence.UNSPECIFIED;
-              default -> {
-                log.error("Unknown AGP linkage evidence " + row.get(8) + " at line " + rowNumber);
-                throw new IllegalArgumentException("Unknown AGP linkage evidence " + row.get(8) + " at line " + rowNumber);
-              }
-              });
-            }
-            yield new GapAGPRecord(
-              objectName,
-              objectBeg,
-              objectEnd,
-              partNumber,
-              gapLength,
-              gapType,
-              linkage,
-              linkageEvidence,
-              componentType
-            );
-          }
-        };
-        parsedRecords.add(agpFileRecord);
-      }
+    final var checked = AGPInput.read(reader);
+    if (checked.hasErrors()) {
+      final var issue = checked.problems().stream().filter(AGPInput.Problem::isError).findFirst().orElseThrow();
+      throw new IllegalArgumentException(issue.summary());
     }
-    validateLayout(parsedRecords);
-    return List.copyOf(parsedRecords);
-  }
-
-  private static <T> T parseAgpNumber(String text, int line, java.util.function.Function<String, T> parse) {
-    try {
-      return parse.apply(text);
-    } catch (NumberFormatException invalid) {
-      throw new IllegalArgumentException("Invalid number on AGP line " + line);
-    }
+    return checked.records();
   }
 
   /** Reject ambiguous coordinates before they can reorder a tree or mix contact bins. */
   public static void validateLayout(final List<AGPFileRecord> records) {
-    final var completedObjects = new HashSet<String>();
-    String object = null;
-    long previousEnd = 0L;
-    int previousPart = 0;
+    final var order = new LayoutOrder();
     for (int i = 0; i < records.size(); i++) {
       final var record = records.get(i);
       requireIdentifier(record.getScaffoldName(), "object", i + 1);
-      if (!record.getScaffoldName().equals(object)) {
+      final var position = order.check(record.getScaffoldName(), record.getInterScaffoldStartIncl(),
+        record.getInterScaffoldEndIncl(), record.getPartNumber());
+      if (position != null) throw new IllegalArgumentException("AGP record " + (i + 1) + ": " + position);
+      final var fields = recordProblem(record);
+      if (fields != null) throw new IllegalArgumentException("AGP record " + (i + 1) + ": " + fields);
+    }
+  }
+
+  /** Advance from the declared coordinates so one wrong row does not implicate every later row. */
+  static final class LayoutOrder {
+    private final Set<String> completedObjects = new HashSet<>();
+    private String object;
+    private long previousEnd;
+    private int previousPart;
+
+    String check(String name, long begin, long end, int part) {
+      boolean repeated = false;
+      if (!name.equals(object)) {
         if (object != null) completedObjects.add(object);
-        object = record.getScaffoldName();
-        if (completedObjects.contains(object)) {
-          throw new IllegalArgumentException("AGP record " + (i + 1) + ": object '" + object + "' occurs in multiple non-contiguous groups.");
-        }
+        object = name;
+        repeated = completedObjects.contains(object);
         previousEnd = 0L;
         previousPart = 0;
       }
-      if (record.getInterScaffoldStartIncl() != previousEnd + 1L
-        || record.getInterScaffoldEndIncl() < record.getInterScaffoldStartIncl()
-        || record.getPartNumber() != previousPart + 1) {
-        throw new IllegalArgumentException("AGP record " + (i + 1) + " for object '" + object
-          + "': expected start " + (previousEnd + 1L) + " and part " + (previousPart + 1)
-          + ", found start " + record.getInterScaffoldStartIncl() + " and part " + record.getPartNumber()
-          + ". Object coordinates must be contiguous and non-overlapping; correct the AGP before conversion.");
+      final long expectedStart = previousEnd + 1L;
+      final int expectedPart = previousPart + 1;
+      if (begin > 0 && end >= begin && part > 0) {
+        previousEnd = end;
+        previousPart = part;
       }
-      final long length = record.getInterScaffoldEndIncl() - record.getInterScaffoldStartIncl() + 1L;
-      if (record instanceof ContigAGPRecord contig
-        && (contig.getIntraContigStartBpIncl() < 1L
-          || contig.getIntraContigEndBpIncl() - contig.getIntraContigStartBpIncl() + 1L != length)) {
-        throw new IllegalArgumentException("AGP record " + (i + 1) + ": component and object lengths differ.");
+      if (repeated) return "Object '" + object + "' occurs in multiple non-contiguous groups.";
+      if (begin < 1L || end < begin || begin != expectedStart || part != expectedPart) {
+        return "For object '" + object + "': expected start " + expectedStart + " and part " + expectedPart
+          + ", found start " + begin + " and part " + part
+          + ". Object coordinates must be contiguous and non-overlapping.";
       }
-      if (record instanceof ContigAGPRecord contig) {
-        requireIdentifier(contig.getContigName(), "component", i + 1);
-      }
-      if (record instanceof GapAGPRecord gap) {
-        if (gap.getGapLength() <= 0 || gap.getGapLength() != length) {
-          throw new IllegalArgumentException("AGP record " + (i + 1) + ": gap must be positive and match the object interval.");
-        }
-        if (gap.getComponentType() == AGPComponentType.GAP_OF_UNKNOWN_SIZE && gap.getGapLength() != 100) {
-          throw new IllegalArgumentException("AGP record " + (i + 1) + ": U gaps must have length 100; use N for a specified length.");
-        }
-        final var evidence = gap.getLinkageEvidence();
-        if (evidence.isEmpty() || (gap.isLinkage() ? evidence.contains(LinkageEvidence.NA) : !evidence.equals(List.of(LinkageEvidence.NA)))) {
-          throw new IllegalArgumentException("AGP record " + (i + 1) + ": linkage=no requires evidence na; linkage=yes requires linkage evidence.");
-        }
-        final boolean invalidLinkage = switch (gap.getGapType()) {
-          case SCAFFOLD, CONTAMINATION -> !gap.isLinkage();
-          case CONTIG, CENTROMERE, SHORT_ARM, HETEROCHROMATIN, TELOMERE -> gap.isLinkage();
-          case REPEAT -> false;
-        };
-        if (invalidLinkage) throw new IllegalArgumentException("AGP record " + (i + 1) + ": invalid gap type/linkage combination.");
-      }
-      previousEnd = record.getInterScaffoldEndIncl();
-      previousPart = record.getPartNumber();
+      return null;
     }
+  }
+
+  static String recordProblem(final AGPFileRecord record) {
+    final long length = record.getInterScaffoldEndIncl() - record.getInterScaffoldStartIncl() + 1L;
+    if (record instanceof ContigAGPRecord contig) {
+      final long start = contig.getIntraContigStartBpIncl(), end = contig.getIntraContigEndBpIncl();
+      if (start < 1L || end < start || end - start + 1L != length) return "The component and object lengths differ.";
+      if (contig.getContigName().isEmpty() || contig.getContigName().chars().anyMatch(Character::isWhitespace)) {
+        return "The component name must not be empty or contain whitespace.";
+      }
+    }
+    if (record instanceof GapAGPRecord gap) {
+      if (gap.getGapLength() <= 0 || gap.getGapLength() != length) return "The gap length must match the object interval.";
+      final var evidence = gap.getLinkageEvidence();
+      final boolean invalidEvidence = gap.isLinkage() ? evidence.contains(LinkageEvidence.NA)
+        : evidence.stream().anyMatch(value -> value != LinkageEvidence.NA && value != LinkageEvidence.OTHER);
+      if (evidence.isEmpty() || invalidEvidence) {
+        return "Use evidence na when linkage is no and linkage evidence when linkage is yes.";
+      }
+      final boolean invalidLinkage = switch (gap.getGapType()) {
+        case SCAFFOLD, CONTAMINATION -> !gap.isLinkage();
+        case CONTIG, CENTROMERE, SHORT_ARM, HETEROCHROMATIN, TELOMERE -> gap.isLinkage();
+        case REPEAT, OTHER -> false;
+      };
+      if (invalidLinkage) return "The gap type does not agree with whether the gap is linked.";
+    }
+    return null;
   }
 
   private static void requireIdentifier(final String value, final String field, final int record) {
@@ -624,7 +501,7 @@ public class AGPProcessor {
     REPEAT,
     //    an unresolvable repeat.
     CONTAMINATION,
-//    a gap inserted in place of foreign sequence to maintain the coordinates.
+    OTHER
   }
 
 
@@ -651,8 +528,8 @@ public class AGPProcessor {
     //    ligation of segments of DNA that were brought into proximity in chromatin (Hi-C and related technologies).
     STROBE,
     //    strobe sequencing.
-    UNSPECIFIED
-//    used only for gaps of type contamination and when converting old AGPs that lack a field for linkage evidence into the new format.
+    UNSPECIFIED,
+    OTHER
   }
 
   public enum AGPContigOrientation {
