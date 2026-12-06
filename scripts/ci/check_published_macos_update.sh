@@ -33,10 +33,12 @@ starter="$HOME/Applications/HiCT.app/Contents/MacOS/HiCT"
 rate_limit_deadline=$((SECONDS + 720))
 attempt=1
 while :; do
-  "$starter" check-update --channel DEVELOPMENT | tee -a "$scratch/offer.log"
-  offer=$(grep -F '{"current":' "$scratch/offer.log" | tail -1)
+  check_status=0
+  offer_output=$("$starter" check-update --channel DEVELOPMENT) || check_status=$?
+  printf '%s\n' "$offer_output" | tee -a "$scratch/offer.log"
+  offer=$(grep -F '{"current":' <<< "$offer_output" | tail -1)
   jq -e --arg previous "$previous" '.current == $previous and .mode == "installed"' <<< "$offer" > /dev/null
-  if jq -e --arg version "$next" --arg asset "HiCT-$next-darwin-arm64.run" \
+  if ((check_status == 0)) && jq -e --arg version "$next" --arg asset "HiCT-$next-darwin-arm64.run" \
     '.state == "AVAILABLE" and .version == $version and .asset == $asset and .keyId == "hict3-dev-A"' \
     <<< "$offer" > /dev/null; then
     break
@@ -48,6 +50,9 @@ while :; do
     fi
     sleep 30
     continue
+  fi
+  if ((check_status != 0)); then
+    exit "$check_status"
   fi
   jq -e '.state == "CURRENT"' <<< "$offer" > /dev/null
   if [[ "$attempt" == 12 ]]; then

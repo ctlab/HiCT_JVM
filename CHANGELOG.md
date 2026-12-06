@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry the hosted Apple Silicon updater check after a GitHub API rate limit.
+
 - Qualify the Development packages and verify signed updates from R10, including the installed Windows and Linux Go back actions.
 
 - Avoid repainting unchanged map rulers during navigation and verify figure export after the fresh capture completes.
