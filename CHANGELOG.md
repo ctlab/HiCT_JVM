@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prepare saved coverage tracks on session restore, preserve the map's selected weights, and verify wizard recovery from a killed track worker.
+
 - Run the Launcher layout checks in a separate process for each theme and display scale.
 
 - Clear stale FASTA letters on assembly edits and verify the freshly rendered letters during undo and redo.

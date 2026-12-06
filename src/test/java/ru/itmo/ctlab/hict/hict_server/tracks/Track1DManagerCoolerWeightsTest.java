@@ -26,16 +26,39 @@ package ru.itmo.ctlab.hict.hict_server.tracks;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.NormalizationWeights;
+import ru.itmo.ctlab.hict.hict_library.domain.QueryLengthUnit;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class Track1DManagerCoolerWeightsTest {
   @TempDir
   Path tempDir;
+
+  @Test
+  void restoredCoverageTrackWaitsForWeightsInBothCoordinateGrids() throws Exception {
+    final var map = ReinforcementHdf5Fixture.create(tempDir, "coverage-session", List.of(1L, 4L));
+    try (var file = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(map, 1, 2));
+         var tracks = new Track1DManager(tempDir, tempDir.resolve("processed"))) {
+      tracks.openCoolerWeightsTrack(null, null, "PRIMARY", NormalizationWeights.Mode.SQRT_COVERAGE);
+      var nativeGrid = tracks.queryVisibleTracks(file, 0, 17, 17, 4, QueryLengthUnit.BASE_PAIRS);
+      var sequenceGrid = tracks.querySequenceTracks(file, null, 0, 17, 17, 4);
+      for (var query : List.of(nativeGrid, sequenceGrid)) {
+        var track = query.getTracks().getFirst();
+        assertNull(track.getError());
+        assertEquals("Waiting for square-root coverage…", track.getStatusMessage());
+        assertTrue(track.getBins().isEmpty());
+      }
+    }
+  }
 
   @Test
   void canOpenUpdateAndRemoveCoolerWeightsTrack() {

@@ -845,6 +845,9 @@ public class Track1DManager implements AutoCloseable {
             renders.add(track.query(primary,segments.sourceToAssemblySegments(),segments.orderedSegments(),start,end,widthPx,1L));
           }
         } catch (java.util.concurrent.CancellationException cancelled) { throw cancelled; }
+        catch (CoverageTrackPendingException pending) {
+          renders.add(track.toPendingRender(pending.getMessage()));
+        }
         catch (RuntimeException failure) {
           renders.add(track.toErrorRender(failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage()));
         }
@@ -1331,6 +1334,8 @@ public class Track1DManager implements AutoCloseable {
             }
           } catch (java.util.concurrent.CancellationException cancelled) {
             throw cancelled;
+          } catch (CoverageTrackPendingException pending) {
+            trackRenders.add(track.toPendingRender(pending.getMessage()));
           } catch (TrackQueryLimitException limited) {
             trackRenders.add(track.toErrorRender(limited.getMessage()));
           } catch (final RuntimeException ex) {
@@ -4662,6 +4667,12 @@ public class Track1DManager implements AutoCloseable {
     }
   }
 
+  private static final class CoverageTrackPendingException extends IllegalStateException {
+    private CoverageTrackPendingException() {
+      super("Waiting for square-root coverage…");
+    }
+  }
+
   private static final class CoolerWeightsTrackDataSource implements TrackDataSource {
     private final @NotNull String source;
 
@@ -4676,7 +4687,7 @@ public class Track1DManager implements AutoCloseable {
       if (this.mode == null) return file.matrixQueries().weightsFor(atus, resolutionOrder);
       final var prepared = file.getNormalizationWeights().prepared();
       if (this.mode == NormalizationWeights.Mode.SQRT_COVERAGE && prepared == null) {
-        throw new IllegalStateException("Prepare square-root coverage for this map to display its weights.");
+        throw new CoverageTrackPendingException();
       }
       return file.matrixQueries().weightsFor(atus, resolutionOrder, new NormalizationWeights.Snapshot(this.mode, prepared));
     }

@@ -138,7 +138,7 @@ def main():
                                             "check_layer_rows_browser.py", "check_region_analysis_browser.py",
                                             "check_wizard_recovery_browser.py"):
                                     command += ["--data-dir", str(data)]
-                                if name == "check_idle_coverage_browser.py" and sys.platform == "linux":
+                                if name in ("check_idle_coverage_browser.py", "check_wizard_recovery_browser.py") and sys.platform == "linux":
                                     command += ["--server-pid", str(server.process.pid)]
                                 if not run_check(command, out):
                                     failures.append(f"{run}: {name}")

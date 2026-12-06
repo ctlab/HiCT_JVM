@@ -2,14 +2,19 @@
 """Open a converted map with independent optional-file failures and retry in place."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from shutil import copyfile
+import signal
+from threading import Event
 
 from playwright.sync_api import expect, sync_playwright
 
+from check_worker_isolation_browser import worker_pids
 from sequence_browser_harness import BrowserCheck, configure_test_api
 
 
@@ -44,6 +49,26 @@ def synthetic_files(data):
     ], "wizard-unsupported.bedpe"
 
 
+def stop_track_worker(server_pid, track, converted, done):
+    while not done.is_set():
+        for pid in worker_pids(server_pid, track):
+            try:
+                os.kill(pid, signal.SIGSTOP)
+            except ProcessLookupError:
+                continue
+            try:
+                with converted.open("rb") as published:
+                    checksum = hashlib.file_digest(published, "sha256").hexdigest()
+                os.kill(pid, signal.SIGKILL)
+                return {"pid": pid, "publishedSha256": checksum}
+            finally:
+                try:
+                    os.kill(pid, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+        done.wait(.02)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("api", "url", "data-dir", "output"):
@@ -53,6 +78,7 @@ def main():
     parser.add_argument("--agp")
     parser.add_argument("--tracks", nargs="+")
     parser.add_argument("--bedpe")
+    parser.add_argument("--server-pid", type=int, help="Exercise an actual track worker failure on the owned Linux test server")
     args = parser.parse_args()
     data = Path(args.data_dir).absolute()
     assert data == data.resolve() and data.is_relative_to("/tmp"), data
@@ -62,14 +88,22 @@ def main():
         matrix, fasta, bad_agp, tracks, bedpe = args.matrix, args.fasta, args.agp, args.tracks, args.bedpe
     else:
         matrix, fasta, bad_agp, tracks, bedpe = synthetic_files(data)
+        if args.server_pid is not None:
+            with (data / tracks[0]).open("w") as track:
+                for index in range(500_000):
+                    start = index % 300
+                    track.write(f"one\t{start}\t{start + 3}\tFeature-{index:07}\n")
     for filename in (matrix, fasta, bad_agp, *tracks, bedpe):
         path = data / filename
         assert path.parent == data and path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
     converted = (data / matrix).with_suffix(".hict.hdf5")
     assert not converted.exists(), converted
     report = {"source": matrix, "tracks": tracks, "checks": [], "requests": [], "status": "failed"}
+    watch_worker = args.server_pid is not None and not args.matrix
+    done = Event()
+    worker_failure = None
 
-    with sync_playwright() as playwright:
+    with sync_playwright() as playwright, ThreadPoolExecutor(max_workers=1) as monitor:
         browser = playwright.chromium.launch(headless=True)
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         page.set_default_timeout(30000)
@@ -158,6 +192,50 @@ def main():
             else:
                 route.continue_()
 
+        def restore_cold_coverage_track():
+            def post(endpoint, body):
+                response = page.request.post(args.api + endpoint, data=body)
+                assert response.ok, response.text()
+                return response.json()
+
+            before = post("/normalization/coverage/status", {"source": "PRIMARY"})
+            assert not before["prepared"] and before["mode"] == "FILE", before
+            weights_track = post("/tracks/open_cooler_weights",
+                                 {"name": "Coverage in session", "source": "PRIMARY", "mode": "FILE"})
+            with page.expect_download() as download:
+                check.menu("File", "Save session…")
+            session_path = output / "cold-coverage-session.json"
+            download.value.save_as(session_path)
+            session = json.loads(session_path.read_text())
+            definitions = session["snapshot"]["tracks"]
+            saved_track = next(track for track in definitions if track["trackId"] == weights_track["trackId"])
+            saved_track["sourceFile"] = "__internal__/cooler_weights/PRIMARY/SQRT_COVERAGE"
+            assert session["client"]["sourceNormalizationWeights"]["PRIMARY"] == "FILE"
+            session_path.write_text(json.dumps(session))
+            track_errors = []
+
+            def capture_track_error(message):
+                if message.type == "error" and "Track Coverage in session:" in message.text:
+                    track_errors.append(message.text)
+
+            page.on("console", capture_track_error)
+            with page.expect_file_chooser() as chooser:
+                check.menu("File", "Open session…")
+            with page.expect_response("**/normalization/coverage/prepare", timeout=60_000) as prepared:
+                chooser.value.set_files(session_path)
+            assert prepared.value.ok, prepared.value.text()
+            page.get_by_text("Session restored. Undo history starts from the restored assembly.", exact=True).wait_for()
+            after = post("/normalization/coverage/status", {"source": "PRIMARY"})
+            assert after["prepared"] and after["mode"] == "FILE", after
+            for sequence in (False, True):
+                tracks = post("/tracks/query_1d", {"unit": "BP", "startBP": 0, "endBP": 320,
+                    "widthPx": 32, "bpResolution": 10, "sequenceScale": sequence})["tracks"]
+                restored = next(track for track in tracks if track["trackId"] == weights_track["trackId"])
+                assert restored["bins"] and not restored["error"] and not restored["statusMessage"], restored
+            page.remove_listener("console", capture_track_error)
+            assert not track_errors, track_errors
+            report["checks"].append("Cold coverage track restore computes both track grids and keeps file weights on the map")
+
         try:
             page.goto(args.url)
             page.wait_for_function("window.__hictBenchmark")
@@ -185,7 +263,9 @@ def main():
             select_tracks(wizard, [*tracks, bedpe])
             expect(wizard.get_by_text("BEDPE loops aren't supported yet; this file will be skipped", exact=False).first).to_be_visible()
             assert not requests, requests
-            if not args.matrix:
+            if watch_worker:
+                worker_failure = monitor.submit(stop_track_worker, args.server_pid, data / tracks[0], converted, done)
+            elif not args.matrix:
                 page.route("**/tracks/open", interrupt_track)
 
             summary = open_map(wizard, agp_decision="Keep the map as it is" if args.matrix else "Cancel")
@@ -216,6 +296,15 @@ def main():
             assert all(request["conversionExists"] for request in requests[1:]), requests
             assert not any(request["payload"].get("filename") == bedpe for request in requests), requests
             assert active_tracks() == set(tracks if args.matrix else tracks[1:])
+            if worker_failure is not None:
+                failure = worker_failure.result(timeout=3)
+                stopped = summary.locator('[data-outcome^="track-file-"]').filter(has_text=tracks[0])
+                expect(stopped).to_contain_text("Technical detail: exit code 137")
+                assert failure["pid"] not in set(worker_pids(args.server_pid, data / tracks[0]))
+                with converted.open("rb") as published:
+                    assert hashlib.file_digest(published, "sha256").hexdigest() == failure["publishedSha256"]
+                report["realWorkerFailure"] = failure
+                report["checks"].append("A killed track worker leaves the converted map byte-for-byte intact and other tracks live")
             if not args.matrix:
                 assert [request["payload"]["fastaFilename"] for request in requests
                         if request["path"] == "/link_fasta"] == [fasta], requests
@@ -237,12 +326,13 @@ def main():
                 check_agp.get_by_role("button", name="Choose another file…", exact=True).click()
                 choose("Select primary assembly file", "wizard-valid.agp")
                 expect(agp).to_have_attribute("data-status", "succeeded")
-                page.unroute("**/tracks/open", interrupt_track)
+                if not watch_worker:
+                    page.unroute("**/tracks/open", interrupt_track)
                 interrupted = summary.locator('[data-outcome^="track-file-"]').filter(has_text=tracks[0])
                 interrupted.get_by_role("button", name="Retry", exact=True).click()
                 expect(interrupted).to_have_attribute("data-status", "succeeded")
                 assert active_tracks() == set(tracks)
-                report["checks"].append("Simulated interrupted track request leaves the other track live; retry and replacing the AGP work")
+                report["checks"].append("An interrupted track leaves the other track live; retry and replacing the AGP work")
 
             summary.get_by_role("button", name="Done", exact=True).click()
             previous = converted.stat()
@@ -294,11 +384,13 @@ def main():
                 ], optional_requests
                 summary.get_by_role("button", name="Done", exact=True).click()
                 report["checks"].append("Only final secondary FASTA and assembly are sent after keyboard removal")
+                restore_cold_coverage_track()
             report["status"] = "passed"
         except BaseException:
             page.screenshot(path=output / "failure.png")
             raise
         finally:
+            done.set()
             (output / "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             browser.close()
 
