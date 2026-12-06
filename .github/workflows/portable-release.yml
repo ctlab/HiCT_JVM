@@ -2878,7 +2878,7 @@ jobs:
     if: |
       github.event_name == 'push' && needs.prepare-release.outputs.versioned_branch_release == 'true' &&
       (github.ref_name == 'master' ||
-       (github.ref_name == 'jvm-sfx-native' && github.event.head_commit.message == 'Qualify Part L Development release'))
+       (github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part L Development release' || github.event.head_commit.message == 'Qualify Part M Development release')))
     strategy:
       fail-fast: false
       matrix:
@@ -2914,12 +2914,12 @@ jobs:
   windows-published-updater:
     name: Published Windows updater round trip (${{ matrix.baseline }})
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling' || github.event.head_commit.message == 'Publish Launcher v2 and live visualization' || github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Windows updater round trip' || github.event.head_commit.message == 'Qualify mixed-layer reversal and Launcher scaling' || github.event.head_commit.message == 'Publish Launcher v2 and live visualization' || github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release' || github.event.head_commit.message == 'Qualify Part M Development release') }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        baseline: ${{ fromJSON((github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release') && '["stronghold", "R7", "R8"]' || github.event.head_commit.message == 'Qualify Part K Development release' && '["stronghold", "R7"]' || '["stronghold"]') }}
+        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part M Development release' && '["stronghold", "R7", "R8", "R10"]' || (github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release') && '["stronghold", "R7", "R8"]' || github.event.head_commit.message == 'Qualify Part K Development release' && '["stronghold", "R7"]' || '["stronghold"]') }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -2948,6 +2948,7 @@ jobs:
           }
           $notes = git show HEAD:CHANGELOG.md | Out-String
           $label = switch ($env:HICT_PROOF_BASELINE) {
+            'R10' { 'R11 updater R10 baseline' }
             'R8' { 'R9 updater R8 baseline' }
             'R7' { 'R8 updater R7 baseline' }
             'stronghold' { 'Windows updater proof baseline' }
@@ -2959,9 +2960,12 @@ jobs:
           .\scripts\ci\check_published_windows_update.ps1 -PreviousTag $marker.Groups[1].Value -NextTag $env:HICT_NEXT_TAG -Workspace (Join-Path $env:RUNNER_TEMP 'hict-published-updater')
 
   windows-published-gui-updater:
-    name: Published Windows Launcher GUI round trip (R9)
+    name: Published Windows Launcher GUI round trip (${{ matrix.baseline }})
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && github.event.head_commit.message == 'Qualify Part L Development release' }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part L Development release' || github.event.head_commit.message == 'Qualify Part M Development release') }}
+    strategy:
+      matrix:
+        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part M Development release' && '["R10"]' || '["R9"]') }}
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:
@@ -2977,27 +2981,33 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Exercise the actual R9 updater in installed and portable Launcher windows
+      - name: Exercise the previous updater in installed and portable Launcher windows
         env:
           GH_TOKEN: ${{ github.token }}
           HICT_NEXT_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+          HICT_PROOF_BASELINE: ${{ matrix.baseline }}
         shell: bash
         run: |
-          previous_tag=$(sed -n 's/^<!-- R10 updater R9 baseline: \([^ ]*\) -->\r\{0,1\}$/\1/p' CHANGELOG.md)
+          case "$HICT_PROOF_BASELINE" in
+            R10) marker='R11 updater R10 baseline' ;;
+            R9) marker='R10 updater R9 baseline' ;;
+            *) printf 'Unknown updater baseline: %s\n' "$HICT_PROOF_BASELINE" >&2; exit 1 ;;
+          esac
+          previous_tag=$(sed -n "s/^<!-- $marker: \([^ ]*\) -->\r\{0,1\}$/\1/p" CHANGELOG.md)
           python scripts/ci/check_published_windows_gui_update.py --previous-tag "$previous_tag" \
             --next-tag "$HICT_NEXT_TAG" --workspace "$RUNNER_TEMP/hict-published-gui-updater"
       - name: Upload live Launcher screenshots and update receipts
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: windows-published-gui-updater-r9
+          name: ${{ matrix.baseline == 'R10' && 'windows-published-gui-updater-r10' || 'windows-published-gui-updater-r9' }}
           path: ${{ runner.temp }}/hict-published-gui-updater/*/evidence/
           if-no-files-found: error
 
   linux-published-updater:
     name: Published Linux updater round trip (${{ matrix.baseline }})
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release' || github.event.head_commit.message == 'Qualify Part M Development release') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -3005,7 +3015,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part L Development release' && '["stronghold", "R7", "R8", "R9"]' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' && '["stronghold", "R7", "R8"]' || '["stronghold", "R7"]') }}
+        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part M Development release' && '["stronghold", "R7", "R8", "R9", "R10"]' || github.event.head_commit.message == 'Qualify Part L Development release' && '["stronghold", "R7", "R8", "R9"]' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' && '["stronghold", "R7", "R8"]' || '["stronghold", "R7"]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -3023,6 +3033,7 @@ jobs:
           HICT_PROOF_BASELINE: ${{ matrix.baseline }}
         run: |
           case "$HICT_PROOF_BASELINE" in
+            R10) marker='R11 updater R10 baseline' ;;
             R9) marker='R10 updater R9 baseline' ;;
             R8) marker='R9 updater R8 baseline' ;;
             R7) marker='R8 updater R7 baseline' ;;
@@ -3042,9 +3053,13 @@ jobs:
           if-no-files-found: ignore
 
   macos-published-updater:
-    name: Published Apple Silicon updater check
+    name: Published Apple Silicon updater check${{ matrix.baseline == 'R10' && ' (R10)' || '' }}
     needs: [prepare-release, publish-release-assets]
-    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release') }}
+    if: ${{ github.event_name == 'push' && github.ref_name == 'jvm-sfx-native' && (github.event.head_commit.message == 'Qualify Part J Development release' || github.event.head_commit.message == 'Qualify Part K Development release' || github.event.head_commit.message == 'Qualify Part K Windows and autosave release' || github.event.head_commit.message == 'Qualify Part L Development release' || github.event.head_commit.message == 'Qualify Part M Development release') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: ${{ fromJSON(github.event.head_commit.message == 'Qualify Part M Development release' && '["stronghold", "R10"]' || '["stronghold"]') }}
     runs-on: macos-latest
     timeout-minutes: 20
     permissions:
@@ -3057,13 +3072,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HICT_NEXT_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+          HICT_PROOF_BASELINE: ${{ matrix.baseline }}
         run: |
-          previous_tag=$(sed -n 's/^<!-- Windows updater proof baseline: \([^ ]*\) -->$/\1/p' CHANGELOG.md)
+          case "$HICT_PROOF_BASELINE" in
+            R10) marker='R11 updater R10 baseline' ;;
+            stronghold) marker='Windows updater proof baseline' ;;
+            *) printf 'Unknown updater baseline: %s\n' "$HICT_PROOF_BASELINE" >&2; exit 1 ;;
+          esac
+          previous_tag=$(sed -n "s/^<!-- $marker: \([^ ]*\) -->$/\1/p" CHANGELOG.md)
           bash scripts/ci/check_published_macos_update.sh "$previous_tag" "$HICT_NEXT_TAG"
       - name: Upload updater logs on failure
         if: failure()
         uses: actions/upload-artifact@v6
         with:
-          name: macos-published-updater-logs
+          name: ${{ matrix.baseline == 'R10' && 'macos-published-updater-logs-r10' || 'macos-published-updater-logs' }}
           path: ${{ runner.temp }}/hict-published-updater.*/*.log
           if-no-files-found: ignore

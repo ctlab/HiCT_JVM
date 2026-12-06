@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Qualify the Development packages and verify signed updates from R10, including the installed Windows and Linux Go back actions.
+
 - Avoid repainting unchanged map rulers during navigation and verify figure export after the fresh capture completes.
 
 - Skip damaged BAM blocks, show the affected range, and keep healthy coverage available on both sides when the index provides a safe restart point.
@@ -149,6 +151,7 @@
 <!-- R8 updater R7 baseline: jvm-sfx-native-3.0.483-ci1-0f8d0f3 -->
 <!-- R9 updater R8 baseline: jvm-sfx-native-3.0.496-ci1-37de13c -->
 <!-- R10 updater R9 baseline: jvm-sfx-native-3.0.524-ci1-e71b45f -->
+<!-- R11 updater R10 baseline: jvm-sfx-native-3.0.532-ci1-5aa5361 -->
 
 - Poll tile request counters directly so headless rendering cannot stall the live-colour regression wait.
 
