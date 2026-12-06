@@ -1204,12 +1204,34 @@ fun resolveWebUIRef(): String {
   return getCurrentJvmRefName() ?: webUIFallbackRef
 }
 
-fun retryWebUIGit(directory: File, vararg arguments: String): Boolean {
+fun hostedCheckoutAuthorization(): String? {
+  if (System.getenv("GITHUB_ACTIONS") != "true") return null
+  // actions/checkout stores the job's read credential in the JVM checkout.
+  // The separate WebUI clone would otherwise fetch anonymously.
+  val header = ByteArrayOutputStream()
+  val result = project.exec {
+    commandLine("git", "config", "--local", "--get", "http.https://github.com/.extraheader")
+    workingDir = layout.projectDirectory.asFile
+    standardOutput = header
+    isIgnoreExitValue = true
+  }
+  if (result.exitValue != 0) return null
+  return header.toString(Charsets.UTF_8).trim().takeIf {
+    it.startsWith("AUTHORIZATION: basic ", ignoreCase = true) && '\n' !in it && '\r' !in it
+  }
+}
+
+fun retryWebUIGit(directory: File, authorization: String?, vararg arguments: String): Boolean {
+  val gitOptions = if (authorization == null) emptyList() else listOf(
+    "--config-env=http.${webUIRepositoryAddress}.extraheader=HICT_WEBUI_CHECKOUT_AUTH",
+    "-c", "http.${webUIRepositoryAddress}.followRedirects=false",
+  )
   for (attempt in 1..3) {
     val result = project.exec {
-      commandLine(listOf("git") + arguments)
+      commandLine(listOf("git") + gitOptions + arguments)
       workingDir = directory
       environment("GIT_TERMINAL_PROMPT", "0")
+      if (authorization != null) environment("HICT_WEBUI_CHECKOUT_AUTH", authorization)
       standardOutput = System.out
       isIgnoreExitValue = true
     }
@@ -1322,9 +1344,10 @@ tasks.register("buildWebUI") {
       }
 
       println("Preparing HiCT_WebUI ref '${requestedWebUIRef}' (fallback '${webUIFallbackRef}')")
+      val checkoutAuthorization = hostedCheckoutAuthorization()
       Files.createDirectories(webUICloneDirectory.asFile.toPath())
       if (!webUIRepositoryDirectory.asFile.resolve(".git").exists()) {
-        if (!retryWebUIGit(webUICloneDirectory.asFile, "clone", webUIRepositoryAddress)) {
+        if (!retryWebUIGit(webUICloneDirectory.asFile, checkoutAuthorization, "clone", webUIRepositoryAddress)) {
           handleMissingWebUI("Failed to clone WebUI repository. Proceeding without baked-in WebUI.")
           return@doLast
         }
@@ -1332,7 +1355,7 @@ tasks.register("buildWebUI") {
         println("HiCT_WebUI clone already exists; fetching requested ref.")
       }
 
-      retryWebUIGit(webUIRepositoryDirectory.asFile, "fetch", "origin", "--tags", "--prune")
+      retryWebUIGit(webUIRepositoryDirectory.asFile, checkoutAuthorization, "fetch", "origin", "--tags", "--prune")
 
       var checkedOutRef = requestedWebUIRef
       var checkOutResult = project.exec {
@@ -1365,11 +1388,9 @@ tasks.register("buildWebUI") {
         standardOutput = ByteArrayOutputStream()
         isIgnoreExitValue = true
       }
-      if (symbolicRef.exitValue == 0) project.exec {
-        commandLine("git", "pull", "--ff-only")
-        workingDir = webUIRepositoryDirectory.asFile
-        standardOutput = System.out
-        isIgnoreExitValue = !explicitWebUIRef
+      if (symbolicRef.exitValue == 0 &&
+        !retryWebUIGit(webUIRepositoryDirectory.asFile, checkoutAuthorization, "pull", "--ff-only") && explicitWebUIRef) {
+        throw GradleException("Could not update HiCT_WebUI branch '${checkedOutRef}' by fast-forward.")
       }
       project.exec {
         commandLine("git", "log", "-1", "--format=WebUI source commit: %H")
