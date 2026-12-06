@@ -50,7 +50,28 @@ PIXELS = """([id,start,end,step,native]) => {
             if(above && below) picked.push([above,below]);
         }
     }
-    return {pairs:picked,tileStates:source.tileCache.getValues().map(t=>t.getState()),
+    const grid=source.getTileGrid(), viewState=map.getView(), zoom=grid.getZForResolution(viewState.getResolution());
+    const full=grid.getFullTileRange(zoom);
+    const extent=viewState.calculateExtent(map.getSize());
+    const layerExtent=l.layerStack.layerFor(id).getExtent();
+    if(layerExtent){
+        extent[0]=Math.max(extent[0],layerExtent[0]); extent[1]=Math.max(extent[1],layerExtent[1]);
+        extent[2]=Math.min(extent[2],layerExtent[2]); extent[3]=Math.min(extent[3],layerExtent[3]);
+    }
+    const visible=grid.getTileRangeForExtentAndZ(extent,zoom);
+    // OpenLayers also caches EMPTY placeholders just beyond the map edge.
+    // Check every map tile in the cache and require every visible tile to exist.
+    const cached=source.tileCache.getValues();
+    const states=new Map(cached.filter(tile=>full.contains(tile.getTileCoord()))
+        .map(tile=>[tile.getTileCoord().join('/'),tile.getState()]));
+    const visibleStates=[];
+    for(let row=Math.max(full.minY,visible.minY);row<=Math.min(full.maxY,visible.maxY);row++){
+        for(let col=Math.max(full.minX,visible.minX);col<=Math.min(full.maxX,visible.maxX);col++){
+            visibleStates.push(states.get([zoom,col,row].join('/')) ?? -1);
+        }
+    }
+    return {pairs:picked,tileStates:Array.from(states.values()),visibleStates,
+        outsideMapTiles:cached.length-states.size,
         native:source.bpResolution,fullFrame:source.layerRequest.half==='FULL'?canvas.toDataURL('image/png'):null};
 }"""
 
@@ -159,7 +180,7 @@ def qualify(browser, api, url, output, region, layer_id, native, first, upper, s
         data = target.evaluate(PIXELS, [layer_id, first, upper, step, native])
         assert data["native"] == native, data["native"]
         assert not set(data["tileStates"]) - {2}, data["tileStates"]
-        assert data["tileStates"].count(2) >= 9, data["tileStates"]
+        assert len(data["visibleStates"]) >= 9 and set(data["visibleStates"]) == {2}, data["visibleStates"]
         histogram = target.locator(".histogram-caption [role=status]").first
         expect(histogram).to_have_text(re.compile(r"Visible area · [0-9,]+ values"))
         count = int(re.search(r"([0-9,]+) values", histogram.inner_text())[1].replace(",", ""))
@@ -185,7 +206,8 @@ def qualify(browser, api, url, output, region, layer_id, native, first, upper, s
                 for observed, full in zip(pairs, expected["pairs"]):
                     assert observed[keep] == full[keep] and observed[1 - keep][3] == 0, (step_name, observed, full)
         observations.append({"step": step_name, "half": half, "visibleValues": count,
-                             "loadedTiles": len(data["tileStates"]), "pixelPairs": len(pairs)})
+                             "loadedTiles": len(data["visibleStates"]), "pixelPairs": len(pairs),
+                             "outsideMapTiles": data["outsideMapTiles"]})
 
     def reload_in_flight():
         page.evaluate("""id=>{

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify every visible map tile after a Shown switch, including when the browser caches placeholders beyond the assembly.
+
 - Keep map tiles complete when switching between Full, Above and Below, and synchronize Shown across attached windows.
 
 - Retry temporary Git failures while building the pinned WebUI revision.
