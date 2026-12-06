@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify that a crashed converter reports the worker exit code, peak memory and log path and leaves the server running.
+
 - Run track preparation, conversions, FASTA indexing and dotplot jobs in memory-limited worker processes with progress and cancellation.
 
 - Check AGP files before editing the assembly, explain format repairs and map mismatches, and allow a consistent layout to be applied after explicit approval to skip damaged rows.

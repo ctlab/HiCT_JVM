@@ -133,7 +133,8 @@ class ConversionChildProcessTest {
     assertTrue(worker.destroyForcibly());
     var job = await(j -> TERMINAL.contains(j.getString("status")), 10);
     assertEquals("failed", job.getString("status"), job.encode());
-    assertTrue(job.getString("error").contains("exited with code"), job.encode());
+    assertTrue(job.getString("error").matches(
+      ".+\\RTechnical detail: exit code -?\\d+, peak memory (?:unavailable|[\\d,]+ bytes), log .+"), job.encode());
     assertFalse(worker.isAlive());
     assertUnpublished(probe);
     awaitScratchRemoval(probe);
