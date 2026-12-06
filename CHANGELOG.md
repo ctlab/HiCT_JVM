@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run the Launcher layout checks in a separate process for each theme and display scale.
+
 - Clear stale FASTA letters on assembly edits and verify the freshly rendered letters during undo and redo.
 
 - Verify exported figure metadata after square-root coverage has finished and its weights are active.

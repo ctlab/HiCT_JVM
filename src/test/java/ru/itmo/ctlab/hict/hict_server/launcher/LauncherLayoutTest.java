@@ -312,26 +312,28 @@ final class LauncherLayoutTest {
     Files.writeString(home.resolve("payload-files.sha256"), "");
     for (String scale : DISPLAY_SCALES) {
       var output = report.resolve("scale-" + scale + ".txt");
-      var process = new ProcessBuilder(java, "-Duser.home=" + home, "-Djava.awt.headless=true",
-        "-Dsun.java2d.uiScale=" + scale, "-Dflatlaf.uiScale=1", "-cp", classpath,
-        LauncherLayoutTest.class.getName(), report.toString(), scale)
-        .redirectErrorStream(true).redirectOutput(output.toFile());
-      process.environment().keySet().removeIf(key -> key.startsWith("HICT_") || key.equals("DATA_DIR"));
-      for (String key : new String[]{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME"})
-        process.environment().remove(key);
-      process.environment().put("HICT_APP_HOME", home.toString());
-      process.environment().put("HICT_HOME", home.resolve("installed").toString());
-      try (var ephemeral = new java.net.ServerSocket(0)) {
-        process.environment().put("HICT_PORT", Integer.toString(ephemeral.getLocalPort()));
-      }
-      process.environment().put("HICT_LAUNCHER_CONFIG", home.resolve("launcher.properties").toString());
-      var child = process.start();
-      try {
-        assertTrue(child.waitFor(45, TimeUnit.SECONDS), "Headless layout pass exceeded 45 seconds");
-        assertEquals(0, child.exitValue(), Files.readString(output, StandardCharsets.UTF_8));
-      } finally {
-        if (child.isAlive()) {
-          child.destroyForcibly();
+      Files.writeString(output, "");
+      for (Theme theme : new Theme[]{Theme.LIGHT, Theme.DARK}) {
+        var process = new ProcessBuilder(java, "-Duser.home=" + home, "-Djava.awt.headless=true",
+          "-Dsun.java2d.uiScale=" + scale, "-Dflatlaf.uiScale=1", "-cp", classpath,
+          LauncherLayoutTest.class.getName(), report.toString(), scale, theme.name())
+          .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(output.toFile()));
+        process.environment().keySet().removeIf(key -> key.startsWith("HICT_") || key.equals("DATA_DIR"));
+        for (String key : new String[]{"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME"})
+          process.environment().remove(key);
+        process.environment().put("HICT_APP_HOME", home.toString());
+        process.environment().put("HICT_HOME", home.resolve("installed").toString());
+        try (var ephemeral = new java.net.ServerSocket(0)) {
+          process.environment().put("HICT_PORT", Integer.toString(ephemeral.getLocalPort()));
+        }
+        process.environment().put("HICT_LAUNCHER_CONFIG", home.resolve("launcher.properties").toString());
+        var child = process.start();
+        try {
+          assertTrue(child.waitFor(45, TimeUnit.SECONDS),
+            () -> "Headless layout pass exceeded 45 seconds at scale " + scale + " with theme " + theme);
+          assertEquals(0, child.exitValue(), Files.readString(output, StandardCharsets.UTF_8));
+        } finally {
+          if (child.isAlive()) child.destroyForcibly();
         }
       }
     }
@@ -343,69 +345,69 @@ final class LauncherLayoutTest {
     System.setErr(new java.io.PrintStream(System.err, true, StandardCharsets.UTF_8));
     try {
       SwingUtilities.invokeAndWait(() -> {
-        for (var theme : new Theme[]{Theme.LIGHT, Theme.DARK}) {
-          theme.apply();
-          if (System.getProperty("os.name").startsWith("Windows")) {
-            var font = new Font("Segoe UI", Font.PLAIN, 13);
-            assertEquals("Segoe UI", font.getFamily());
-            UIManager.put("defaultFont", new FontUIResource(font));
-          }
-          verifyContrast();
-          int[] fontSizes = {13, 18, 24};
-          for (var size : LauncherSizing.Size.values()) {
-            LauncherSizing.apply(size.factor());
-            assertEquals(fontSizes[size.ordinal()], UIManager.getFont("Label.font").getSize(),
-              "Launcher font size at " + size.label());
-            for (int[] workArea : WORK_AREAS) {
-              for (State state : State.values()) {
-                double systemScale = Double.parseDouble(args[1]);
-                var cap = new Dimension((int) (workArea[0] * .9 / systemScale), (int) (workArea[1] * .9 / systemScale));
-                float effective = size.factor();
-                JPanel main;
-                do {
-                  LauncherSizing.apply(effective);
-                  main = mainInState(state);
-                  main.setSize(Math.min(cap.width, LauncherSizing.em(LauncherSizing.mainContentWidth(size.factor()))),
-                    main.getPreferredSize().height);
-                  layOut(main);
-                  main.setSize(main.getWidth(), main.getPreferredSize().height);
-                  layOut(main);
-                  if (workArea[0] == 1366 && systemScale == 1.5 && state == State.RUNNING_WITH_UPDATE) {
-                    System.out.printf("Fit %s at %.2f with content height %d plus %d for decorations, limit %d%n",
-                      size, effective, main.getPreferredSize().height, LauncherSizing.em(1.9), cap.height);
-                  }
-                  if (main.getPreferredSize().height + LauncherSizing.em(1.9) <= cap.height) break;
-                  float smaller = LauncherSizing.smaller(effective);
-                  if (smaller == effective) {
-                    var actions = components(main, AbstractButton.class).stream().filter(AbstractButton::isVisible)
-                      .map(action -> action.getAccessibleContext().getAccessibleName() + " " + action.getBounds()).toList();
-                    throw new AssertionError("Compact launcher exceeds the working area in " + state + ": "
-                      + main.getSize() + " needs " + main.getPreferredSize() + " with " + cap + " available. " + actions);
-                  }
-                  effective = smaller;
-                } while (true);
-                if (size == LauncherSizing.Size.EXTRA_LARGE && systemScale == 1.5
-                    && workArea[0] == 1366 && state == State.RUNNING_WITH_UPDATE
-                    && Math.abs(effective - LauncherSizing.Size.LARGE.factor()) > .01) {
-                  throw new AssertionError("At 1366×768 and 150%, Extra large must fall back to Large. Got " + effective);
+        var theme = Theme.valueOf(args[2]);
+        theme.apply();
+        if (System.getProperty("os.name").startsWith("Windows")) {
+          var font = new Font("Segoe UI", Font.PLAIN, 13);
+          assertEquals("Segoe UI", font.getFamily());
+          UIManager.put("defaultFont", new FontUIResource(font));
+        }
+        verifyContrast();
+        int[] fontSizes = {13, 18, 24};
+        for (var size : LauncherSizing.Size.values()) {
+          LauncherSizing.apply(size.factor());
+          assertEquals(fontSizes[size.ordinal()], UIManager.getFont("Label.font").getSize(),
+            "Launcher font size at " + size.label());
+          for (int[] workArea : WORK_AREAS) {
+            for (State state : State.values()) {
+              double systemScale = Double.parseDouble(args[1]);
+              var cap = new Dimension((int) (workArea[0] * .9 / systemScale), (int) (workArea[1] * .9 / systemScale));
+              float effective = size.factor();
+              JPanel main;
+              do {
+                LauncherSizing.apply(effective);
+                main = mainInState(state);
+                main.setSize(Math.min(cap.width, LauncherSizing.em(LauncherSizing.mainContentWidth(size.factor()))),
+                  main.getPreferredSize().height);
+                layOut(main);
+                main.setSize(main.getWidth(), main.getPreferredSize().height);
+                layOut(main);
+                if (workArea[0] == 1366 && systemScale == 1.5 && state == State.RUNNING_WITH_UPDATE) {
+                  System.out.printf("Fit %s at %.2f with content height %d plus %d for decorations, limit %d%n",
+                    size, effective, main.getPreferredSize().height, LauncherSizing.em(1.9), cap.height);
                 }
-                verify(main);
-                verifyMain(main, state);
-                if (size == LauncherSizing.Size.LARGE && (systemScale == 1 || systemScale == 1.5) && workArea[0] == 1920
-                    && (state == State.STOPPED || state == State.RUNNING || state == State.INSTALLED_UP_TO_DATE || state == State.PORT_CONFLICT
-                        || state == State.AUTOSAVE_RECOVERY)) {
-                  capture(main, Path.of(args[0], "main-" + theme.name().toLowerCase(java.util.Locale.ROOT)
-                    + "-" + (int) (systemScale * 100) + "-" + state.name().toLowerCase(java.util.Locale.ROOT) + ".png"));
+                if (main.getPreferredSize().height + LauncherSizing.em(1.9) <= cap.height) break;
+                float smaller = LauncherSizing.smaller(effective);
+                if (smaller == effective) {
+                  var actions = components(main, AbstractButton.class).stream().filter(AbstractButton::isVisible)
+                    .map(action -> action.getAccessibleContext().getAccessibleName() + " " + action.getBounds()).toList();
+                  throw new AssertionError("Compact launcher exceeds the working area in " + state + ": "
+                    + main.getSize() + " needs " + main.getPreferredSize() + " with " + cap + " available. " + actions);
                 }
-                System.out.printf("%s %s %s %sx%s %.2f %dx%d%n", theme, size, state, workArea[0], workArea[1],
-                  systemScale, main.getWidth(), main.getHeight());
+                effective = smaller;
+              } while (true);
+              if (size == LauncherSizing.Size.EXTRA_LARGE && systemScale == 1.5
+                  && workArea[0] == 1366 && state == State.RUNNING_WITH_UPDATE
+                  && Math.abs(effective - LauncherSizing.Size.LARGE.factor()) > .01) {
+                throw new AssertionError("At 1366×768 and 150%, Extra large must fall back to Large. Got " + effective);
               }
-              LauncherSizing.apply(size.factor());
-              checkSettings(Path.of(args[0]), theme, size, workArea, Double.parseDouble(args[1]));
-              checkUpdateProgress(Path.of(args[0]), theme, size, workArea, Double.parseDouble(args[1]));
+              verify(main);
+              verifyMain(main, state);
+              if (size == LauncherSizing.Size.LARGE && (systemScale == 1 || systemScale == 1.5) && workArea[0] == 1920
+                  && (state == State.STOPPED || state == State.RUNNING || state == State.INSTALLED_UP_TO_DATE || state == State.PORT_CONFLICT
+                      || state == State.AUTOSAVE_RECOVERY)) {
+                capture(main, Path.of(args[0], "main-" + theme.name().toLowerCase(java.util.Locale.ROOT)
+                  + "-" + (int) (systemScale * 100) + "-" + state.name().toLowerCase(java.util.Locale.ROOT) + ".png"));
+              }
+              System.out.printf("%s %s %s %sx%s %.2f %dx%d%n", theme, size, state, workArea[0], workArea[1],
+                systemScale, main.getWidth(), main.getHeight());
             }
+            LauncherSizing.apply(size.factor());
+            checkSettings(Path.of(args[0]), theme, size, workArea, Double.parseDouble(args[1]));
+            checkUpdateProgress(Path.of(args[0]), theme, size, workArea, Double.parseDouble(args[1]));
           }
         }
+        if (theme != Theme.LIGHT) return;
         Theme.LIGHT.apply();
         LauncherSizing.apply(LauncherSizing.Size.LARGE.factor());
         var launcher = new HictLauncherGui.LauncherWindow(new CountDownLatch(1));
