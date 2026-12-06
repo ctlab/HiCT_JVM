@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove and replace optional FASTA, assembly and track files in Open with options using the keyboard or mouse.
+
 - Cache ruler dimensions between workspace resizes to avoid synchronous layout reads during map navigation.
 
 - Explain when hictk is unavailable during wizard conversion and check pipeline keyboard navigation after the controls finish loading.

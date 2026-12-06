@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+from shutil import copyfile
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -25,11 +26,14 @@ def synthetic_files(data):
         file.attrs["format-version"] = 2
     files = {
         "wizard.fa": ">one\n" + "ACGT" * 80 + "\n",
+        "wizard-replaced.fa": ">one\n" + "TGCA" * 80 + "\n",
+        "wizard-secondary.fa": ">one\n" + "AGCT" * 80 + "\n",
         "wizard-bad.agp": "test\t1\t100\t1\tW\tone\t1\t100\t+\n"
                           "test\t101\t110\t2\tN\tcontig\t10\tno\tna\n",
         "wizard-valid.agp": "test\t1\t320\t1\tW\tone\t1\t320\t+\n",
         "wizard-interrupted.bed": "one\t10\t20\tInterrupted\n",
         "wizard-good.bedGraph": "one\t20\t30\t2.5\n",
+        "wizard-replaced.bed": "one\t30\t40\tRemoved\n",
         "wizard-unsupported.bedpe": "one\t10\t20\tone\t20\t30\n",
     }
     for filename, content in files.items():
@@ -99,6 +103,32 @@ def main():
             expect(summary).to_be_visible(timeout=720000)
             return summary
 
+        def replace_file(wizard, label, title, old, new):
+            field = wizard.get_by_role("textbox", name=label, exact=True)
+            browse = field.locator("..").get_by_role("button", name="Browse…", exact=True)
+            remove = wizard.get_by_role("button", name="Remove " + label, exact=True)
+            browse.click()
+            choose(title, old)
+            expect(field).to_have_value(old)
+            expect(remove).to_have_attribute("title", "Don't use this file")
+            browse.focus()
+            page.keyboard.press("Tab")
+            expect(remove).to_be_focused()
+            page.keyboard.press("Space")
+            expect(remove).to_have_count(0)
+            expect(field).not_to_have_value(old)
+            expect(browse).to_be_focused()
+            page.keyboard.press("Enter")
+            choose(title, new)
+            expect(field).to_have_value(new)
+
+        def select_tracks(wizard, filenames):
+            wizard.get_by_role("button", name="Add tracks…", exact=True).click()
+            picker = page.get_by_role("dialog", name="Select 1D track files", exact=True)
+            for filename in filenames:
+                picker.get_by_role("checkbox", name="Select " + filename, exact=True).check()
+            picker.get_by_role("button", name="Add selected", exact=True).click()
+
         def check_outcome(summary, outcome, status):
             row = summary.locator(f'[data-outcome="{outcome}"]')
             expect(row).to_have_attribute("data-status", status)
@@ -128,16 +158,26 @@ def main():
             page.wait_for_function("window.__hictBenchmark")
             wizard = open_wizard()
             wizard.get_by_role("button", name="Next", exact=True).click()
-            wizard.get_by_role("button", name="Browse…", exact=True).nth(0).click()
-            choose("Select primary FASTA", fasta)
-            wizard.get_by_role("button", name="Browse…", exact=True).nth(1).click()
-            choose("Select primary assembly file", bad_agp)
+            if args.matrix:
+                wizard.get_by_role("button", name="Browse…", exact=True).nth(0).click()
+                choose("Select primary FASTA", fasta)
+                wizard.get_by_role("button", name="Browse…", exact=True).nth(1).click()
+                choose("Select primary assembly file", bad_agp)
+            else:
+                replace_file(wizard, "primary FASTA", "Select primary FASTA", "wizard-replaced.fa", fasta)
+                replace_file(wizard, "primary assembly", "Select primary assembly file", "wizard-valid.agp", bad_agp)
             wizard.get_by_role("button", name="Advanced: display mode · conversion · tracks · visualization").click()
-            wizard.get_by_role("button", name="Add tracks…", exact=True).click()
-            picker = page.get_by_role("dialog", name="Select 1D track files", exact=True)
-            for filename in [*tracks, bedpe]:
-                picker.get_by_role("checkbox", name=re.compile("^Select " + re.escape(filename) + "$")).check()
-            picker.get_by_role("button", name="Add selected", exact=True).click()
+            if not args.matrix:
+                old_track = "wizard-replaced.bed"
+                select_tracks(wizard, [old_track, bedpe])
+                for filename in [old_track, bedpe]:
+                    remove = wizard.get_by_role("button", name="Remove " + filename, exact=True)
+                    expect(remove).to_have_attribute("title", "Don't use this file")
+                    remove.focus()
+                    page.keyboard.press("Space")
+                    expect(remove).to_have_count(0)
+                    expect(wizard.get_by_role("button", name="Add tracks…", exact=True)).to_be_focused()
+            select_tracks(wizard, [*tracks, bedpe])
             expect(wizard.get_by_text("BEDPE loops aren't supported yet; this file will be skipped", exact=False).first).to_be_visible()
             assert not requests, requests
             if not args.matrix:
@@ -170,6 +210,14 @@ def main():
             assert all(request["conversionExists"] for request in requests[1:]), requests
             assert not any(request["payload"].get("filename") == bedpe for request in requests), requests
             assert active_tracks() == set(tracks if args.matrix else tracks[1:])
+            if not args.matrix:
+                assert [request["payload"]["fastaFilename"] for request in requests
+                        if request["path"] == "/link_fasta"] == [fasta], requests
+                assert [request["payload"]["agpFilename"] for request in requests
+                        if request["path"] == "/load_agp"] == [bad_agp], requests
+                assert sorted(request["payload"]["filename"] for request in requests
+                              if request["path"] == "/tracks/open") == sorted(tracks), requests
+                report["checks"].append("Only final primary FASTA, assembly and tracks are sent after keyboard removal")
             summary.screenshot(path=output / "wizard-summary.png")
             report["checks"].append("Published conversion before any optional steps; reported AGP and BEDPE and opened healthy tracks")
 
@@ -214,6 +262,29 @@ def main():
             assert converted.stat().st_mtime_ns == previous.st_mtime_ns
             summary.get_by_role("button", name="Done", exact=True).click()
             report["checks"].append("Wizard offers dated reuse and opens the same final map without starting a second conversion")
+
+            if not args.matrix:
+                secondary_map = "wizard-secondary.hict.hdf5"
+                copyfile(converted, data / secondary_map)
+                wizard = open_wizard()
+                replace_file(wizard, "second map", "Select secondary matrix source", converted.name, secondary_map)
+                wizard.get_by_role("button", name="Next", exact=True).click()
+                replace_file(wizard, "secondary FASTA", "Select secondary FASTA", fasta, "wizard-secondary.fa")
+                replace_file(wizard, "secondary assembly", "Select secondary assembly file", bad_agp, "wizard-valid.agp")
+                wizard.get_by_role("button", name=re.compile("^Secondary controls overlay")).click()
+                wizard.screenshot(path=output / "wizard-optional-files.png")
+                wizard.get_by_role("button", name="Next", exact=True).click()
+                start = len(requests)
+                summary = open_map(wizard)
+                check_outcome(summary, "secondary-fasta", "succeeded")
+                check_outcome(summary, "secondary-agp", "succeeded")
+                optional_requests = [(event["path"], event["payload"]) for event in requests[start:]]
+                assert optional_requests == [
+                    ("/link_fasta", {"fastaFilename": "wizard-secondary.fa", "allowMismatch": True, "source": "SECONDARY"}),
+                    ("/load_agp", {"agpFilename": "wizard-valid.agp", "source": "SECONDARY"}),
+                ], optional_requests
+                summary.get_by_role("button", name="Done", exact=True).click()
+                report["checks"].append("Only final secondary FASTA and assembly are sent after keyboard removal")
             report["status"] = "passed"
         except BaseException:
             page.screenshot(path=output / "failure.png")

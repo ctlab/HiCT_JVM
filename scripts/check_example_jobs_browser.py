@@ -1178,7 +1178,7 @@ def main():
                         while len(held_track_probes) < 2:
                             assert time.monotonic() < deadline
                             page.wait_for_timeout(25)
-                        wizard.get_by_role("button", name="Remove", exact=True).click()
+                        wizard.get_by_role("button", name="Remove annotations.bed", exact=True).click()
                         for route, response in held_track_probes:
                             route.fulfill(response=response)
                         held_track_probes.clear()
