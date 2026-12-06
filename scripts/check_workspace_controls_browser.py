@@ -107,6 +107,30 @@ def main():
             before_modes = view()
             ruler = page.locator("#ruler-mode-button")
             assert ruler.inner_text().strip() == "Ruler: Global"
+            repeated_paints = page.evaluate("""async () => {
+                await document.fonts.ready;
+                const manager = window.__hictBenchmark.manager().viewAndLayersManager;
+                const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+                manager.scheduleRulerRender();
+                await nextFrame();
+                await nextFrame();
+                const original = CanvasRenderingContext2D.prototype.clearRect;
+                let paints = 0;
+                CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+                    if (this.canvas.closest('#horizontal-ruler-div, #vertical-ruler-div')) paints++;
+                    return original.apply(this, args);
+                };
+                try {
+                    for (let repeat = 0; repeat < 3; repeat++) {
+                        manager.scheduleRulerRender();
+                        await nextFrame();
+                    }
+                    return paints;
+                } finally {
+                    CanvasRenderingContext2D.prototype.clearRect = original;
+                }
+            }""")
+            assert repeated_paints == 0, f"Unchanged ruler canvases painted {repeated_paints} times"
             for mode, label in (("contig", "In contig"), ("scaffold", "In scaffold"), ("global", "Global")):
                 ruler.click()
                 check.settle()

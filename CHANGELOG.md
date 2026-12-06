@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Avoid repainting unchanged map rulers during navigation and verify figure export after the fresh capture completes.
+
 - Skip damaged BAM blocks, show the affected range, and keep healthy coverage available on both sides when the index provides a safe restart point.
 
 - Prepare saved coverage tracks on session restore, preserve the map's selected weights, and verify wizard recovery from a killed track worker.

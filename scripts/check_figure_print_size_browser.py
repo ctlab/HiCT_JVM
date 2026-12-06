@@ -226,7 +226,9 @@ def main():
                     assert len(physical) == 1
                     x, y, unit = struct.unpack(">IIB", physical[0])
                     assert unit == 1 and x == y
-                    assert abs(dimensions[0] * 1000 / x - mm) < 0.005
+                    # PNG stores an integer density. Check the nearest value
+                    # directly because its width error depends on the image.
+                    assert x == (dimensions[0] * 2000 + mm) // (2 * mm)
                     assert (
                         len(
                             [
@@ -414,7 +416,11 @@ def main():
                 assert metadata(legend_png)["layerLegend"] == metadata(legend_svg)["layerLegend"]
                 legend_toggle.uncheck()
                 dialog.get_by_role("button", name="Update preview", exact=True).click()
-                expect(dialog.locator("#export-svg-button")).to_be_enabled()
+                # Updating an open preview can wait for a fresh two-layer render.
+                # Give the capture its own 60-second render budget to finish.
+                expect(dialog.locator("#export-svg-button")).to_be_enabled(
+                    timeout=65_000
+                )
                 no_legend_svg = save("figure-without-layer-legend", "svg")
                 no_legend_png = save("figure-without-layer-legend", "png")
                 assert ET.parse(no_legend_svg).getroot().find(".//*[@id='hict-layer-legend']") is None
