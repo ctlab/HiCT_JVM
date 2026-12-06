@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import errno
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -18,7 +19,9 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 import zipfile
 
@@ -46,6 +49,19 @@ def openssl(*args):
     return subprocess.run([config.openssl, *map(str, args)], check=True, capture_output=True).stdout
 
 
+def detach_macos_test_volume(mount):
+    command = ["hdiutil", "detach", mount]
+    for delay in (1, 2, 4, 8):
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        if result.returncode != errno.EBUSY:
+            result.check_returncode()
+            return
+        print(f"Test volume is busy. Retrying detach in {delay} s. {result.stderr.strip()}",
+              file=sys.stderr, flush=True)
+        time.sleep(delay)
+    subprocess.run(command, check=True, timeout=60)
+
+
 @contextmanager
 def small_volume(work):
     """Mount a disposable small filesystem on a hosted runner."""
@@ -71,20 +87,46 @@ def small_volume(work):
     else:
         mount = work / "space-test"
         mount.mkdir()
-        if sys.platform == "darwin":
+        macos = sys.platform == "darwin"
+        if macos:
             image = work / "space-test.dmg"
             subprocess.run(["hdiutil", "create", "-size", "16m", "-fs", "HFS+", "-volname", "HiCT Space Check", image],
                            check=True, capture_output=True)
             subprocess.run(["hdiutil", "attach", "-nobrowse", "-mountpoint", mount, image],
                            check=True, capture_output=True)
-            unmount = ["hdiutil", "detach", mount]
         else:
             subprocess.run(["sudo", "-n", "mount", "-t", "tmpfs", "-o", "size=8m,mode=1777", "tmpfs", mount], check=True)
-            unmount = ["sudo", "-n", "umount", mount]
         try:
             yield mount
         finally:
-            subprocess.run(unmount, check=True, timeout=60)
+            if macos:
+                detach_macos_test_volume(mount)
+            else:
+                subprocess.run(["sudo", "-n", "umount", mount], check=True, timeout=60)
+
+
+class MacosTestVolumeCleanup(unittest.TestCase):
+    def test_retries_a_busy_detach(self):
+        mount = Path("space-test")
+        command = ["hdiutil", "detach", mount]
+        busy = subprocess.CompletedProcess(command, errno.EBUSY, stderr="Resource busy")
+        success = subprocess.CompletedProcess(command, 0)
+        with patch.object(subprocess, "run", side_effect=[busy, success]) as run, \
+             patch.object(time, "sleep") as sleep:
+            detach_macos_test_volume(mount)
+        self.assertEqual(run.call_count, 2)
+        self.assertTrue(all(call.args[0] == command for call in run.call_args_list))
+        sleep.assert_called_once_with(1)
+
+    def test_other_detach_errors_are_reported_immediately(self):
+        failed = subprocess.CompletedProcess(["hdiutil", "detach"], 1, stderr="Invalid mount")
+        with patch.object(subprocess, "run", return_value=failed) as run, \
+             patch.object(time, "sleep") as sleep:
+            with self.assertRaises(subprocess.CalledProcessError) as rejection:
+                detach_macos_test_volume(Path("space-test"))
+        self.assertEqual(rejection.exception.stderr, "Invalid mount")
+        run.assert_called_once()
+        sleep.assert_not_called()
 
 
 class Mirror:

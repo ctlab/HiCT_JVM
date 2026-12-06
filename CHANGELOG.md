@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry detaching a busy temporary disk in the macOS installer check.
+
 - Check that the example wizard's accessible remove label uses the selected track's name.
 
 - Remove and replace optional FASTA, assembly and track files in Open with options using the keyboard or mouse.
