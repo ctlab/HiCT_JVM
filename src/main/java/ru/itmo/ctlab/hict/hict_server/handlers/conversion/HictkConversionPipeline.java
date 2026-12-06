@@ -222,43 +222,18 @@ public final class HictkConversionPipeline {
         "Generated .mcool pyramid at " + mcoolOutputPath.getFileName() + " with " + generatedResolutions.size() + " resolution(s)"
       );
 
-      final var balanceStage = stagePlan.get(3);
-      emitStage(logger, stagePlan, balanceStage.id(), 0.0d, "Balancing " + generatedResolutions.size() + " resolution(s)");
-      for (int i = 0; i < generatedResolutions.size(); i++) {
-        checkCancelled(cancellationRequested);
-        final var resolution = generatedResolutions.get(i);
-        final var localProgress = i / (double) generatedResolutions.size();
-        emitStage(logger, stagePlan, balanceStage.id(), localProgress, "Balancing resolution " + resolution);
-        runStreamingCommand(
-          List.of(
-            toolchain.hictkCommand().toString(),
-            "balance",
-            "ice",
-            "--threads",
-            Integer.toString(normalizeParallelism(options.parallelism())),
-            "--tmpdir",
-            tmpDirectory.toString(),
-            "--ignore-diags",
-            "2",
-            mcoolOutputPath + "::/resolutions/" + resolution
-          ),
-          tmpDirectory,
-          logger,
-          logger::accept,
-          processSink,
-          cancellationRequested
-        );
-        emitStage(
-          logger,
-          stagePlan,
-          balanceStage.id(),
-          (i + 1) / (double) generatedResolutions.size(),
-          "Balanced resolution " + resolution
-        );
-      }
-
       if (direction == ConversionDirection.HIC_TO_MCOOL) {
+        balanceExportedCoolerResolutions(
+          mcoolOutputPath, generatedResolutions, toolchain, tmpDirectory, stagePlan,
+          logger, processSink, cancellationRequested, normalizeParallelism(options.parallelism())
+        );
         return;
+      }
+      if (options.balanceInputCoolers()) {
+        balanceMissingCoolerWeights(mcoolOutputPath, generatedResolutions, toolchain,
+          tmpDirectory, stagePlan, logger, processSink, cancellationRequested, options);
+      } else {
+        emitStage(logger, stagePlan, "balance", 1.0d, "Generated Cooler balancing disabled");
       }
 
       final var importStage = stagePlan.get(4);
@@ -391,31 +366,11 @@ public final class HictkConversionPipeline {
       final var generatedResolutions = readMetadata(mcoolOutputPath, toolchain, processSink, cancellationRequested).resolutions();
       emitStage(logger, stagePlan, "zoomify", 1.0d, "Generated " + generatedResolutions.size() + " .mcool resolution(s)");
 
-      emitStage(logger, stagePlan, "balance", 0.0d, "Balancing " + generatedResolutions.size() + " resolution(s)");
-      for (int i = 0; i < generatedResolutions.size(); i++) {
-        checkCancelled(cancellationRequested);
-        final var resolution = generatedResolutions.get(i);
-        emitStage(logger, stagePlan, "balance", i / (double) generatedResolutions.size(), "Balancing resolution " + resolution);
-        runStreamingCommand(
-          List.of(
-            Objects.requireNonNull(toolchain.hictkCommand()).toString(),
-            "balance",
-            "ice",
-            "--threads",
-            Integer.toString(normalizeParallelism(options.parallelism())),
-            "--tmpdir",
-            tmpDirectory.toString(),
-            "--ignore-diags",
-            "2",
-            mcoolOutputPath + "::/resolutions/" + resolution
-          ),
-          tmpDirectory,
-          logger,
-          logger::accept,
-          processSink,
-          cancellationRequested
-        );
-        emitStage(logger, stagePlan, "balance", (i + 1) / (double) generatedResolutions.size(), "Balanced resolution " + resolution);
+      if (options.balanceInputCoolers()) {
+        balanceMissingCoolerWeights(mcoolOutputPath, generatedResolutions, toolchain,
+          tmpDirectory, stagePlan, logger, processSink, cancellationRequested, options);
+      } else {
+        emitStage(logger, stagePlan, "balance", 1.0d, "Generated Cooler balancing disabled");
       }
 
       emitStage(logger, stagePlan, "import_hict", 0.0d, "Importing generated .mcool into HiCT");
@@ -784,6 +739,23 @@ public final class HictkConversionPipeline {
     return (single ? "" : "/resolutions/" + resolution) + "/bins/weight";
   }
 
+  private void balanceExportedCoolerResolutions(Path coolerPath, List<Long> resolutions,
+      ExternalToolchainManager.ResolvedToolchain toolchain, Path work, List<StageDefinition> stages,
+      Consumer<String> logger, Consumer<Process> processSink, BooleanSupplier cancelled, int threads) throws Exception {
+    emitStage(logger, stages, "balance", 0.0d, "Balancing " + resolutions.size() + " resolution(s)");
+    for (int i = 0; i < resolutions.size(); i++) {
+      checkCancelled(cancelled);
+      final long resolution = resolutions.get(i);
+      emitStage(logger, stages, "balance", i / (double) resolutions.size(), "Balancing resolution " + resolution);
+      runStreamingCommand(
+        List.of(toolchain.hictkCommand().toString(), "balance", "ice", "--threads", Integer.toString(threads),
+          "--tmpdir", work.toString(), "--ignore-diags", "2", coolerUriForResolution(coolerPath, resolution)),
+        work, logger, logger, processSink, cancelled
+      );
+      emitStage(logger, stages, "balance", (i + 1) / (double) resolutions.size(), "Balanced resolution " + resolution);
+    }
+  }
+
   static boolean hasUsableCoolerWeights(IHDF5Reader reader, String path) {
     final long count = reader.object().getDataSetInformation(path).getDimensions()[0];
     for (long offset = 0; offset < count; offset += 65536) {
@@ -840,7 +812,8 @@ public final class HictkConversionPipeline {
           processSink,
           cancellationRequested
         );
-      } catch (IllegalStateException balanceFailure) {
+      } catch (IOException | IllegalStateException balanceFailure) {
+        checkCancelled(cancellationRequested);
         logger.accept("WARNING: hictk balance failed for resolution " + resolution + "; keeping unbalanced pixels. " + balanceFailure.getMessage());
       }
       emitStage(logger, stagePlan, "balance", (i + 1) / (double) resolutions.size(), "Processed balance for resolution " + resolution);
@@ -906,7 +879,8 @@ public final class HictkConversionPipeline {
             try {
               runners.run(command, job.file().getParent(), logger, threadsPerProcess);
               return true;
-            } catch (IllegalStateException failure) {
+            } catch (IOException | IllegalStateException failure) {
+              checkCancelled(runners::stopped);
               if (export) {
                 throw failure;
               }

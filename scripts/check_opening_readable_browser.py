@@ -104,6 +104,9 @@ def main():
                 nxt.click()
                 page.wait_for_timeout(500)
             wait_for_map()
+            page.get_by_role("dialog", name="Map opened", exact=True).get_by_role(
+                "button", name="Done", exact=True
+            ).click(timeout=120000)
 
         def open_attach(fixture):
             post('/open', {'filename': fixture})

@@ -1203,6 +1203,8 @@ def main():
                         finish = wizard.get_by_role("button", name="Open map", exact=True)
                         expect(finish).to_be_enabled()
                         finish.click()
+                        summary = page.get_by_role("dialog", name="Map opened", exact=True)
+                        summary.get_by_role("button", name="Done", exact=True).click(timeout=90000)
                         expect(wizard).to_have_count(0, timeout=90000)
                         await_file("wizard")
                         check.settle()

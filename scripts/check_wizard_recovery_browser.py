@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Open a converted map with independent optional-file failures and retry in place."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+
+from playwright.sync_api import expect, sync_playwright
+
+from sequence_browser_harness import BrowserCheck, configure_test_api
+
+
+def synthetic_files(data):
+    import cooler
+    import h5py
+    import pandas as pd
+
+    matrix = "wizard-source.mcool"
+    bins = pd.DataFrame({"chrom": ["one"] * 32, "start": range(0, 320, 10), "end": range(10, 321, 10)})
+    pixels = pd.DataFrame({"bin1_id": range(32), "bin2_id": range(32), "count": [5] * 32})
+    cooler.create_cooler(str(data / matrix) + "::resolutions/10", bins, pixels, ordered=True)
+    with h5py.File(data / matrix, "r+") as file:
+        file.attrs["format"] = "HDF5::MCOOL"
+        file.attrs["format-version"] = 2
+    files = {
+        "wizard.fa": ">one\n" + "ACGT" * 80 + "\n",
+        "wizard-bad.agp": "test\t1\t100\t1\tW\tone\t1\t100\t+\n"
+                          "test\t101\t110\t2\tN\tcontig\t10\tno\tna\n",
+        "wizard-valid.agp": "test\t1\t320\t1\tW\tone\t1\t320\t+\n",
+        "wizard-interrupted.bed": "one\t10\t20\tInterrupted\n",
+        "wizard-good.bedGraph": "one\t20\t30\t2.5\n",
+        "wizard-unsupported.bedpe": "one\t10\t20\tone\t20\t30\n",
+    }
+    for filename, content in files.items():
+        (data / filename).write_text(content, encoding="utf-8")
+    return matrix, "wizard.fa", "wizard-bad.agp", [
+        "wizard-interrupted.bed", "wizard-good.bedGraph",
+    ], "wizard-unsupported.bedpe"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("api", "url", "data-dir", "output"):
+        parser.add_argument("--" + key, required=True)
+    parser.add_argument("--matrix")
+    parser.add_argument("--fasta")
+    parser.add_argument("--agp")
+    parser.add_argument("--tracks", nargs="+")
+    parser.add_argument("--bedpe")
+    args = parser.parse_args()
+    data = Path(args.data_dir).absolute()
+    assert data == data.resolve() and data.is_relative_to("/tmp"), data
+    output = Path(args.output)
+    output.mkdir(parents=True, exist_ok=True)
+    if args.matrix:
+        matrix, fasta, bad_agp, tracks, bedpe = args.matrix, args.fasta, args.agp, args.tracks, args.bedpe
+    else:
+        matrix, fasta, bad_agp, tracks, bedpe = synthetic_files(data)
+    for filename in (matrix, fasta, bad_agp, *tracks, bedpe):
+        path = data / filename
+        assert path.parent == data and path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+    converted = (data / matrix).with_suffix(".hict.hdf5")
+    assert not converted.exists(), converted
+    report = {"source": matrix, "tracks": tracks, "checks": [], "requests": [], "status": "failed"}
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        page.set_default_timeout(30000)
+        page.add_init_script("window.__HICT_BENCHMARK_ENABLED__=true")
+        configure_test_api(page, args.api)
+        check = BrowserCheck(page, output)
+        requests = report["requests"]
+
+        def capture(request):
+            path = request.url.removeprefix(args.api)
+            if request.method == "POST" and path in ("/convert/jobs", "/link_fasta", "/load_agp", "/tracks/open"):
+                requests.append({"path": path, "payload": request.post_data_json, "conversionExists": converted.is_file()})
+
+        page.on("request", capture)
+
+        def choose(title, filename):
+            picker = page.get_by_role("dialog", name=title, exact=True)
+            picker.locator(".file-name-cell").get_by_text(filename, exact=True).dblclick()
+
+        def open_wizard():
+            check.menu("File", "Open with options…")
+            wizard = page.get_by_role("dialog", name="Open with options", exact=True)
+            wizard.get_by_role("button", name="Browse…", exact=True).first.click()
+            choose("Select primary matrix source", matrix)
+            return wizard
+
+        def open_map(wizard, *, discard_applied_layout=False):
+            wizard.get_by_role("button", name="Open map", exact=True).click()
+            if discard_applied_layout:
+                page.get_by_role("button", name="Discard edits", exact=True).click()
+            summary = page.get_by_role("dialog", name="Map opened", exact=True)
+            expect(summary).to_be_visible(timeout=720000)
+            return summary
+
+        def check_outcome(summary, outcome, status):
+            row = summary.locator(f'[data-outcome="{outcome}"]')
+            expect(row).to_have_attribute("data-status", status)
+            return row
+
+        def active_tracks():
+            return set(page.evaluate(
+                "()=>window.__hictBenchmark.manager().linearTrackManager.getTracksSnapshot().map(t=>t.sourceFile)"
+            ))
+
+        def interrupt_track(route):
+            if route.request.method != "POST" or route.request.post_data_json["filename"] != tracks[0]:
+                route.continue_()
+                return
+            route.fulfill(status=503, json={"error": "Track preparation stopped before the track could be opened."},
+                          headers={"Access-Control-Allow-Origin": "*"})
+
+        def unreadable_fasta(route):
+            if route.request.method == "POST":
+                route.fulfill(status=400, json={"error": "The FASTA index could not be read."},
+                              headers={"Access-Control-Allow-Origin": "*"})
+            else:
+                route.continue_()
+
+        try:
+            page.goto(args.url)
+            page.wait_for_function("window.__hictBenchmark")
+            wizard = open_wizard()
+            wizard.get_by_role("button", name="Next", exact=True).click()
+            wizard.get_by_role("button", name="Browse…", exact=True).nth(0).click()
+            choose("Select primary FASTA", fasta)
+            wizard.get_by_role("button", name="Browse…", exact=True).nth(1).click()
+            choose("Select primary assembly file", bad_agp)
+            wizard.get_by_role("button", name="Advanced: display mode · conversion · tracks · visualization").click()
+            wizard.get_by_role("button", name="Add tracks…", exact=True).click()
+            picker = page.get_by_role("dialog", name="Select 1D track files", exact=True)
+            for filename in [*tracks, bedpe]:
+                picker.get_by_role("checkbox", name=re.compile("^Select " + re.escape(filename) + "$")).check()
+            picker.get_by_role("button", name="Add selected", exact=True).click()
+            expect(wizard.get_by_text("BEDPE loops aren't supported yet; this file will be skipped", exact=False).first).to_be_visible()
+            assert not requests, requests
+            if not args.matrix:
+                page.route("**/tracks/open", interrupt_track)
+
+            summary = open_map(wizard)
+            check_outcome(summary, "primary-conversion", "succeeded")
+            check_outcome(summary, "primary-fasta", "succeeded")
+            if not args.matrix:
+                weights = check_outcome(summary, "primary-conversion-weights", "failed")
+                expect(weights).to_contain_text("The map was saved, and those resolutions show raw contacts.")
+            agp = check_outcome(summary, "primary-agp", "failed")
+            expect(agp).to_contain_text("The gap length on line 2 must be a positive whole number.")
+            check_outcome(summary, "track-skipped-0", "skipped")
+            for filename in tracks:
+                row = summary.locator('[data-outcome^="track-file-"]').filter(has_text=filename)
+                expect(row).to_have_attribute("data-status", "failed" if filename == tracks[0] and not args.matrix else "succeeded")
+
+            assert converted.stat().st_size > 0
+            assert requests[0]["path"] == "/convert/jobs" and not requests[0]["payload"].get("assemblyFilename"), requests
+            assert all(request["conversionExists"] for request in requests[1:]), requests
+            assert not any(request["payload"].get("filename") == bedpe for request in requests), requests
+            assert active_tracks() == set(tracks if args.matrix else tracks[1:])
+            summary.screenshot(path=output / "wizard-summary.png")
+            report["checks"].append("Published conversion before any optional steps; reported AGP and BEDPE and opened healthy tracks")
+
+            agp.get_by_role("button", name="Retry", exact=True).click()
+            expect(agp).to_have_attribute("data-status", "failed")
+            if args.matrix:
+                agp.get_by_role("button", name="Skip", exact=True).click()
+                expect(agp).to_have_attribute("data-status", "skipped")
+            else:
+                agp.get_by_role("button", name="Choose another file…", exact=True).click()
+                choose("Select primary assembly file", "wizard-valid.agp")
+                expect(agp).to_have_attribute("data-status", "succeeded")
+                page.unroute("**/tracks/open", interrupt_track)
+                interrupted = summary.locator('[data-outcome^="track-file-"]').filter(has_text=tracks[0])
+                interrupted.get_by_role("button", name="Retry", exact=True).click()
+                expect(interrupted).to_have_attribute("data-status", "succeeded")
+                assert active_tracks() == set(tracks)
+                report["checks"].append("Simulated interrupted track request leaves the other track live; retry and replacing the AGP work")
+
+            summary.get_by_role("button", name="Done", exact=True).click()
+            previous = converted.stat()
+            wizard = open_wizard()
+            reuse = wizard.get_by_role("radio", name=re.compile("^Use the converted map from "))
+            expect(reuse).to_be_checked()
+            wizard.screenshot(path=output / "wizard-reuse.png")
+            wizard.get_by_role("button", name="Next", exact=True).click()
+            if not args.matrix:
+                wizard.get_by_role("button", name="Browse…", exact=True).first.click()
+                choose("Select primary FASTA", fasta)
+                page.route("**/link_fasta", unreadable_fasta)
+            wizard.get_by_role("button", name="Next", exact=True).click()
+            summary = open_map(wizard, discard_applied_layout=not args.matrix)
+            expect(check_outcome(summary, "primary-conversion", "succeeded")).to_contain_text("Reused the converted map")
+            if not args.matrix:
+                failed_fasta = check_outcome(summary, "primary-fasta", "failed")
+                expect(failed_fasta).to_contain_text("The FASTA index could not be read.")
+                page.unroute("**/link_fasta", unreadable_fasta)
+                failed_fasta.get_by_role("button", name="Retry", exact=True).click()
+                expect(failed_fasta).to_have_attribute("data-status", "succeeded")
+                report["checks"].append("An unreadable FASTA leaves the reopened map active and can be retried")
+            assert sum(event["path"] == "/convert/jobs" for event in requests) == 1, requests
+            assert converted.stat().st_mtime_ns == previous.st_mtime_ns
+            summary.get_by_role("button", name="Done", exact=True).click()
+            report["checks"].append("Wizard offers dated reuse and opens the same final map without starting a second conversion")
+            report["status"] = "passed"
+        except BaseException:
+            page.screenshot(path=output / "failure.png")
+            raise
+        finally:
+            (output / "results.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

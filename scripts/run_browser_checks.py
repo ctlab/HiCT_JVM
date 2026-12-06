@@ -54,6 +54,7 @@ def main():
         "check_error_feedback_browser.py": ["--file", "structural.hict.hdf5"],
         "check_sqrt_zoom_fit_browser.py": ["--files", "structural.hict.hdf5"],
         "check_batch_conversion_browser.py": [],
+        "check_wizard_recovery_browser.py": [],
         "check_builtin_presets_browser.py": ["--webui-source", str(args.webui_source.resolve())],
     }
     attached = {
@@ -121,7 +122,8 @@ def main():
                                     "--api", server.url, "--output", str(out / "screens"), *options]
                                 if name in ("check_batch_conversion_browser.py", "check_layers_after_reverse_browser.py",
                                             "check_layer_colours_browser.py", "check_layer_pipeline_browser.py",
-                                            "check_layer_rows_browser.py", "check_region_analysis_browser.py"):
+                                            "check_layer_rows_browser.py", "check_region_analysis_browser.py",
+                                            "check_wizard_recovery_browser.py"):
                                     command += ["--data-dir", str(data)]
                                 if name == "check_idle_coverage_browser.py" and sys.platform == "linux":
                                     command += ["--server-pid", str(server.process.pid)]

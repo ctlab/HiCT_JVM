@@ -174,7 +174,15 @@ public class AGPProcessor {
             );
           }
           case GAP_WITH_SPECIFIED_SIZE, GAP_OF_UNKNOWN_SIZE -> {
-            final var gapLength = parseAgpNumber(row.get(5), rowNumber, Long::parseLong);
+            final long gapLength;
+            try {
+              gapLength = Long.parseLong(row.get(5));
+            } catch (NumberFormatException invalid) {
+              throw new IllegalArgumentException("The gap length on line " + rowNumber + " must be a positive whole number.");
+            }
+            if (gapLength <= 0) {
+              throw new IllegalArgumentException("The gap length on line " + rowNumber + " must be a positive whole number.");
+            }
             final var gapType = switch (row.get(6)) {
               case "scaffold" -> AGPGapType.SCAFFOLD;
               case "contig" -> AGPGapType.CONTIG;

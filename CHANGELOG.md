@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open the converted map before applying optional files, report each result with recovery actions, and offer to reuse the saved conversion.
+
 - Authenticate the pinned WebUI checkout in hosted builds to avoid anonymous Git failures during packaging.
 
 - Verify every visible map tile after a Shown switch, including when the browser caches placeholders beyond the assembly.
