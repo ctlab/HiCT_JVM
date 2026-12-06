@@ -114,6 +114,12 @@
       "template": "Remove ${row.name}"
     }
   },
+  "Remove annotations.bed": {
+    "check_example_jobs_browser.py": {
+      "source": "app/ui/components/upper_ribbon/FileWizardModal.vue",
+      "template": "Remove ${track.displayName || shortFilename(track.filename)}"
+    }
+  },
   "Remove snapshot Stored comparison": {
     "check_figure_snapshots_browser.py": "Snapshot action includes the user-provided snapshot name."
   },

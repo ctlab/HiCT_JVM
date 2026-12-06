@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check that the example wizard's accessible remove label uses the selected track's name.
+
 - Remove and replace optional FASTA, assembly and track files in Open with options using the keyboard or mouse.
 
 - Cache ruler dimensions between workspace resizes to avoid synchronous layout reads during map navigation.
