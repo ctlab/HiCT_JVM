@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Verify exported figure metadata after square-root coverage has finished and its weights are active.
+
 - Verify that a crashed converter reports the worker exit code, peak memory and log path and leaves the server running.
 
 - Run track preparation, conversions, FASTA indexing and dotplot jobs in memory-limited worker processes with progress and cancellation.

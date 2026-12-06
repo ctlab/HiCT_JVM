@@ -364,21 +364,19 @@ def main():
                     "async()=>await window.__hictBenchmark.manager().visualizationManager.waitForPendingOptionRequests()"
                 )
                 legacy_normalization = page.locator("#normalization-mode")
-                if legacy_normalization.is_visible():
-                    legacy_normalization.select_option("sqrt")
-                    page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
-                else:
-                    settings = page.locator(".layer-settings")
-                    settings.get_by_label("Normalization", exact=True).select_option("sqrt")
-                    settings.get_by_role("button", name="Apply", exact=True).click()
-                page.wait_for_function(
-                    """async url=>{
-                    const r=await fetch(url+'/normalization/coverage/status',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
-                    return (await r.json()).mode==='SQRT_COVERAGE';
-                }""",
-                    arg=api.url,
-                    timeout=90000,
-                )
+                with page.expect_response(
+                    lambda response: urlparse(response.url).path == "/normalization/weights"
+                    and response.request.post_data_json == {"mode": "SQRT_COVERAGE", "source": "PRIMARY"}
+                ) as weights_selection:
+                    if legacy_normalization.is_visible():
+                        legacy_normalization.select_option("sqrt")
+                        page.locator(".deferred-visualization").get_by_role("button", name="Apply", exact=True).click()
+                    else:
+                        settings = page.locator(".layer-settings")
+                        settings.get_by_label("Normalization", exact=True).select_option("sqrt")
+                        settings.get_by_role("button", name="Apply", exact=True).click()
+                assert weights_selection.value.ok, weights_selection.value.text()
+                assert weights_selection.value.json()["mode"] == "SQRT_COVERAGE"
                 page.evaluate(
                     "async()=>await window.__hictBenchmark.manager().visualizationManager.waitForPendingOptionRequests()"
                 )
