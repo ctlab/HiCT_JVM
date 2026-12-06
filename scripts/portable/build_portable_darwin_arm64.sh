@@ -417,7 +417,7 @@ int main(int argc, char* argv[]) {
     return 1;
   }
 
-  std::vector<std::string> args = {"-XX:MaxRAMPercentage=50.0"};
+  std::vector<std::string> args = {"-XX:MaxRAMPercentage=25.0"};
   if (!managing) args.push_back("-Djava.io.tmpdir=" + temp_dir);
   args.push_back("-jar");
   args.push_back(app_home + "/lib/hict.jar");

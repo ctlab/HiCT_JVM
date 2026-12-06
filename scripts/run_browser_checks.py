@@ -77,6 +77,8 @@ def main():
         "check_fasta_measurement_browser.py": True,
         "check_expected_figure_browser.py": False,
     }
+    if sys.platform == "linux":
+        attached["check_worker_isolation_browser.py"] = True
     if args.check:
         selected = set(args.check)
         unknown = selected - (checks.keys() | attached.keys())

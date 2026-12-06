@@ -1950,6 +1950,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TrackSummary' }
+        '409': { description: Track opening was cancelled }
   /tracks/open_cooler_weights:
     post:
       tags: [Tracks]
@@ -2441,7 +2442,10 @@ paths:
         Example download attempts retain at most 50 entries, including the current
         job. Named download details include bytes received, a known total (zero
         when unknown), current file and optional-file warnings. Terminal history
-        is read-only and cannot cancel a later download.
+        is read-only and cannot cancel a later download. Track opening and FASTA
+        indexing are reported as worker jobs. Worker details may include bytes
+        processed, and a worker that misses its heartbeat remains cancellable
+        with the message "Not responding".
       operationId: listBackgroundJobs
       responses:
         '200':

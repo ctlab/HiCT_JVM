@@ -393,7 +393,7 @@ if [[ -n "${HICT_JAVA_OPTS:-}" ]]; then
 fi
 
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
-exec "${APP_HOME}/runtime/bin/java" -XX:MaxRAMPercentage=50.0 "-Djava.io.tmpdir=${HICT_TEMP_DIR}" "${JAVA_OPTS[@]}" -jar "${APP_HOME}/lib/hict.jar" "$@"
+exec "${APP_HOME}/runtime/bin/java" -XX:MaxRAMPercentage=25.0 "-Djava.io.tmpdir=${HICT_TEMP_DIR}" "${JAVA_OPTS[@]}" -jar "${APP_HOME}/lib/hict.jar" "$@"
 
 EOF
 chmod +x "${APP_DIR}/bin/hict"

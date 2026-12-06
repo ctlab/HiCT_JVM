@@ -24,7 +24,12 @@
 
 package ru.itmo.ctlab.hict.hict_server.tracks;
 
+import io.vertx.core.json.Json;
 import ru.itmo.ctlab.hict.hict_server.jobs.BackgroundJob;
+import ru.itmo.ctlab.hict.hict_server.handlers.conversion.ConversionScratch;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerProcess;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerJobs;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerProgress;
 
 import ch.systemsx.cisd.hdf5.HDF5FloatStorageFeatures;
 import ch.systemsx.cisd.hdf5.HDF5Factory;
@@ -67,9 +72,15 @@ import ru.itmo.ctlab.hict.hict_server.util.cache.FileFingerprint;
 import ru.itmo.ctlab.hict.hict_server.util.cache.FileFingerprintService;
 
 import java.io.BufferedReader;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.RandomAccessFile;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -111,11 +122,9 @@ public class Track1DManager implements AutoCloseable {
   private static final String SIGNAL_PRECOMPUTE_CACHE_VERSION = "3";
   private static final String PRECOMPUTE_META_GROUP_PATH = "/cache_meta";
   private static final long MAX_PRECOMPUTE_VISIBLE_PIXELS = 2_000_000L;
-  private static final int PRECOMPUTE_JOB_THREADS = resolveThreadCount("HICT_TRACK_PRECOMPUTE_JOB_THREADS", 2);
-  private static final int PRECOMPUTE_WORKER_THREADS = resolveThreadCount(
-    "HICT_TRACK_PRECOMPUTE_WORKER_THREADS",
-    Math.max(2, Runtime.getRuntime().availableProcessors())
-  );
+  private static final int PRECOMPUTE_JOB_THREADS = Math.min(
+    resolveThreadCount("HICT_TRACK_PRECOMPUTE_JOB_THREADS", 2),
+    resolveThreadCount("HICT_TRACK_PRECOMPUTE_WORKER_THREADS", Integer.MAX_VALUE));
   private static final int PRECOMPUTE_DATASET_CHUNK_SIZE = 8192;
   private static final int PRECOMPUTE_COMPRESSION_LEVEL = 4;
   private static final long PRECOMPUTE_STATUS_TTL_MS = 15L * 60_000L;
@@ -126,8 +135,6 @@ public class Track1DManager implements AutoCloseable {
   private final @NotNull LinkedHashMap<String, TrackState> tracks = new LinkedHashMap<>();
   private final @NotNull AtomicLong trackCounter = new AtomicLong(0L);
   private final @NotNull ExecutorService precomputeJobExecutor;
-  private final @NotNull ExecutorService precomputeWorkerExecutor;
-  private final @NotNull ExecutorService precomputeWriterExecutor;
   private final @NotNull ConcurrentHashMap<PrecomputedSeriesKey, PrecomputedSeries> precomputedSeriesCache = new ConcurrentHashMap<>();
   private final @NotNull ConcurrentHashMap<String, TrackPrecomputeRuntime> precomputeRuntimeByTrackId = new ConcurrentHashMap<>();
   private final @NotNull FileFingerprintService fingerprintService = new FileFingerprintService();
@@ -150,13 +157,6 @@ public class Track1DManager implements AutoCloseable {
     this.precomputeJobExecutor = Executors.newFixedThreadPool(
       PRECOMPUTE_JOB_THREADS,
       namedDaemonThreadFactory("hict-track-precompute-job")
-    );
-    this.precomputeWorkerExecutor = Executors.newFixedThreadPool(
-      PRECOMPUTE_WORKER_THREADS,
-      namedDaemonThreadFactory("hict-track-precompute-worker")
-    );
-    this.precomputeWriterExecutor = Executors.newSingleThreadExecutor(
-      namedDaemonThreadFactory("hict-track-precompute-writer")
     );
   }
 
@@ -276,7 +276,7 @@ public class Track1DManager implements AutoCloseable {
     final var resolvedName = (requestedName == null || requestedName.isBlank())
       ? resolvedPath.getFileName().toString()
       : requestedName.trim();
-    final TrackDataSource dataSource = createDataSource(trackType, resolvedPath);
+    final TrackDataSource dataSource = prepareDataSource(trackType, resolvedPath);
     final var report = dataSource.importReport();
     if (dataSource instanceof InMemoryTrackDataSource && dataSource.featureCountHint() == 0L) {
       closeDataSourceQuietly(dataSource);
@@ -385,7 +385,7 @@ public class Track1DManager implements AutoCloseable {
         "Unsupported track format for " + relativeFilename + ". Supported: BED/bedGraph/VCF/GFF/GTF/BigWig/BAM."
       );
     }
-    final TrackDataSource dataSource = createDataSource(trackType, resolvedPath);
+    final TrackDataSource dataSource = prepareDataSource(trackType, resolvedPath);
     try {
       return describeCompatibility(chunkedFile, relativeFilename, trackType, dataSource);
     } finally {
@@ -477,7 +477,7 @@ public class Track1DManager implements AutoCloseable {
           final var path = resolveDataPath(saved.getSourceFile());
           if (type == TrackType.UNSUPPORTED || TrackType.fromPath(path) != type)
             throw new IllegalArgumentException("Session track type does not match its file: " + id);
-          source = createDataSource(type, path);
+          source = prepareDataSource(type, path);
           sizes.put(id, fileSize(path));
         }
         final var state = new TrackState(id, saved.getName(), type, saved.getSourceFile(), saved.getColor(),
@@ -698,7 +698,7 @@ public class Track1DManager implements AutoCloseable {
     // Stop producers before closing their data sources. shutdownNow alone does
     // not wait for a running writer; it could recreate a sidecar after close.
     this.precomputeRuntimeByTrackId.values().forEach(TrackPrecomputeRuntime::cancel);
-    final var executors = List.of(this.precomputeJobExecutor, this.precomputeWorkerExecutor, this.precomputeWriterExecutor);
+    final var executors = List.of(this.precomputeJobExecutor);
     executors.forEach(java.util.concurrent.ExecutorService::shutdownNow);
     boolean interrupted = false;
     for (final var executor : executors) {
@@ -739,9 +739,11 @@ public class Track1DManager implements AutoCloseable {
   public List<BackgroundJob> backgroundJobs() {
     return precomputeRuntimeByTrackId.values().stream().map(runtime -> {
       final var status = runtime.toStatus();
+      final var worker = runtime.workerProgress;
       return new BackgroundJob(runtime.jobId, "track_precompute",
         status.getStatus(), status.getProgress(), runtime.createdAtMs, runtime.startedAtMs, runtime.finishedAtMs,
-        runtime.currentTask, runtime.error, List.of());
+        runtime.message(), runtime.error, List.of(), new BackgroundJob.Details(runtime.trackName(),
+          worker == null ? null : worker.completedBytes(), null, null));
     }).toList();
   }
 
@@ -1482,38 +1484,7 @@ public class Track1DManager implements AutoCloseable {
         log.info("Finished 1D track precompute with no pending tasks: track={} name={}", track.trackId(), track.name());
         return;
       }
-      final CompletionService<ComputedPrecomputeTask> completionService =
-        new ExecutorCompletionService<>(this.precomputeWorkerExecutor);
-      for (final var task : tasks) {
-        runtime.addTask(completionService.submit(() -> {
-          runtime.checkCancelled();
-          final var computed = new ComputedPrecomputeTask(task, computePrecomputedSeries(chunkedFile, track, task));
-          runtime.checkCancelled();
-          return computed;
-        }));
-      }
-
-      final var writeFutures = new ArrayList<Future<?>>(tasks.size());
-      int completed = 0;
-      for (int i = 0; i < tasks.size(); i++) {
-        runtime.checkCancelled();
-        final var computed = completionService.take().get();
-        final var task = computed.task();
-        runtime.markRunning(task.bpResolution() + "bp/" + task.modeKey(), completed);
-        final var key = new PrecomputedSeriesKey(track.trackId(), task.bpResolution(), task.assemblySignature(), task.modeKey());
-        this.precomputedSeriesCache.put(key, computed.series());
-        final var write = this.precomputeWriterExecutor.submit(() -> {
-          runtime.checkCancelled();
-          persistPrecomputedSeries(sidecarPath, task, computed.series(), cacheContext, runtime.cancelled);
-        });
-        runtime.addTask(write);
-        writeFutures.add(write);
-        completed++;
-        runtime.markTaskDone(completed);
-      }
-      for (final var writeFuture : writeFutures) {
-        writeFuture.get();
-      }
+      precomputeInWorker(chunkedFile, track, tasks, sidecarPath, cacheContext, runtime);
       runtime.checkCancelled();
       runtime.markFinished();
       log.info("Finished 1D track precompute: track={} name={} tasks={}", track.trackId(), track.name(), tasks.size());
@@ -1534,9 +1505,71 @@ public class Track1DManager implements AutoCloseable {
           log.error("Failed to precompute track {}", track.trackId(), ex);
         }
       }
-    } finally {
-      runtime.cancelTasks();
     }
+  }
+
+  private void precomputeInWorker(ChunkedFile file, TrackState track, List<PrecomputeTask> tasks, Path sidecar,
+                                  PrecomputeCacheContext cache, TrackPrecomputeRuntime runtime) throws Exception {
+    try (var scratch = new ConversionScratch(message -> log.warn("Track {}: {}", track.trackId(), message))) {
+      final var directory = scratch.createRuntimeDirectory();
+      final var plan = directory.resolve("track.jsonl");
+      try (var writer = Files.newBufferedWriter(plan)) {
+        for (final var task : tasks) {
+          runtime.checkCancelled();
+          final var segments = buildSourceToAssemblySegments(file, this.linkedFastaAliasesBySource, task.bpResolution());
+          if (!task.assemblySignature().equals(computeAssemblySignature(segments.orderedSegments(), task.bpResolution()))) {
+            throw new CancellationException("The assembly changed during track preparation");
+          }
+          writer.write(Json.encode(new PrecomputeWorkerTask(task, segments, track.bamRenderMode(), track.bigWigAggregationMode())));
+          writer.newLine();
+        }
+      }
+      runtime.markRunning("Starting track preparation", 0);
+      WorkerProcess.runTask("track-precompute", List.of(resolveDataPath(track.sourceFile()).toString(), plan.toString()),
+        Long.MAX_VALUE, true, message -> log.debug("Track {}: {}", track.trackId(), message),
+        progress -> runtime.workerProgress = progress, runtime.cancelled::get);
+      runtime.workerProgress = null;
+      for (int index = 0; index < tasks.size(); index++) {
+        runtime.checkCancelled();
+        final var task = tasks.get(index);
+        final var series = readWorkerSeries(directory.resolve(index + ".bin"), Math.toIntExact(task.totalVisiblePixels()));
+        runtime.markRunning("Saving track index", index);
+        persistPrecomputedSeries(sidecar, task, series, cache, runtime.cancelled);
+        final var key = new PrecomputedSeriesKey(track.trackId(), task.bpResolution(), task.assemblySignature(), task.modeKey());
+        this.precomputedSeriesCache.put(key, series);
+        runtime.markTaskDone(index + 1);
+      }
+    }
+  }
+
+  public static void runPrecomputeWorker(Path source, Path plan) throws Exception {
+    final var type = TrackType.fromPath(source);
+    try (var data = createDataSource(type, source); var reader = Files.newBufferedReader(plan)) {
+      int index = 0;
+      for (String line; (line = reader.readLine()) != null; index++) {
+        final var parameters = Json.decodeValue(line, PrecomputeWorkerTask.class);
+        final var task = parameters.task();
+        WorkerProgress.step("Preparing " + task.bpResolution() + " bp track index");
+        final var series = computePrecomputedSeries(type, data, task, parameters.segments(),
+          parameters.bamMode(), parameters.bigWigMode());
+        try (var output = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(plan.resolveSibling(index + ".bin"))))) {
+          for (double value : series.values()) output.writeDouble(value);
+          for (long count : series.support()) output.writeLong(count);
+        }
+        WorkerProgress.addBytes(series.values().length * 16L);
+      }
+    }
+  }
+
+  private static PrecomputedSeries readWorkerSeries(Path path, int count) throws IOException {
+    if (Files.size(path) != count * 16L) throw new IOException("The track worker returned an incomplete index");
+    final var values = new double[count];
+    final var support = new long[count];
+    try (var input = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
+      for (int i = 0; i < count; i++) values[i] = input.readDouble();
+      for (int i = 0; i < count; i++) support[i] = input.readLong();
+    }
+    return new PrecomputedSeries(values, support);
   }
 
   private @NotNull List<PrecomputeTask> buildPrecomputeTasks(final @NotNull ChunkedFile chunkedFile,
@@ -1644,17 +1677,15 @@ public class Track1DManager implements AutoCloseable {
     );
   }
 
-  private @NotNull PrecomputedSeries computePrecomputedSeries(final @NotNull ChunkedFile chunkedFile,
-                                                              final @NotNull TrackState track,
-                                                              final @NotNull PrecomputeTask task) {
-    final var segmentsBuildResult = buildSourceToAssemblySegments(chunkedFile, this.linkedFastaAliasesBySource, task.bpResolution());
+  private static @NotNull PrecomputedSeries computePrecomputedSeries(TrackType type, TrackDataSource data,
+    PrecomputeTask task, SegmentBuildResult segmentsBuildResult, BamRenderMode bamMode, BigWigAggregationMode bigWigMode) {
     final var totalVisiblePixels = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, task.totalVisiblePixels()));
-    final var bamRenderMode = bamModeForKey(track.bamRenderMode(), task.modeKey());
-    final var bigWigAggregationMode = bigWigModeForKey(track.bigWigAggregationMode(), task.modeKey());
+    final var bamRenderMode = bamModeForKey(bamMode, task.modeKey());
+    final var bigWigAggregationMode = bigWigModeForKey(bigWigMode, task.modeKey());
     final var bins = queryBinsForTrack(
-      track.type(),
-      chunkedFile,
-      track.dataSource(),
+      type,
+      null,
+      data,
       segmentsBuildResult.sourceToAssemblySegments(),
       segmentsBuildResult.orderedSegments(),
       0L,
@@ -1664,12 +1695,12 @@ public class Track1DManager implements AutoCloseable {
       bamRenderMode,
       bigWigAggregationMode
     );
-    if (track.dataSource() instanceof BigWigTrackDataSource bigWig && !bigWig.damagedBlocks.isEmpty()) {
+    if (data instanceof BigWigTrackDataSource bigWig && !bigWig.damagedBlocks.isEmpty()) {
       throw new IllegalStateException(bigWig.damageWarning());
     }
     final var values = new double[totalVisiblePixels];
-    final boolean zeroFilledBigWig = track.type() == TrackType.BIGWIG && bigWigAggregationMode == BigWigAggregationMode.SUM;
-    final boolean representedBpSupport = zeroFilledBigWig || (track.type() == TrackType.BAM && bamRenderMode == BamRenderMode.COVERAGE);
+    final boolean zeroFilledBigWig = type == TrackType.BIGWIG && bigWigAggregationMode == BigWigAggregationMode.SUM;
+    final boolean representedBpSupport = zeroFilledBigWig || (type == TrackType.BAM && bamRenderMode == BamRenderMode.COVERAGE);
     // Missing BigWig positions still have denominator weight in the zero-filled
     // mean. NaN retains their missing-observation status in fine queries.
     if (zeroFilledBigWig) Arrays.fill(values, Double.NaN);
@@ -2357,6 +2388,45 @@ public class Track1DManager implements AutoCloseable {
       case COOLER_WEIGHTS -> new CoolerWeightsTrackDataSource("PRIMARY", null);
       case UNSUPPORTED -> throw new IllegalStateException("Unexpected unsupported track type");
     };
+  }
+
+  private static TrackDataSource prepareDataSource(TrackType type, Path source) {
+    if (WorkerProgress.inWorker() || System.getProperty("hict.worker.logDirectory") == null) {
+      return createDataSource(type, source);
+    }
+    final boolean text = type == TrackType.BED || type == TrackType.GFF_GTF || type == TrackType.VCF;
+    final var scratch = new ConversionScratch(message -> log.warn("Track {}: {}", source.getFileName(), message));
+    boolean retained = false;
+    try {
+      final var directory = scratch.createRuntimeDirectory();
+      final var before = Files.readAttributes(source, BasicFileAttributes.class);
+      WorkerJobs.index("track_open", "track-open", source, List.of(source.toString(), directory.toString()), true,
+        message -> log.debug("Track {}: {}", source.getFileName(), message));
+      final var after = Files.readAttributes(source, BasicFileAttributes.class);
+      if (before.size() != after.size() || !before.lastModifiedTime().equals(after.lastModifiedTime()) ||
+          !Objects.equals(before.fileKey(), after.fileKey())) {
+        throw new IOException("The track changed while HiCT was opening it. Add the file again.");
+      }
+      if (!text) return createDataSource(type, source);
+      final var indexed = readTextTrackIndex(directory, scratch);
+      retained = true;
+      return indexed;
+    } catch (InterruptedException cancelled) {
+      Thread.currentThread().interrupt();
+      throw new CancellationException("Track request closed");
+    } catch (RuntimeException failure) {
+      throw failure;
+    } catch (Exception failure) {
+      throw new IllegalArgumentException(ConversionScratch.describe(failure), failure);
+    } finally {
+      if (!retained) scratch.close();
+    }
+  }
+
+  public static void runOpenWorker(Path source, Path directory) throws Exception {
+    try (var data = createDataSource(TrackType.fromPath(source), source)) {
+      if (data instanceof InMemoryTrackDataSource indexed) writeTextTrackIndex(directory, indexed);
+    }
   }
 
   private static @NotNull Set<String> buildSourceNameSet(final @NotNull ChunkedFile chunkedFile,
@@ -3517,7 +3587,7 @@ public class Track1DManager implements AutoCloseable {
   }
 
   private static @NotNull List<TrackBin> queryBinsForTrack(final @NotNull TrackType type,
-                                                           final @NotNull ChunkedFile chunkedFile,
+                                                           final @Nullable ChunkedFile chunkedFile,
                                                            final @NotNull TrackDataSource dataSource,
                                                            final @NotNull Map<String, List<AssemblySegment>> sourceToAssemblySegments,
                                                            final @NotNull List<AssemblySegment> orderedSegments,
@@ -3551,7 +3621,7 @@ public class Track1DManager implements AutoCloseable {
     }
     if (type == TrackType.COOLER_WEIGHTS && dataSource instanceof CoolerWeightsTrackDataSource coolerWeightsTrackDataSource) {
       return coolerWeightsTrackDataSource.queryBins(
-        chunkedFile,
+        Objects.requireNonNull(chunkedFile),
         orderedSegments,
         queryStartPx,
         queryEndPx,
@@ -3748,9 +3818,152 @@ public class Track1DManager implements AutoCloseable {
     }
   }
 
+  private static final int TRACK_INDEX_MAGIC = 0x48544931; // HTI1
+  private static final int MAX_INDEXED_FEATURE_BYTES = 8 << 20;
+
+  private record TextTrackHeader(long featureCount, boolean signals, boolean structured, RenderStyle style,
+                                 long records, long skipped, long corrected,
+                                 Map<String, Long> reasons, List<String> examples) { }
+
+  private static void writeTextTrackIndex(Path directory, InMemoryTrackDataSource source) throws IOException {
+    final var report = source.report();
+    final var header = new TextTrackHeader(source.featureCount(), source.hasSignalValues(), source.hasStructuredFeatures(),
+      source.preferredRenderStyle(), report.records, report.skipped, report.corrected, report.reasons, report.examples);
+    try (var index = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("track.idx"))));
+         var data = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(directory.resolve("track.features"))))) {
+      index.writeInt(TRACK_INDEX_MAGIC);
+      index.writeUTF(Json.encode(header));
+      index.writeInt(source.featuresBySource().size());
+      long offset = 0;
+      for (var entry : source.featuresBySource().entrySet()) {
+        final var full = source.featureIndex().get(entry.getKey());
+        final var density = source.densityIndex().get(entry.getKey());
+        index.writeUTF(entry.getKey());
+        index.writeInt(full.features.size());
+        final var offsets = density == full ? null : new IdentityHashMap<FeatureRange, Long>();
+        for (var feature : full.features) {
+          if (offsets != null) offsets.put(feature, offset);
+          index.writeLong(offset);
+          final var encoded = Json.encodeToBuffer(feature);
+          if (encoded.length() > MAX_INDEXED_FEATURE_BYTES) throw new IOException("A track feature exceeds HiCT's supported record size");
+          data.writeInt(encoded.length());
+          data.write(encoded.getBytes());
+          offset += Integer.BYTES + encoded.length();
+        }
+        writeFeatureIndex(index, full);
+        index.writeBoolean(offsets != null);
+        if (offsets != null) {
+          index.writeInt(density.features.size());
+          for (var feature : density.features) index.writeLong(offsets.get(feature));
+          writeFeatureIndex(index, density);
+        }
+      }
+    }
+  }
+
+  private static void writeFeatureIndex(DataOutputStream output, FeatureEndIndex index) throws IOException {
+    output.writeInt(index.maxEnds.length);
+    for (long end : index.maxEnds) output.writeLong(end);
+    for (long start : index.sortedStarts) output.writeLong(start);
+    for (long end : index.sortedEnds) output.writeLong(end);
+  }
+
+  private static InMemoryTrackDataSource readTextTrackIndex(Path directory, ConversionScratch scratch) throws IOException {
+    final var indexPath = directory.resolve("track.idx");
+    final long size = Files.size(indexPath);
+    if (size > Math.min(64L << 20, Runtime.getRuntime().maxMemory() / 12)) {
+      throw new IOException("The track index exceeds the server's memory limit. Split the track into smaller files and add them separately.");
+    }
+    final var store = new FeatureStore(directory.resolve("track.features"), scratch);
+    try (var input = new DataInputStream(new BufferedInputStream(Files.newInputStream(indexPath)))) {
+      if (input.readInt() != TRACK_INDEX_MAGIC) throw new IOException("The track worker returned an invalid index");
+      final var header = Json.decodeValue(input.readUTF(), TextTrackHeader.class);
+      final var report = new ParseReport();
+      report.records = header.records();
+      report.skipped = header.skipped();
+      report.corrected = header.corrected();
+      report.reasons.putAll(header.reasons());
+      report.examples.addAll(header.examples());
+      final var features = new LinkedHashMap<String, List<FeatureRange>>();
+      final var indices = new HashMap<String, FeatureEndIndex>();
+      final var density = new HashMap<String, FeatureEndIndex>();
+      for (int i = indexCount(input, size / 8); i > 0; i--) {
+        final var source = input.readUTF();
+        final var full = readFeatureIndex(input, store, size);
+        features.put(source, full.features);
+        indices.put(source, full);
+        density.put(source, input.readBoolean() ? readFeatureIndex(input, store, size) : full);
+      }
+      return new InMemoryTrackDataSource(features, header.featureCount(), header.signals(), header.structured(),
+        header.style(), indices, density, report, store);
+    } catch (IOException | RuntimeException failure) {
+      try { store.close(); }
+      catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+      throw failure;
+    }
+  }
+
+  private static FeatureEndIndex readFeatureIndex(DataInputStream input, FeatureStore store, long size) throws IOException {
+    final var offsets = new long[indexCount(input, size / 8)];
+    for (int i = 0; i < offsets.length; i++) offsets[i] = input.readLong();
+    final var maximum = new long[indexCount(input, size / 8)];
+    for (int i = 0; i < maximum.length; i++) maximum[i] = input.readLong();
+    final var starts = new long[offsets.length];
+    for (int i = 0; i < starts.length; i++) starts[i] = input.readLong();
+    final var sorted = new long[offsets.length];
+    for (int i = 0; i < sorted.length; i++) sorted[i] = input.readLong();
+    final List<FeatureRange> features = new AbstractList<>() {
+      @Override public FeatureRange get(int index) { return store.get(offsets[index]); }
+      @Override public int size() { return offsets.length; }
+    };
+    return new FeatureEndIndex(features, maximum, starts, sorted);
+  }
+
+  private static int indexCount(DataInputStream input, long maximum) throws IOException {
+    final int count = input.readInt();
+    if (count < 0 || count > maximum) throw new IOException("The track worker returned an invalid index length");
+    return count;
+  }
+
+  private static final class FeatureStore implements AutoCloseable {
+    private final RandomAccessFile data;
+    private final ConversionScratch scratch;
+    private final Map<Long, FeatureRange> recent = new LinkedHashMap<>(128, .75f, true);
+
+    FeatureStore(Path path, ConversionScratch scratch) throws IOException {
+      this.data = new RandomAccessFile(path.toFile(), "r");
+      this.scratch = scratch;
+    }
+
+    synchronized FeatureRange get(long offset) {
+      final var stored = recent.get(offset);
+      if (stored != null) return stored;
+      try {
+        data.seek(offset);
+        final int length = data.readInt();
+        if (length < 0 || length > MAX_INDEXED_FEATURE_BYTES) throw new IOException("The indexed feature size is invalid");
+        final var bytes = new byte[length];
+        data.readFully(bytes);
+        final var feature = Json.decodeValue(io.vertx.core.buffer.Buffer.buffer(bytes), FeatureRange.class);
+        if (recent.size() >= 512) recent.remove(recent.keySet().iterator().next());
+        if (length < 16_384) recent.put(offset, feature);
+        return feature;
+      } catch (IOException failure) {
+        throw new UncheckedIOException("Could not read the prepared track index", failure);
+      }
+    }
+
+    @Override public synchronized void close() throws IOException {
+      recent.clear();
+      try { data.close(); }
+      finally { scratch.close(); }
+    }
+  }
+
   private static final class FeatureEndIndex {
     private final List<FeatureRange> features;
     private final long[] maxEnds;
+    private final long[] sortedStarts;
     private final long[] sortedEnds;
     private final int leafCount;
 
@@ -3760,7 +3973,16 @@ public class Track1DManager implements AutoCloseable {
       this.maxEnds = new long[2 * leafCount];
       for (int i = 0; i < features.size(); i++) maxEnds[leafCount + i] = features.get(i).end();
       for (int i = leafCount - 1; i > 0; i--) maxEnds[i] = Math.max(maxEnds[2 * i], maxEnds[2 * i + 1]);
+      this.sortedStarts = features.stream().mapToLong(FeatureRange::start).toArray();
       this.sortedEnds = features.stream().mapToLong(FeatureRange::end).sorted().toArray();
+    }
+
+    private FeatureEndIndex(List<FeatureRange> features, long[] maxEnds, long[] sortedStarts, long[] sortedEnds) {
+      this.features = features;
+      this.maxEnds = maxEnds;
+      this.sortedStarts = sortedStarts;
+      this.sortedEnds = sortedEnds;
+      this.leafCount = maxEnds.length / 2;
     }
 
     private int nextOverlap(int from, int until, long start) {
@@ -3783,7 +4005,8 @@ public class Track1DManager implements AutoCloseable {
                                          @NotNull RenderStyle preferredRenderStyle,
                                          @NotNull Map<String, FeatureEndIndex> featureIndex,
                                          @NotNull Map<String, FeatureEndIndex> densityIndex,
-                                         @NotNull ParseReport report) implements TrackDataSource {
+                                         @NotNull ParseReport report,
+                                         @Nullable FeatureStore store) implements TrackDataSource {
     private InMemoryTrackDataSource(Map<String, List<FeatureRange>> features, long count,
                                    boolean signals, boolean structured, RenderStyle style) {
       this(features, count, signals, structured, style, ParseReport.EMPTY);
@@ -3797,11 +4020,15 @@ public class Track1DManager implements AutoCloseable {
     private InMemoryTrackDataSource(Map<String, List<FeatureRange>> features, long count,
                                    boolean signals, boolean structured, RenderStyle style,
                                    Map<String, FeatureEndIndex> index, ParseReport report) {
-      this(features, count, signals, structured, style, index, indexDensity(index), report);
+      this(features, count, signals, structured, style, index, indexDensity(index), report, null);
     }
 
     @Override public @NotNull ParseReport importReport() {
       return report;
+    }
+
+    @Override public void close() throws IOException {
+      if (store != null) store.close();
     }
 
     private static Map<String, FeatureEndIndex> indexFeatures(Map<String, List<FeatureRange>> features) {
@@ -3826,17 +4053,16 @@ public class Track1DManager implements AutoCloseable {
     // Count half-open source intervals using immutable endpoint ranks. Edits only
     // change the assembly-to-source mapping, including at a newly split bin.
     private static long countOverlaps(FeatureEndIndex index, SourceInterval interval) {
-      return lowerBoundByStart(index.features, interval.end()) - firstEndAfter(index.sortedEnds, interval.start());
+      return lowerBoundByStart(index.sortedStarts, interval.end()) - firstEndAfter(index.sortedEnds, interval.start());
     }
 
     private long additionalOverlaps(String source, SourceInterval piece, long previousEnd) {
       final var index = densityIndex.get(source);
       if (previousEnd == 0) return countOverlaps(index, piece);
       if (piece.end() <= previousEnd) return 0;
-      final var features = index.features;
-      final int previousStartLimit = lowerBoundByStart(features, previousEnd);
+      final int previousStartLimit = lowerBoundByStart(index.sortedStarts, previousEnd);
       if (piece.start() <= previousEnd) {
-        return lowerBoundByStart(features, piece.end()) - previousStartLimit;
+        return lowerBoundByStart(index.sortedStarts, piece.end()) - previousStartLimit;
       }
       // Each feature spanning the gap has already contributed to this bucket.
       long count = countOverlaps(index, piece);
@@ -4395,7 +4621,7 @@ public class Track1DManager implements AutoCloseable {
           }
           final var sourceInterval = sourceIntervalOptional.get();
           final var index = featureIndex.get(sourceName);
-          final int until = lowerBoundByStart(sourceFeatures, sourceInterval.end());
+          final int until = lowerBoundByStart(index.sortedStarts, sourceInterval.end());
           for (int i = index.nextOverlap(0, until, sourceInterval.start()); i < until;
                i = index.nextOverlap(i + 1, until, sourceInterval.start())) {
             if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
@@ -4421,12 +4647,12 @@ public class Track1DManager implements AutoCloseable {
       }
     }
 
-    private static int lowerBoundByStart(final @NotNull List<FeatureRange> features, final long targetStart) {
+    private static int lowerBoundByStart(final long @NotNull [] starts, final long targetStart) {
       int lo = 0;
-      int hi = features.size();
+      int hi = starts.length;
       while (lo < hi) {
         final int mid = (lo + hi) >>> 1;
-        if (features.get(mid).start() < targetStart) {
+        if (starts[mid] < targetStart) {
           lo = mid + 1;
         } else {
           hi = mid;
@@ -5049,6 +5275,9 @@ public class Track1DManager implements AutoCloseable {
                                 @NotNull String assemblySignature) {
   }
 
+  private record PrecomputeWorkerTask(PrecomputeTask task, SegmentBuildResult segments,
+                                      BamRenderMode bamMode, BigWigAggregationMode bigWigMode) { }
+
   private record PrecomputeCacheContext(@NotNull Path sidecarPath,
                                         @NotNull TrackType trackType,
                                         @NotNull String sourceIdentity,
@@ -5065,10 +5294,6 @@ public class Track1DManager implements AutoCloseable {
                                           @NotNull List<String> warnings,
                                           FileFingerprint sourceFingerprint,
                                           @NotNull FileFingerprint hictFingerprint) {
-  }
-
-  private record ComputedPrecomputeTask(@NotNull PrecomputeTask task,
-                                        @NotNull PrecomputedSeries series) {
   }
 
   private record PrecomputedSeriesKey(@NotNull String trackId,
@@ -5516,26 +5741,16 @@ public class Track1DManager implements AutoCloseable {
     private volatile long startedAtMs;
     private volatile long finishedAtMs;
     private final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
-    private final java.util.List<Future<?>> tasks = new java.util.concurrent.CopyOnWriteArrayList<>();
     private volatile Future<?> job;
+    private volatile WorkerProcess.Progress workerProgress;
 
     private void setJob(Future<?> future) {
       job = future;
       if (cancelled.get()) future.cancel(true);
     }
 
-    private void addTask(Future<?> task) {
-      tasks.add(task);
-      if (cancelled.get()) task.cancel(true);
-    }
-
     private void checkCancelled() {
       if (cancelled.get() || Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
-    }
-
-    private void cancelTasks() {
-      tasks.forEach(task -> task.cancel(true));
-      tasks.clear();
     }
 
     private synchronized void cancel() {
@@ -5545,7 +5760,6 @@ public class Track1DManager implements AutoCloseable {
       status = "cancelling";
       final var active = job;
       if (active != null) active.cancel(true);
-      cancelTasks();
       if (queued) markCancelled();
     }
 
@@ -5627,6 +5841,12 @@ public class Track1DManager implements AutoCloseable {
       return this.trackName;
     }
 
+    private String message() {
+      final var progress = workerProgress;
+      if (!"running".equals(status) || progress == null) return currentTask;
+      return progress.stalled() ? "Not responding" : progress.step();
+    }
+
     private TrackPrecomputeStatus toStatus() {
       final var progress = switch (this.status) {
         case "finished" -> 1.0d;
@@ -5640,7 +5860,7 @@ public class Track1DManager implements AutoCloseable {
         this.totalTasks,
         this.completedTasks,
         progress,
-        this.currentTask == null ? "" : this.currentTask,
+        message() == null ? "" : message(),
         this.error,
         this.lastUpdatedMs
       );

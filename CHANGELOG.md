@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run track preparation, conversions, FASTA indexing and dotplot jobs in memory-limited worker processes with progress and cancellation.
+
 - Check AGP files before editing the assembly, explain format repairs and map mismatches, and allow a consistent layout to be applied after explicit approval to skip damaged rows.
 
 - Retry detaching a busy temporary disk in the macOS installer check.

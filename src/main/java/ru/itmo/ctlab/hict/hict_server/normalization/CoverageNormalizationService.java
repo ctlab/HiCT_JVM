@@ -25,6 +25,9 @@
 package ru.itmo.ctlab.hict.hict_server.normalization;
 
 import ru.itmo.ctlab.hict.hict_server.jobs.BackgroundJob;
+import ru.itmo.ctlab.hict.hict_server.handlers.conversion.ConversionScratch;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerProcess;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerProgress;
 
 import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.NotNull;
@@ -36,6 +39,8 @@ import ru.itmo.ctlab.hict.hict_library.visualization.CoverageNormalizer;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -65,11 +70,38 @@ public final class CoverageNormalizationService {
 
   @FunctionalInterface
   interface Preparation {
-    NormalizationWeights.Prepared scan(ChunkedFile source, long budget, BooleanSupplier cancelled, DoubleConsumer progress);
+    NormalizationWeights.Prepared scan(ChunkedFile source, long budget, BooleanSupplier cancelled, DoubleConsumer progress) throws Exception;
   }
 
   public CoverageNormalizationService(ExecutorService executor, String sourceLabel) {
-    this(executor, sourceLabel, CoverageWeightsBuilder::build);
+    this(executor, sourceLabel, CoverageNormalizationService::buildInWorker);
+  }
+
+  private static NormalizationWeights.Prepared buildInWorker(ChunkedFile file, long budget, BooleanSupplier cancelled,
+                                                               DoubleConsumer progress) throws Exception {
+    if (System.getProperty("hict.worker.logDirectory") == null) return CoverageWeightsBuilder.build(file, budget, cancelled, progress);
+    try (var scratch = new ConversionScratch(message -> log.debug("Coverage: {}", message))) {
+      final var directory = scratch.createRuntimeDirectory();
+      final String resolutions = Arrays.stream(file.getResolutions()).filter(value -> value > 0)
+        .mapToObj(Long::toString).collect(java.util.stream.Collectors.joining(","));
+      final long heap = Math.min(budget, Long.MAX_VALUE - (256L << 20)) + (256L << 20);
+      WorkerProcess.runTask("coverage", List.of(file.getHdfFilePath().toString(), directory.toString(), Long.toString(budget), resolutions),
+        heap, false, message -> log.debug("Coverage: {}", message), status -> {
+          if (status.fraction() != null) progress.accept(status.fraction());
+        }, cancelled);
+      final var prepared = CoverageCache.read(directory, "worker", CoverageCache.expectedBins(file));
+      if (prepared == null) throw new IOException("The coverage worker did not return its weights");
+      return prepared;
+    }
+  }
+
+  public static void runCoverageWorker(Path path, Path directory, long budget, String resolutions) throws IOException {
+    final var selected = Arrays.stream(resolutions.split(",")).filter(value -> !value.isBlank()).map(Long::valueOf).toList();
+    try (var file = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(path, 1, 2, selected))) {
+      final var weights = CoverageWeightsBuilder.build(file, Math.min(budget, Runtime.getRuntime().maxMemory() / 2),
+        () -> false, WorkerProgress::fraction);
+      CoverageCache.write(directory, "worker", weights);
+    }
   }
 
   CoverageNormalizationService(ExecutorService executor, String sourceLabel, Preparation preparation) {

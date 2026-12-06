@@ -933,7 +933,7 @@ int startJava(const std::wstring &appHome, const std::wstring &dataDir,
   const auto java = joinPath(appHome, launcher ? L"runtime\\bin\\javaw.exe" : L"runtime\\bin\\java.exe");
   const auto jar = joinPath(appHome, L"lib\\hict.jar");
   const auto configuredOptions = getEnvironmentVariableValue(L"HICT_JAVA_OPTS");
-  const auto command = quoteArg(java) + L" -XX:MaxRAMPercentage=50.0";
+  const auto command = quoteArg(java) + L" -XX:MaxRAMPercentage=25.0";
   SetEnvironmentVariableW(L"HICT_APP_HOME", appHome.c_str());
   SetEnvironmentVariableW(L"HICT_JAR_PATH", jar.c_str());
   if (managesInstallation(args) || launcher) {

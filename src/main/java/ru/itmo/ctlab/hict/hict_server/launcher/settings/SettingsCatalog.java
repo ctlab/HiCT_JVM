@@ -1,6 +1,7 @@
 package ru.itmo.ctlab.hict.hict_server.launcher.settings;
 
 import ru.itmo.ctlab.hict.hict_server.network.TlsTrust;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerMemoryBudget;
 import java.util.List;
 import java.util.Set;
 
@@ -38,11 +39,13 @@ public final class SettingsCatalog {
     setting("HICT_ALIGNMENT_THREADS", PERFORMANCE, "Tool threads", "Threads for minimap2 and mm2-plus", "", THREADS, "-1", true),
     setting("HICT_SEQUENCE_THREADS", PERFORMANCE, "Tool threads", "Threads for SeqKit", "", THREADS, "-1", true),
     setting("HICT_MODDOTPLOT_THREADS", PERFORMANCE, "Tool threads", "Threads for ModDotPlot", "", THREADS, "-1", true),
+    setting(WorkerMemoryBudget.SETTING, PERFORMANCE, "Memory budgets", "Worker memory limit",
+      "Memory per worker. Automatic uses up to one quarter of system memory, capped at 4 GB.", MEMORY, "", false),
     setting("HICT_CONVERSION_MAX_MEMORY_BYTES", PERFORMANCE, "Memory budgets", "Memory for conversions", "Shared by import, export and conversion jobs.", MEMORY, "16g", true),
     setting("HICT_IMPORT_MAX_MEMORY_BYTES", PERFORMANCE, "Memory budgets", "Memory for imports", "", MEMORY, "16g", true),
     setting("HICT_EXPORT_MAX_MEMORY_BYTES", PERFORMANCE, "Memory budgets", "Memory for exports", "", MEMORY, "16g", true),
     setting("HICT_TRACK_PRECOMPUTE_JOB_THREADS", PERFORMANCE, "Tool threads", "Track precompute job threads", "", THREADS, "", true),
-    setting("HICT_TRACK_PRECOMPUTE_WORKER_THREADS", PERFORMANCE, "Tool threads", "Track precompute worker threads", "", THREADS, "", true),
+    setting("HICT_TRACK_PRECOMPUTE_WORKER_THREADS", PERFORMANCE, "Tool threads", "Concurrent track preparation workers", "", THREADS, "", true),
     setting("TILE_SIZE", ADVANCED, "Server tuning", "Tile size", "", INT, "256", true),
     setting("HICT_BUILD_RESOLUTION_PYRAMID", ADVANCED, "Server tuning", "Build resolution pyramid by default", "", BOOL, "true", true),
     setting("HICT_MATRIX_QUERY_MAX_ELEMENTS", ADVANCED, "Server tuning", "Max matrix query elements", "", INT, "", true),

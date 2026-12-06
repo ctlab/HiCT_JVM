@@ -24,6 +24,9 @@ import ru.itmo.ctlab.hict.hict_server.dto.response.sequence.SequenceAnalysisEsti
 import ru.itmo.ctlab.hict.hict_server.sources.OverlayGeneration;
 import ru.itmo.ctlab.hict.hict_server.dto.request.conversion.OverlayRegionScope;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerProcess;
+import ru.itmo.ctlab.hict.hict_server.workers.FastaAssemblyWorker;
+import ru.itmo.ctlab.hict.hict_server.workers.OverlayFastaWorker;
 import java.io.*;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -70,7 +73,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
         var status = job.statusJson();
         var logs = status.getJsonArray("logs");
         return new BackgroundJob(job.id, job.kind, job.state, job.state.equals("finished") ? 1.0 : null,
-          job.created, null, job.finished, logs.isEmpty() ? job.state : logs.getString(logs.size()-1), job.error,
+          job.created, null, job.finished, job.workerMessage(logs.isEmpty() ? job.state : logs.getString(logs.size()-1)), job.error,
           job.output == null ? List.of() : List.of(new BackgroundJob.Output(job.output, "attach_overview", null, null, job.mapFilename)),
           new BackgroundJob.Details("Overlay overview cache", null, null, job.request.getString("sourceFilename")));
       }
@@ -82,13 +85,13 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
         new BackgroundJob.Details("NCBI BLAST · " + job.request.getString("remoteDatabase"), null, null, null));
       if (job.request.containsKey("sourceFastaFilename"))
         return new BackgroundJob(job.id, job.kind, job.state, job.state.equals("finished") ? 1.0 : null,
-          job.created, null, job.finished, job.state, job.error,
+          job.created, null, job.finished, job.workerMessage(job.state), job.error,
           job.output == null ? List.of() : List.of(new BackgroundJob.Output(job.output, "open_map",
             job.request.getString("sourceFastaFilename"))),
           new BackgroundJob.Details("ModDotPlot from FASTA", null, null, job.request.getString("sourceFastaFilename")));
       return new BackgroundJob(
       job.id, job.kind, job.state, job.state.equals("finished") ? 1.0 : null, job.created, null, job.finished,
-      job.repeatPeriod == null ? job.state : repeatSummary(job), job.error, job.output == null ? List.of() : List.of(
+      job.workerMessage(job.repeatPeriod == null ? job.state : repeatSummary(job)), job.error, job.output == null ? List.of() : List.of(
         new BackgroundJob.Output(job.output,
           job.kind.equals("search") ? "open_tracks"
             : job.kind.equals("moddotplot") ? "attach_identity" : "attach_dotplot", null, null, job.mapFilename,
@@ -891,9 +894,8 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     var template = map.getHdfFilePath().toRealPath(); var templateStamp = Stamp.read(template);
     var id = UUID.randomUUID().toString(); var directory = root.resolve(id); Files.createDirectory(directory);
     var job = new Job(id, directory, data, analysis.sequence(), request.copy(), data.relativize(template).toString().replace('\\', '/'), alignment ? "dotplot" : "moddotplot");
-    var processor = map.getFastaProcessor();
     jobs.put(id, job);
-    try { workers.execute(() -> runOverlay(job, processor, fasta, stamp, template, templateStamp, executable, aligner, analysis, layout, settings, estimate.expectedBytes() - previousBytes)); }
+    try { workers.execute(() -> runOverlay(job, fasta, stamp, template, templateStamp, executable, aligner, analysis, layout, settings, estimate.expectedBytes() - previousBytes)); }
     catch (RejectedExecutionException e) { jobs.remove(id); Files.delete(directory); throw new HttpException(429, "Sequence analysis queue is full"); }
     return job.statusJson();
   }
@@ -1038,13 +1040,10 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     var root = data.resolve("processed/sequence-analysis");
     Files.createDirectories(root);
     if (!root.toRealPath().startsWith(data)) throw new HttpException(400, "Analysis output must remain inside DATA_DIR");
-    final FastaOnlyAssembly.Scan scan;
-    try {
-      scan = FastaOnlyAssembly.scan(fasta, FastaOnlyAssembly.DEFAULT_MIN_N_RUN, () -> false, null);
-      var lengths = scan.records().stream().flatMap(record -> FastaOnlyAssembly.segments(record, true).stream())
-        .map(segment -> segment.end() - segment.start()).toList();
+    try (var scratch = new ConversionScratch(message -> { })) {
+      final var scan = FastaAssemblyWorker.estimate(fasta, scratch.createRuntimeDirectory().resolve("estimate.json"));
       long bytesPerWindow = 256L + Long.BYTES * settings.getInteger("sketch_size");
-      var estimate = estimateFastaLengths(lengths, resolutions, List.of(), Math.max(sourceStamp.size(), scan.totalBases()),
+      var estimate = estimateFastaLengths(scan.lengths(), resolutions, List.of(), Math.max(sourceStamp.size(), scan.bases()),
         false, bytesPerWindow, freeDiskSpace.usableBytes(root));
       if (preview) return estimate.toJson();
       requireOverlayBudget(estimate, acceptLargeOutput);
@@ -1063,7 +1062,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     var job = new Job(id, directory, data, new AssemblySequenceSnapshot(List.of()), options, "", "moddotplot");
     jobs.put(id, job);
     try {
-      workers.execute(() -> prepareFastaModDotPlot(job, fasta, sourceStamp, executable, settings, resolutions, scan));
+      workers.execute(() -> prepareFastaModDotPlot(job, fasta, sourceStamp, executable, settings, resolutions));
     } catch (RejectedExecutionException e) {
       jobs.remove(id);
       Files.delete(directory);
@@ -1073,7 +1072,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
   }
 
   private void prepareFastaModDotPlot(Job job, Path fasta, Stamp sourceStamp, Path executable,
-                                     JsonObject settings, List<Long> resolutions, FastaOnlyAssembly.Scan scan) {
+                                     JsonObject settings, List<Long> resolutions) {
     var template = job.directory.resolve("fasta-template.hict.hdf5");
     job.thread = Thread.currentThread();
     ScheduledFuture<?> monitoring = null;
@@ -1083,12 +1082,11 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       job.state = "preparing";
       job.log("Reading the FASTA and building its sequence-only assembly.");
       sourceStamp.check(fasta);
-      scan.warnings().forEach(job::log);
       java.util.function.BooleanSupplier stopped = () -> job.cancelled.get() || job.stopReason != null;
-      FastaOnlyAssembly.write(scan, template, stopped, null,
-        options -> ConversionChildProcess.run(ConversionDirection.MCOOL_TO_HICT, options, HictkLoadOptions.EMPTY,
-          job::log, job::setActiveProcess, stopped, scratch),
-        scratch.createRuntimeDirectory());
+      final var prepared = FastaAssemblyWorker.build(new FastaAssemblyWorker.Build(fasta, template, null,
+        FastaOnlyAssembly.DEFAULT_MIN_N_RUN, false, false), scratch.createRuntimeDirectory(), job::log,
+        progress -> job.workerProgress = progress, job::setActiveProcess, stopped);
+      prepared.warnings().forEach(job::log);
       sourceStamp.check(fasta);
       stopOverlayMonitoring(job, monitoring);
       job.checkCancelled();
@@ -1105,7 +1103,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
         job.snapshot = analysis.sequence();
         job.snapshotId = job.snapshot.fingerprint();
         job.sequenceLength = job.snapshot.length();
-        runOverlay(job, map.getFastaProcessor(), fasta, sourceStamp, template, Stamp.read(template),
+        runOverlay(job, fasta, sourceStamp, template, Stamp.read(template),
           executable, null, analysis, layout, settings, estimate.expectedBytes());
       }
     } catch (Exception | OutOfMemoryError failure) {
@@ -1138,7 +1136,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     }
   }
 
-  void runOverlay(Job job, FASTAProcessor processor, Path fasta, Stamp stamp, Path template,
+  void runOverlay(Job job, Path fasta, Stamp stamp, Path template,
                              Stamp templateStamp, Path executable, Path aligner, AssemblyAnalysisPlan analysis,
                              AssemblySequenceLayout layout, JsonObject settings, long estimatedOutputBytes) {
     job.thread = Thread.currentThread();
@@ -1146,7 +1144,8 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     ScheduledFuture<?> monitoring = null;
     Path writingSet = null;
     var output = job.directory.resolve(job.kind + ".hict.hdf5.pending");
-    try (var log = Files.newBufferedWriter(job.directory.resolve("job.log"), StandardOpenOption.CREATE_NEW)) {
+    try (var log = Files.newBufferedWriter(job.directory.resolve("job.log"), StandardOpenOption.CREATE_NEW);
+         var scratch = new ConversionScratch(job::log)) {
       job.logWriter = log; job.checkCancelled(); stamp.check(fasta); templateStamp.check(template);
       monitoring = startOverlayMonitoring(job);
       job.state = "preparing"; job.save();
@@ -1175,15 +1174,15 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
         inputRanges = List.of(new AssemblyAnalysisPlan.Region(start, end));
       }
       var input = job.directory.resolve("assembly.fasta");
-      var digest = java.security.MessageDigest.getInstance("SHA-256");
-      try (var out = new java.security.DigestOutputStream(new BufferedOutputStream(Files.newOutputStream(input, StandardOpenOption.CREATE_NEW)), digest)) {
-        for (int i = 0; i < inputRanges.size(); i++) {
-          var range = inputRanges.get(i);
-          job.checkCancelled();
-          processor.writeLayout(fasta, out, layout, range.start(), range.end(), fragmented ? "analysis-" + (i + 1) : "analysis");
-        }
-      }
-      job.inputSha256 = HexFormat.of().formatHex(digest.digest());
+      final var inputWork = scratch.createRuntimeDirectory();
+      final var inputPlan = inputWork.resolve("overlay-fasta.json");
+      final var inputDigest = inputWork.resolve("overlay-fasta.sha256");
+      Files.writeString(inputPlan, io.vertx.core.json.Json.encode(new OverlayFastaWorker.Plan(fasta, template, input,
+        layout.sequence().fragments(), layout.gaps(), inputRanges, fragmented)));
+      WorkerProcess.runTask("overlay-fasta", List.of(inputPlan.toString(), inputDigest.toString()), Long.MAX_VALUE, false,
+        job::log, progress -> job.workerProgress = progress, job::setActiveProcess,
+        () -> job.cancelled.get() || job.stopReason != null);
+      job.inputSha256 = Files.readString(inputDigest);
       job.checkCancelled(); stamp.check(fasta);
       String sourceIdentity = fasta + "|" + stamp;
       String gapPolicy = "preserve-agp;separator=" + gapLength(job.request);
@@ -1398,29 +1397,9 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
   }
 
   private static void runAdapter(Job job, Path executable, Path planFile) throws Exception {
-    var process = new ProcessBuilder(executable.toString(), "--plan", planFile.toString()).redirectErrorStream(true).start();
-      job.process = process;
-      try {
-        job.checkCancelled();
-        String reason = null;
-        final String errorPrefix = "HiCT adapter error: ";
-        try (var lines = new BufferedReader(new InputStreamReader(process.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-          for (String line; (line = lines.readLine()) != null;) {
-            job.checkCancelled();
-            job.log(line);
-            if (line.startsWith(errorPrefix)) reason = line.substring(errorPrefix.length()).strip();
-            if (line.contains("MemoryError") || line.contains("std::bad_alloc") || line.contains("Cannot allocate memory")) {
-              job.stopForFailure(MEMORY_ERROR);
-              job.checkCancelled();
-            }
-          }
-        }
-        int code = process.waitFor();
-        if (code != 0) {
-          if (reason == null || reason.isBlank()) reason = "The bundled tool exited with code " + code + ".";
-          throw new IOException(overlayToolName(job) + " could not finish: " + reason);
-        }
-      } finally { if (process.isAlive()) ProcessTree.stop(process); job.process = null; }
+    WorkerProcess.runTask("overlay-tool", List.of(executable.toString(), planFile.toString()), Long.MAX_VALUE, false,
+      job::log, progress -> job.workerProgress = progress, job::setActiveProcess,
+      () -> job.cancelled.get() || job.stopReason != null);
   }
 
   private static String overlayToolName(Job job) {
@@ -1547,6 +1526,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     volatile JsonObject alignmentDetail, repeatPeriod, resultSet;
     volatile long finished, hits, fragments, elapsedNs;
     volatile Process process; volatile Thread thread; volatile BufferedWriter logWriter;
+    volatile WorkerProcess.Progress workerProgress;
     volatile Runnable removeQueuedWork;
     volatile boolean diskMonitorActive;
     Job(String id, Path directory, Path data, AssemblySequenceSnapshot snapshot, JsonObject request, String mapFilename) {
@@ -1558,6 +1538,11 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     }
     void checkCancelled() {
       if (stopReason != null || cancelled.get() || Thread.currentThread().isInterrupted()) throw new CancellationException();
+    }
+    String workerMessage(String fallback) {
+      final var progress = workerProgress;
+      if (finished > 0 || progress == null) return fallback;
+      return progress.stalled() ? "Not responding" : progress.step();
     }
     synchronized void setActiveProcess(Process active) {
       process = active;

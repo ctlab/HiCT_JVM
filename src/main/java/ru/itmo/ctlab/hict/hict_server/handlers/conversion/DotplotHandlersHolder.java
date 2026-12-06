@@ -22,6 +22,7 @@ import ru.itmo.ctlab.hict.hict_server.dto.response.conversion.ConversionJobDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.request.sequence.SequenceAnalysisBudgetRequestDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.sequence.SequenceAnalysisEstimateResponseDTO;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerProcess;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -56,20 +57,19 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
     thread.setDaemon(true);
     return thread;
   });
-  private final @NotNull SelfDotplotPipeline dotplotPipeline = new SelfDotplotPipeline();
 
   public List<BackgroundJob> backgroundJobs() {
     final var data = requireDataDirectory().toAbsolutePath().normalize();
     return jobs.values().stream().map(job -> new BackgroundJob(
       job.jobId, "legacy_dotplot", job.status, job.overallProgress, job.createdAtMs,
-      job.startedAtMs, job.finishedAtMs, job.currentStageLabel, job.error,
+      job.startedAtMs, job.finishedAtMs, job.workerMessage(), job.error,
       "finished".equals(job.status)
         ? List.of(new BackgroundJob.Output(
           job.outputPath.startsWith(data) ? data.relativize(job.outputPath).toString().replace('\\', '/')
             : "/dotplot/jobs/" + job.jobId + "/download",
           job.outputPath.startsWith(data) ? "open_map" : "download",
           data.relativize(job.sourcePath).toString().replace('\\', '/')))
-        : List.of())).toList();
+        : List.of(), new BackgroundJob.Details(job.sourcePath.getFileName().toString(), null, null, null))).toList();
   }
 
   public boolean cancelBackgroundJob(String id) {
@@ -278,14 +278,11 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
       job.toolchainCitations.clear();
       job.toolchainCitations.addAll(toolchain.citations());
       staging = JobArtifacts.stage(job.outputDirectory, job.jobId);
-      final var output = dotplotPipeline.generate(
-        job.options.pipeline(job.sourcePath, staging, prefix),
-        toolchain,
-        job::log,
-        job::setActiveProcess,
-        job.cancelRequested::get,
-        scratch
-      );
+      final var plan = scratch.createRuntimeDirectory().resolve("dotplot.json");
+      Files.writeString(plan, io.vertx.core.json.Json.encode(job.options.pipeline(job.sourcePath, staging, prefix)));
+      WorkerProcess.runTask("self-dotplot", List.of(plan.toString()), Long.MAX_VALUE, false,
+        job::log, progress -> job.workerProgress = progress, job::setActiveProcess, job.cancelRequested::get);
+      final var output = staging.resolve(hictPath.getFileName());
       stopMonitoring(job, monitoring);
       checkFreeDisk(job);
       synchronized (job) {
@@ -478,6 +475,7 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
     private volatile long finishedAtMs = 0L;
     private volatile Thread workerThread = null;
     private volatile Process activeProcess = null;
+    private volatile WorkerProcess.Progress workerProgress;
     private volatile String stopReason;
     private volatile boolean diskMonitorActive;
     private final @NotNull AtomicBoolean cancelRequested = new AtomicBoolean(false);
@@ -511,6 +509,12 @@ public class DotplotHandlersHolder extends HandlersHolder implements AutoCloseab
       synchronized (System.out) {
         System.out.println("[dotplot] " + message);
       }
+    }
+
+    private String workerMessage() {
+      final var progress = workerProgress;
+      if (progress == null || !"running".equals(status)) return currentStageLabel;
+      return progress.stalled() ? "Not responding" : progress.step();
     }
 
     private void updateProgressFromStageMessage(final @NotNull String message) {

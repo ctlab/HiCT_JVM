@@ -36,7 +36,8 @@ public record PerformancePresets(int processors, long physicalBytes) {
       boolean automatic = preset == Preset.AUTOMATIC;
       String value = switch (descriptor.type()) {
         case THREADS -> automatic ? "" : Integer.toString(workers);
-        case MEMORY -> automatic ? "" : Long.toString(memory);
+        case MEMORY -> automatic || descriptor.key().equals(ru.itmo.ctlab.hict.hict_server.workers.WorkerMemoryBudget.SETTING)
+          ? "" : Long.toString(memory);
         default -> null;
       };
       if (value != null) settings.put(descriptor.key(), value);

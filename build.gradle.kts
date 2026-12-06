@@ -684,6 +684,7 @@ val lombokVersion = "1.18.34"
 
 dependencies {
   implementation("com.formdev:flatlaf:3.7.2")
+  implementation("net.java.dev.jna:jna:5.18.1")
   runtimeOnly("org.webjars:swagger-ui:5.30.2") { isTransitive = false }
 //  implementation(fileTree("src/main/resources/libs"))
 //  runtimeOnly(fileTree("src/main/resources/libs/natives"))
@@ -814,6 +815,7 @@ val testLargeBigWig by tasks.registering(Test::class) {
 tasks.named<Test>("test") {
   dependsOn(testLargeBigWig)
   filter.excludeTestsMatching("*.LargeBigWigViewportTest")
+  doFirst { systemProperty("hict.test.workerClasspath", classpath.asPath) }
 }
 
 nativeProcessingVariants.forEach { variant ->

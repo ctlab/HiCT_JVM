@@ -53,6 +53,9 @@ import java.util.zip.GZIPInputStream;
 
 @RequiredArgsConstructor
 public class FASTAProcessor implements AutoCloseable {
+  public static void writeWorkerIndex(Path input, Path descriptor, Path unpacked) throws IOException {
+    IndexedFastaSource.writeWorkerIndex(input, descriptor, unpacked);
+  }
   private static final int MAX_MISMATCHES_IN_REPORT = 10;
 
   private final @NotNull ChunkedFile chunkedFile;

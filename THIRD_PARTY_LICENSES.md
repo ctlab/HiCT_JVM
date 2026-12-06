@@ -160,6 +160,7 @@ citations are recorded separately in each example manifest.
 | JVM jcl-over-slf4j-2.0.7.jar | See embedded notices and upstream Maven POM | META-INF/LICENSE.txt [4bf96504d6e8](#notice-4bf96504d6e8) |
 | JVM jcodings-1.0.46.jar | See embedded notices and upstream Maven POM | Upstream metadata |
 | JVM joni-2.1.31.jar | See embedded notices and upstream Maven POM | Upstream metadata |
+| JVM jna-5.18.1.jar | Apache-2.0 OR LGPL-2.1-or-later | META-INF/LICENSE [d199f0fd62e4](#notice-d199f0fd62e4) |
 | JVM json-20231013.jar | See embedded notices and upstream Maven POM | Upstream metadata |
 | JVM json-schema-validator-1.0.43.jar | See embedded notices and upstream Maven POM | Upstream metadata |
 | JVM logback-classic-1.5.38.jar | See embedded notices and upstream Maven POM | Upstream metadata |
@@ -68984,6 +68985,39 @@ apply, that proxy's public statement of acceptance of any version is
 permanent authorization for you to choose that version for the
 Library.
 ````
+
+<a id="notice-d199f0fd62e4"></a>
+
+### Notice d199f0fd62e4
+
+```text
+SPDX-License-Identifier: Apache-2.0 OR LGPL-2.1-or-later
+
+Java Native Access (JNA) is licensed under the LGPL, version 2.1
+or later, or (from version 4.0 onward) the Apache License,
+version 2.0.
+
+You can freely decide which license you want to apply to the project.
+
+You may obtain a copy of the LGPL License at:
+
+http://www.gnu.org/licenses/licenses.html
+
+A copy is also included in the downloadable source code package
+containing JNA, in file "LGPL2.1", under the same directory
+as this file.
+
+You may obtain a copy of the Apache License at:
+
+http://www.apache.org/licenses/
+
+A copy is also included in the downloadable source code package
+containing JNA, in file "AL2.0", under the same directory
+as this file.
+
+Commercial support may be available, please e-mail
+twall[at]users[dot]sf[dot]net.
+```
 
 <a id="notice-d2ce1c0f8eb1"></a>
 

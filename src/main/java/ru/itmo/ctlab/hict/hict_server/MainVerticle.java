@@ -315,6 +315,7 @@ public class MainVerticle extends AbstractVerticle {
       dataDirectory.resolve("processed").toString()
     );
     final var processedDirectory = Path.of(processedDirectoryString).normalize().toAbsolutePath().normalize();
+    System.setProperty("hict.worker.logDirectory", processedDirectory.resolve("worker_logs").toString());
     final var tileSize = getIntegerSetting(config, "TILE_SIZE", 256);
     final var minDSPool = getIntegerSetting(config, "MIN_DS_POOL", 4);
     final var maxDSPool = getIntegerSetting(config, "MAX_DS_POOL", 16);
@@ -528,6 +529,10 @@ public class MainVerticle extends AbstractVerticle {
         "coverage", normalization::backgroundJobs, normalization::cancelBackgroundJob, normalization::close),
       new BackgroundJobsHandlersHolder.Service(
         "fasta", fastaOnly::backgroundJobs, fastaOnly::cancelBackgroundJob, fastaOnly::close),
+      new BackgroundJobsHandlersHolder.Service("worker",
+        ru.itmo.ctlab.hict.hict_server.workers.WorkerJobs::snapshot,
+        ru.itmo.ctlab.hict.hict_server.workers.WorkerJobs::cancel,
+        ru.itmo.ctlab.hict.hict_server.workers.WorkerJobs::clear),
       new BackgroundJobsHandlersHolder.Service(
         "download", examples::backgroundJobs, examples::cancelBackgroundJob, examples::close)
     ));

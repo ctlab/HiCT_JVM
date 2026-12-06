@@ -93,7 +93,7 @@ class SequenceAnalysisResourceBudgetTest {
     var fasta = Files.writeString(directory.resolve("input.fa"), ">a\nACGT\n");
     var stamp = SequenceAnalysisHandlersHolder.Stamp.read(fasta);
     try (var holder = new SequenceAnalysisHandlersHolder(null, path -> GIB - 1)) {
-      holder.runOverlay(job, null, fasta, stamp, fasta, stamp, null, null, null, null, new JsonObject(), 0);
+      holder.runOverlay(job, fasta, stamp, fasta, stamp, null, null, null, null, new JsonObject(), 0);
     }
     var status = job.statusJson();
     assertEquals("failed", status.getString("status"));

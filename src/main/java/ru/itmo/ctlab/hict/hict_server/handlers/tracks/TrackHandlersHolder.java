@@ -143,7 +143,8 @@ public class TrackHandlersHolder extends HandlersHolder {
           captured.manager().startPrecompute(captured.file(), summary.getTrackId(), false);
           return summary;
         }
-      }, summary -> ctx.response().putHeader("content-type", "application/json").end(Json.encode(summary)))));
+      }, summary -> ctx.response().putHeader("content-type", "application/json").end(Json.encode(summary))),
+        () -> ctx.fail(new io.vertx.ext.web.handler.HttpException(409, "Track opening was cancelled"))));
     });
 
     router.post("/tracks/open_cooler_weights").handler(ctx -> {

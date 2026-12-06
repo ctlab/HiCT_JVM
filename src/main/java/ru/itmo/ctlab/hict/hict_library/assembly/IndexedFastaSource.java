@@ -9,9 +9,12 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.zip.GZIPInputStream;
 import ru.itmo.ctlab.hict.hict_library.util.QuickFileFingerprint;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerJobs;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerProgress;
 
 /** Read-only line index; gzip gets a private random-access copy in java.io.tmpdir. */
 final class IndexedFastaSource implements AutoCloseable {
+  private static final int INDEX_MAGIC = 0x48464931; // HFI1
   private record Stamp(long size, java.nio.file.attribute.FileTime modified, Object key, QuickFileFingerprint fallback) { }
   private record Run(long start, long offset, long bases, long stride, long lines) {
     long end() { return start + (long) bases * lines; }
@@ -46,9 +49,89 @@ final class IndexedFastaSource implements AutoCloseable {
   boolean matches(Path p) throws IOException { return path.equals(p.toAbsolutePath().normalize()) && stamp.equals(stamp(p)); }
   void verify() throws IOException { if(!matches(path)) throw new IOException("Linked FASTA changed during export: "+path); }
   IndexedFastaSource(Path input) throws IOException {
-    path=input.toAbsolutePath().normalize();stamp=stamp(path);
-    boolean gzip=path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".gz");
-    indexedPath=gzip?Files.createTempFile("hict-fasta-index-", ".fa"):path;
+    this(input, null, !WorkerProgress.inWorker() && System.getProperty("hict.worker.logDirectory") != null);
+  }
+
+  private IndexedFastaSource(Path input, Path unpacked, boolean isolate) throws IOException {
+    path = input.toAbsolutePath().normalize();
+    stamp = stamp(path);
+    boolean gzip = path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".gz");
+    indexedPath = !gzip ? path : unpacked != null ? unpacked : Files.createTempFile("hict-fasta-index-", ".fa");
+    try {
+      if (isolate) indexInWorker();
+      else scan(gzip);
+      verify();
+    } catch (IOException | RuntimeException | Error failure) {
+      if (gzip) {
+        try { Files.deleteIfExists(indexedPath); }
+        catch (IOException cleanup) { failure.addSuppressed(cleanup); }
+      }
+      throw failure;
+    }
+  }
+
+  private void indexInWorker() throws IOException {
+    final var descriptor = Files.createTempFile("hict-fasta-index-", ".bin");
+    try {
+      WorkerJobs.index("fasta_index", "fasta-index", path,
+        List.of(path.toString(), descriptor.toString(), indexedPath.toString()), false, message -> { });
+      readWorkerIndex(descriptor);
+    } catch (InterruptedException cancelled) {
+      Thread.currentThread().interrupt();
+      throw new InterruptedIOException("FASTA indexing cancelled");
+    } catch (IOException | RuntimeException failure) {
+      throw failure;
+    } catch (Exception failure) {
+      throw new IOException("The FASTA index could not be prepared", failure);
+    } finally {
+      Files.deleteIfExists(descriptor);
+    }
+  }
+
+  static void writeWorkerIndex(Path input, Path descriptor, Path unpacked) throws IOException {
+    final var indexed = new IndexedFastaSource(input, unpacked, false);
+    try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(descriptor)))) {
+      out.writeInt(INDEX_MAGIC);
+      out.writeInt(indexed.sequences.size());
+      for (var entry : indexed.sequences.entrySet()) {
+        out.writeUTF(entry.getKey());
+        out.writeLong(entry.getValue().length);
+        out.writeInt(entry.getValue().runs.size());
+        for (var run : entry.getValue().runs) {
+          out.writeLong(run.start());
+          out.writeLong(run.offset());
+          out.writeLong(run.bases());
+          out.writeLong(run.stride());
+          out.writeLong(run.lines());
+        }
+      }
+    }
+  }
+
+  private void readWorkerIndex(Path descriptor) throws IOException {
+    final long size = Files.size(descriptor);
+    if (size > Math.min(64L << 20, Runtime.getRuntime().maxMemory() / 12)) {
+      throw new IOException("The FASTA has too many separate sequence lines to index within the server memory limit. Rewrap its sequences and link it again.");
+    }
+    try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(descriptor)))) {
+      if (in.readInt() != INDEX_MAGIC) throw new IOException("The FASTA worker returned an invalid index");
+      int remaining = in.readInt();
+      if (remaining <= 0 || remaining > size / 14) throw new IOException("The FASTA worker returned an invalid sequence count");
+      for (; remaining > 0; remaining--) {
+        final var name = in.readUTF();
+        final var sequence = new Sequence();
+        sequence.length = in.readLong();
+        int runs = in.readInt();
+        if (runs < 0 || runs > size / 40) throw new IOException("The FASTA worker returned an invalid line index");
+        for (; runs > 0; runs--) {
+          sequence.runs.add(new Run(in.readLong(), in.readLong(), in.readLong(), in.readLong(), in.readLong()));
+        }
+        sequences.put(name, sequence);
+      }
+    }
+  }
+
+  private void scan(boolean gzip) throws IOException {
     // Scan bytes once, retaining only headers and regular-line runs. Even an
     // unwrapped chromosome does not allocate a chromosome-sized text buffer.
     byte[] block=new byte[1<<20];long position=0,lineStart=0,first=-1,last=-1;
@@ -58,6 +141,7 @@ final class IndexedFastaSource implements AutoCloseable {
         var copy=gzip?Files.newOutputStream(indexedPath):OutputStream.nullOutputStream()) {
       for(int size;(size=in.read(block))!=-1;) {
         if(Thread.currentThread().isInterrupted()) throw new InterruptedIOException("FASTA indexing cancelled");
+        WorkerProgress.addBytes(size);
         if(gzip)copy.write(block,0,size);
         for(int i=0;i<size;i++,position++) {
           int b=block[i]&255;
@@ -80,13 +164,7 @@ final class IndexedFastaSource implements AutoCloseable {
           if(id.isEmpty()||sequences.putIfAbsent(id,new Sequence())!=null)throw new IllegalArgumentException("Empty or duplicate FASTA identifier: "+id);
         } else if(current!=null && first>=0)current.line(first,last-first+1,position-lineStart);
       }
-      if(sequences.isEmpty())throw new IllegalArgumentException("FASTA contains no sequences");verify();
-    } catch(IOException | RuntimeException | Error failure) {
-      if(gzip) {
-        try { Files.deleteIfExists(indexedPath); }
-        catch(IOException cleanup) { failure.addSuppressed(cleanup); }
-      }
-      throw failure;
+      if(sequences.isEmpty())throw new IllegalArgumentException("FASTA contains no sequences");
     }
   }
   LinkedHashMap<String,Long> lengths() {

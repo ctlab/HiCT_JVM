@@ -151,6 +151,10 @@ public class HictCli implements Runnable {
       System.exit(CommandLine.ExitCode.USAGE);
       return;
     }
+    if (args.length > 0 && "worker".equals(args[0])) {
+      System.exit(ru.itmo.ctlab.hict.hict_server.workers.WorkerCommand.run(Arrays.copyOfRange(args, 1, args.length)));
+      return;
+    }
     if ((args.length == 0 && launcherGuiRequested()) || (args.length > 0 && "launcher".equals(args[0])))
       LauncherDpi.configureBeforeAwt();
     final CommandLine commandLine = new CommandLine(new HictCli())

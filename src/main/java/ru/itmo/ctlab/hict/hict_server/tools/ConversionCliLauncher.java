@@ -10,6 +10,7 @@ import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictToMcoolExportPipel
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkConversionPipeline;
 import ru.itmo.ctlab.hict.hict_server.handlers.conversion.HictkLoadOptions;
 import ru.itmo.ctlab.hict.hict_server.util.ProcessTree;
+import ru.itmo.ctlab.hict.hict_server.workers.WorkerProgress;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -31,9 +32,14 @@ public class ConversionCliLauncher {
   private static final long PROGRESS_REPEAT_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(30L);
 
   public static void main(String[] args) {
+    final int exit = run(args);
+    if (exit != 0) System.exit(exit);
+  }
+
+  public static int run(String[] args) {
     if (args.length == 0 || "help".equals(args[0])) {
       printHelp();
-      return;
+      return 0;
     }
 
     final boolean serverJob = "server-job".equals(args[0]);
@@ -108,7 +114,7 @@ public class ConversionCliLauncher {
         System.err.println();
         printHelp();
       }
-      System.exit(2);
+      return 2;
     } catch (final Exception ex) {
       if (serverJob) {
         printJobError(ex);
@@ -121,12 +127,13 @@ public class ConversionCliLauncher {
           System.err.println("Run again with --verbose for a stack trace.");
         }
       }
-      System.exit(1);
+      return 1;
     } catch (LinkageError | OutOfMemoryError fatal) {
       if (!serverJob) throw fatal;
       printJobError(fatal);
-      System.exit(1);
+      return fatal instanceof OutOfMemoryError ? ru.itmo.ctlab.hict.hict_server.workers.WorkerProgress.OUT_OF_MEMORY : 1;
     }
+    return 0;
   }
 
   private static void printJobError(Throwable failure) {
@@ -136,7 +143,11 @@ public class ConversionCliLauncher {
   }
 
   private static void runServerJob(ConversionDirection direction, ConversionOptions options, ArgParser parser) throws Exception {
-    final Consumer<String> logger = System.out::println;
+    WorkerProgress.observeOutput(options.outputPath());
+    final Consumer<String> logger = message -> {
+      WorkerProgress.logStage(message);
+      System.out.println(message);
+    };
     final var manager = new ExternalToolchainManager();
     if (direction == ConversionDirection.HICT_TO_MCOOL) {
       new HictToMcoolExportPipeline(manager).convert(options, logger);

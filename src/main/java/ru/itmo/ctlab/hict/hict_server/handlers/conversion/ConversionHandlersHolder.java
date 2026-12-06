@@ -137,9 +137,10 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
               : List.<BackgroundJob.Output>of();
             return new BackgroundJob(job.jobId, "conversion", job.status,
               job.overallProgress, job.createdAtMs, job.startedAtMs, job.finishedAtMs,
-              job.currentStageLabel, job.error, outputs, new BackgroundJob.Details(
+              job.workerMessage(), job.error, outputs, new BackgroundJob.Details(
                 example == null ? job.sourcePath.getFileName().toString() : example.title(),
-                null, null, null, List.of(), example == null ? null : example.id(), job.resourceSummary()));
+                job.workerProgress == null ? null : job.workerProgress.completedBytes(), null, null, List.of(),
+                example == null ? null : example.id(), job.resourceSummary()));
         }).toList();
     }
 
@@ -969,7 +970,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
             final var options = requestedOptions.withOutputPath(staging.resolve(job.outputPath.getFileName()));
             job.workingOutputPath = options.outputPath();
             ConversionChildProcess.run(job.direction, options, job.loadOptions, conversionLogger,
-              job::trackProcess, job.cancelRequested::get, scratch);
+              job::trackProcess, job.cancelRequested::get, scratch, progress -> job.workerProgress = progress);
             synchronized (job) {
                 if (job.cancelRequested.get()) throw new java.util.concurrent.CancellationException();
                 JobArtifacts.publish(vertx.sharedData().getLocalMap("hict_server"), options.outputPath(), job.outputPath, job.overwrite);
@@ -1291,6 +1292,7 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
         private volatile long finishedAtMs = 0L;
         private volatile Thread workerThread = null;
         private volatile Process activeProcess = null;
+        private volatile ru.itmo.ctlab.hict.hict_server.workers.WorkerProcess.Progress workerProgress;
         private volatile Path workingOutputPath;
         private Path assemblySnapshot;
         private boolean overwrite;
@@ -1330,6 +1332,12 @@ public class ConversionHandlersHolder extends HandlersHolder implements AutoClos
 
         private synchronized ConversionJobDTO.Resources resourceSummary() {
             return resources;
+        }
+
+        private String workerMessage() {
+            final var progress = workerProgress;
+            if (progress == null || !"running".equals(status)) return currentStageLabel;
+            return progress.stalled() ? "Not responding" : progress.step();
         }
 
         private void recordResources(int used, Long budget, Long reserved, Long peak) {
