@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Cache ruler dimensions between workspace resizes to avoid synchronous layout reads during map navigation.
+
 - Explain when hictk is unavailable during wizard conversion and check pipeline keyboard navigation after the controls finish loading.
 
 - Open the converted map before applying optional files, report each result with recovery actions, and offer to reuse the saved conversion.

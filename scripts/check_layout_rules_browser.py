@@ -322,6 +322,29 @@ def check_layout(page, check, args):
 
     check.step("dialogs-and-footers-fit", dialogs_fit)
 
+    def rulers_follow_workspace_resize():
+        original = page.viewport_size
+        assert original
+        resized = {"width": original["width"] + 112, "height": original["height"] + 80}
+        ruler_sizes = """() => ['horizontal', 'vertical'].map(axis => {
+            const parent = document.getElementById(axis + '-ruler-div');
+            const canvas = parent?.querySelector('canvas');
+            return [parent?.clientWidth, parent?.clientHeight, canvas?.width, canvas?.height];
+        })"""
+        before = page.evaluate(ruler_sizes)
+        try:
+            page.set_viewport_size(resized)
+            page.wait_for_function("""old => ['horizontal', 'vertical'].every((axis, i) => {
+                const parent = document.getElementById(axis + '-ruler-div');
+                const canvas = parent?.querySelector('canvas');
+                return canvas && canvas.width === parent.clientWidth && canvas.height === parent.clientHeight &&
+                    (canvas.width !== old[i][2] || canvas.height !== old[i][3]);
+            })""", arg=before)
+        finally:
+            page.set_viewport_size(original)
+
+    check.step("rulers-follow-workspace-resize", rulers_follow_workspace_resize)
+
 
 def assert_dialog_fits(dialog):
     assert dialog.evaluate("""dialog => {
