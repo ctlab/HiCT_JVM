@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Warm both layouts before measuring packaged reversal performance.
+
 - Preserve contig names across AGP reloads and recover obsolete name overrides when saving or opening sessions.
 
 - Retry the hosted Apple Silicon updater check after a GitHub API rate limit.

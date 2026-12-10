@@ -450,7 +450,8 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
         def measure_navigation():
             nonlocal zoom
             page.evaluate(PROBE_JAVASCRIPT)
-            profile.send("Profiler.start")
+            if sample_cpu:
+                profile.send("Profiler.start")
             try:
                 for index, scale in enumerate(ZOOM_LEVELS):
                     zoom = f"{index}-{scale:.5g}"
@@ -479,8 +480,9 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                         page.locator("#hic-contact-map").screenshot(path=str(evidence / f"{phase}-{index}.png"))
             finally:
                 browser_timings[phase] = page.evaluate("window.finishFineLayerProbe()")
-                cpu = profile.send("Profiler.stop")["profile"]
-                (evidence / f"{phase}.cpuprofile").write_text(json.dumps(cpu))
+                if sample_cpu:
+                    cpu = profile.send("Profiler.stop")["profile"]
+                    (evidence / f"{phase}.cpuprofile").write_text(json.dumps(cpu))
 
         def measure_pixels(stage):
             # Read the exact same reference loci and cross-border cells on
@@ -666,6 +668,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
                     check_geometry()
                     check_outline_fragments()
                 else:
+                    settle(include_overview=True)
                     measure_navigation()
                 values = measure_pixels(phase)
                 if phase == "before":

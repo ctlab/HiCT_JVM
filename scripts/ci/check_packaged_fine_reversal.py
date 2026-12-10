@@ -169,12 +169,16 @@ def main():
                 else:
                     groups = defaultdict(list)
                     browser_timings = []
+                    # Warm both layouts in the same JVM used for the measured
+                    # trials. Keep its diagnostic profiles out of those trials.
+                    run(web, address, out / "warmup", snapshot, START, BORDER, synthetic=True)
                     # Sample matched edits with fresh browsers. At some zooms a
                     # single viewport serves fewer than 20 tiles, making p95
                     # the maximum and too sensitive to one delayed request.
                     for index in range(1, 4):
                         trial_groups, trial_browser_timings = run(
-                            web, address, out / f"trial-{index}", snapshot, START, BORDER, synthetic=True)
+                            web, address, out / f"trial-{index}", snapshot, START, BORDER,
+                            synthetic=True, sample_cpu=False)
                         for key, samples in trial_groups.items():
                             groups[key].extend(samples)
                         browser_timings.extend(trial_browser_timings.values())
