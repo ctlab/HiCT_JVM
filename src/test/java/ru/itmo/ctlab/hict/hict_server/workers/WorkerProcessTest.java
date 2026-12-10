@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -22,6 +23,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WorkerProcessTest {
   @TempDir Path directory;
+
+  @Test void resolvesWorkersFromTheCurrentRuntimeWhenTheProcessCommandIsMissing() throws Exception {
+    final var home = Path.of(System.getProperty("java.home"));
+    final var executable = WorkerProcess.javaExecutable(Optional.empty(), home);
+    assertEquals(home.resolve("bin"), executable.getParent());
+    assertTrue(Files.isExecutable(executable));
+    assertEquals(executable, WorkerProcess.javaExecutable(Optional.of(executable.toString()), directory));
+    var missing = assertThrows(IOException.class, () -> WorkerProcess.javaExecutable(Optional.empty(), directory));
+    assertTrue(missing.getMessage().contains("running Java installation"));
+  }
 
   @Test void reservationsQueueAndReleaseWithinTheHostBudget() throws Exception {
     final long mib = WorkerMemoryBudget.MIB;
@@ -91,8 +102,8 @@ class WorkerProcessTest {
     }
   }
 
-  private static List<String> fixtureCommand(long heap, String mode) {
-    return List.of(ProcessHandle.current().info().command().orElseThrow(), "-Xmx" + heap,
+  private static List<String> fixtureCommand(long heap, String mode) throws IOException {
+    return List.of(WorkerProcess.javaExecutable().toString(), "-Xmx" + heap,
       "-cp", System.getProperty("hict.test.workerClasspath"), Fixture.class.getName(), mode);
   }
 
@@ -104,7 +115,7 @@ class WorkerProcessTest {
       }
       final int exit = WorkerCommand.execute(args[0].equals("tree") ? "Preparing test process" : "Allocating test data", () -> {
         if (args[0].equals("tree")) {
-          final var child = new ProcessBuilder(ProcessHandle.current().info().command().orElseThrow(), "-Xmx32m",
+          final var child = new ProcessBuilder(WorkerProcess.javaExecutable().toString(), "-Xmx32m",
             "-cp", System.getProperty("java.class.path"), Fixture.class.getName(), "hold").start();
           System.out.println("Test descendant " + child.pid());
           Thread.sleep(60_000);

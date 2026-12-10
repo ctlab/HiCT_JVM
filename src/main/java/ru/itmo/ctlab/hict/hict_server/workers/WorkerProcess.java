@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.FutureTask;
@@ -64,9 +65,7 @@ public final class WorkerProcess {
   public static List<String> command(long heapBytes, Path scratch, Map<String, String> properties,
                                      String operation, List<String> parameters) throws Exception {
     final var command = new ArrayList<String>();
-    final var java = ProcessHandle.current().info().command().orElseThrow(
-      () -> new IOException("Could not identify the running HiCT Java executable"));
-    command.add(java);
+    command.add(javaExecutable().toString());
     command.add("-Xmx" + heapBytes);
     command.add("-Djava.io.tmpdir=" + scratch.toAbsolutePath());
     command.add("-Dvertx.cacheDirBase=" + scratch.resolve("vertx-cache").toAbsolutePath());
@@ -84,6 +83,20 @@ public final class WorkerProcess {
     command.addAll(List.of("-cp", classpath, HictCli.class.getName(), "worker", operation));
     command.addAll(parameters);
     return command;
+  }
+
+  static Path javaExecutable() throws IOException {
+    return javaExecutable(ProcessHandle.current().info().command(), Path.of(System.getProperty("java.home")));
+  }
+
+  static Path javaExecutable(Optional<String> runningCommand, Path javaHome) throws IOException {
+    if (runningCommand.isPresent()) return Path.of(runningCommand.get());
+    // macOS can omit process command metadata. Use the same runtime even when
+    // that happens, including a Launcher-provided runtime with no Java on PATH.
+    final boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("win");
+    final Path executable = javaHome.resolve("bin").resolve(windows ? "java.exe" : "java");
+    if (Files.isRegularFile(executable) && Files.isExecutable(executable)) return executable;
+    throw new IOException("Could not find the HiCT worker's Java executable in the running Java installation: " + executable);
   }
 
   public static void run(ProcessBuilder builder, long heapBytes, Path logPath, boolean track,

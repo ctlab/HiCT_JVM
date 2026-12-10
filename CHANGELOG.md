@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Start workers from the running Java installation when macOS omits the process command.
+
 - Warm both layouts before measuring packaged reversal performance.
 
 - Preserve contig names across AGP reloads and recover obsolete name overrides when saving or opening sessions.
