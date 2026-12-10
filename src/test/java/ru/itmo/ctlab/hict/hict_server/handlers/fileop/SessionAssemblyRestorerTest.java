@@ -8,13 +8,72 @@ import ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.resolution.ResolutionDescriptor;
 import ru.itmo.ctlab.hict.hict_library.domain.QueryLengthUnit;
+import ru.itmo.ctlab.hict.hict_library.history.EditJournal;
 import ru.itmo.ctlab.hict.hict_server.dto.response.fileop.SessionSnapshotDTO;
+import java.io.StringReader;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SessionAssemblyRestorerTest {
   @TempDir Path directory;
+
+  @Test void carriesSplitNamesThroughAgpLoadAndRoundTripsTheJournalledAssembly() throws Exception {
+    var path = ReinforcementHdf5Fixture.create(directory, "renamed-split", List.of(4L, 10L));
+    var options = new ChunkedFile.ChunkedFileOptions(path, 1, 2);
+    try (var live = new ChunkedFile(options); var candidate = new ChunkedFile(options)) {
+      live.scaffoldingOperations().splitContigAtBp(0, 8);
+      var before = live.getAssemblyInfo().contigs();
+      int oldLeft = before.get(0).descriptor().getContigId(), oldRight = before.get(1).descriptor().getContigId();
+      live.setContigNameOverride(oldLeft, "Left");
+      live.setContigNameOverride(oldRight, "Right");
+      var original = SessionSnapshotDTO.source(live, "", "");
+      var journal = new EditJournal<>(live.snapshotAssembly());
+
+      live.importAGP(new StringReader("left_object\t1\t8\t1\tW\ttiny\t1\t8\t-\n"
+        + "right_object\t1\t9\t1\tW\ttiny\t9\t17\t+\n"));
+      journal.append("Load AGP", live.snapshotAssembly());
+      var after = live.getAssemblyInfo().contigs();
+      int newLeft = after.get(0).descriptor().getContigId(), newRight = after.get(1).descriptor().getContigId();
+      assertNotEquals(oldLeft, newLeft);
+      assertNotEquals(oldRight, newRight);
+      assertEquals(java.util.Map.of(newLeft, "Left", newRight, "Right"), live.getContigNameOverrides());
+      var saved = SessionSnapshotDTO.source(live, "", "");
+      SessionAssemblyRestorer.restore(candidate, saved);
+      SessionAssemblyRestorer.verifyContactBinMapping(live, candidate);
+      assertEquals(saved, SessionSnapshotDTO.source(candidate, "", ""));
+
+      int undo = journal.target("undo", null);
+      live.restoreAssembly(journal.stateAt(undo));
+      journal.movedTo(undo);
+      assertEquals(original, SessionSnapshotDTO.source(live, "", ""));
+      assertEquals(java.util.Map.of(oldLeft, "Left", oldRight, "Right"), live.getContigNameOverrides());
+    }
+  }
+
+  @Test void filtersOldOverridesFromSavedNamesAndUniqueness() throws Exception {
+    var path = ReinforcementHdf5Fixture.create(directory, "removed-split", List.of(4L, 10L));
+    try (var live = new ChunkedFile(new ChunkedFile.ChunkedFileOptions(path, 1, 2))) {
+      live.importAGP(new StringReader("left\t1\t8\t1\tW\ttiny\t1\t8\t+\n"
+        + "right\t1\t9\t1\tW\ttiny\t9\t17\t+\n"));
+      int removed = live.getAssemblyInfo().contigs().getFirst().descriptor().getContigId();
+      live.setContigNameOverride(removed, "Taken");
+      live.importAGP(new StringReader("whole\t1\t17\t1\tW\ttiny\t1\t17\t+\n"));
+      assertFalse(live.getContigNameOverrides().containsKey(removed));
+
+      // Simulate an already-affected live session and the descriptors it retained.
+      live.getContigNameOverrides().put(removed, "Taken");
+      live.getScaffoldNameOverrides().put(1234L, "Old_scaffold");
+      assertFalse(live.getAllContigDisplayNames().contains("Taken"));
+      assertFalse(live.getAllScaffoldDisplayNames().contains("Old_scaffold"));
+      var dropped = new ArrayList<String>();
+      var saved = SessionSnapshotDTO.source(live.snapshotAssembly(), "", "", null, dropped);
+      assertTrue(saved.getJsonObject("contigNameOverrides").isEmpty());
+      assertTrue(saved.getJsonObject("scaffoldNameOverrides").isEmpty());
+      assertEquals(List.of("contig “Taken” (ID " + removed + ")", "scaffold “Old_scaffold” (ID 1234)"), dropped);
+    }
+  }
 
   @Test void restoresPreGeometrySnapshotsWithoutChangingLegacySplitSemantics() throws Exception {
     var path = ReinforcementHdf5Fixture.create(directory, "legacy", List.of(4L, 10L));

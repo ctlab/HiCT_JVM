@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import ru.itmo.ctlab.hict.hict_server.handlers.tiles.RenderPipelineConfig;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -89,6 +91,23 @@ class SessionSnapshotDecoderTest {
     rejects("assemblySource", x -> x.put("assemblySource", "SECONDARY"));
     rejects("renderPipeline.upperExpression.trackId", x -> x.getJsonObject("renderPipeline")
       .put("upperExpression", new JsonObject().put("type", "track1d").put("trackId", "missing")));
+  }
+
+  @Test void portableRestoreDropsStaleNamesAndStrictDecodeExplainsTheProblem() {
+    var json = valid();
+    var primary = json.getJsonObject("primary");
+    primary.getJsonObject("contigNameOverrides").put("0", "active").put("1680", "obsolete");
+    primary.getJsonObject("scaffoldNameOverrides").put("20", "removed_scaffold");
+    var strict = assertThrows(IllegalArgumentException.class, () -> SessionSnapshotDecoder.decode(json));
+    assertTrue(strict.getMessage().contains("Contig name override for ID 1680 refers to a contig that is no longer in the assembly"));
+    var dropped = new ArrayList<String>();
+    var decoded = SessionSnapshotDecoder.decode(json, dropped);
+    assertEquals(new JsonObject().put("0", "active"), decoded.snapshot().primary().getJsonObject("contigNameOverrides"));
+    assertTrue(decoded.snapshot().primary().getJsonObject("scaffoldNameOverrides").isEmpty());
+    assertEquals(List.of("contig “obsolete” (ID 1680)", "scaffold “removed_scaffold” (ID 20)"), dropped);
+    assertEquals("obsolete", primary.getJsonObject("contigNameOverrides").getString("1680"));
+    primary.getJsonObject("contigNameOverrides").put("1680", "invalid name");
+    assertThrows(IllegalArgumentException.class, () -> SessionSnapshotDecoder.decode(json, new ArrayList<>()));
   }
 
   @Test void rejectsInvalidFingerprintsHashesAndScaffoldIntervals() {

@@ -34,6 +34,11 @@ public final class SessionSnapshotDecoder {
   private SessionSnapshotDecoder() {}
 
   public static Decoded decode(JsonObject input) {
+    return decode(input, null);
+  }
+
+  /** Recover obsolete name entries when opening a portable session. All other checks still apply. */
+  static Decoded decode(JsonObject input, List<String> droppedNames) {
     var decoder = new SessionSnapshotDecoder();
     decoder.bound(input, "snapshot", 0);
     if (input == null) fail("snapshot", "expected an object");
@@ -42,15 +47,15 @@ public final class SessionSnapshotDecoder {
     var root = input.copy();
     final int snapshotVersion = (int) integer(root, "snapshotVersion", "snapshot", 1, 2);
     var primary = object(root, "primary", "snapshot");
-    source(primary, "primary", snapshotVersion);
+    source(primary, "primary", snapshotVersion, droppedNames);
     JsonObject secondary = null;
     if (root.getValue("secondary") != null) {
       secondary = object(root, "secondary", "snapshot");
-      source(secondary, "secondary", snapshotVersion);
+      source(secondary, "secondary", snapshotVersion, droppedNames);
     }
     String active = choice(root, "assemblySource", "snapshot", "PRIMARY", "SECONDARY");
     if (active.equals("SECONDARY") && secondary == null) fail("snapshot.assemblySource", "secondary source is missing");
-    var layers = decodeLayers(root, primary, secondary, active, snapshotVersion);
+    var layers = decodeLayers(root, primary, secondary, active, snapshotVersion, droppedNames);
     var trackArray = array(root, "tracks", "snapshot");
     var definitions = new ArrayList<Track1DManager.TrackSummary>();
     var ids = new HashSet<String>();
@@ -95,7 +100,7 @@ public final class SessionSnapshotDecoder {
   }
 
   private static JsonArray decodeLayers(JsonObject root, JsonObject primary, JsonObject secondary,
-                                        String active, int snapshotVersion) {
+                                        String active, int snapshotVersion, List<String> droppedNames) {
     var layers = root.containsKey("layers") ? array(root, "layers", "snapshot") : new JsonArray();
     if (layers.isEmpty()) {
       var legacy = new JsonArray().add(legacyLayer("PRIMARY", primary, active, 0));
@@ -147,7 +152,7 @@ public final class SessionSnapshotDecoder {
         layer.put("path", alias.getString("filename"));
       } else {
         var definition = object(layer, "source", field);
-        source(definition, field + ".source", snapshotVersion);
+        source(definition, field + ".source", snapshotVersion, droppedNames);
         if (!path.equals(definition.getString("filename"))) fail(field + ".path", "does not match the source");
       }
     }
@@ -277,7 +282,7 @@ public final class SessionSnapshotDecoder {
     if (scope.containsKey("endBp")) integer(scope, "endBp", path, selectionEnd, selectionEnd);
   }
 
-  private static void source(JsonObject source, String path, int snapshotVersion) {
+  private static void source(JsonObject source, String path, int snapshotVersion, List<String> droppedNames) {
     if (source.containsKey("exampleProvenance"))
       ru.itmo.ctlab.hict.hict_server.examples.ExampleSourceProvenance.validate(
         object(source, "exampleProvenance", path), source.getString("filename"));
@@ -369,16 +374,21 @@ public final class SessionSnapshotDecoder {
         fail(field + ".scaffoldBordersBP.lengthBp", "does not match interval");
       previousEnd = end;
     }
-    overrides(object(source, "contigNameOverrides", path), contigIds, path + ".contigNameOverrides");
-    overrides(object(source, "scaffoldNameOverrides", path), scaffoldIds, path + ".scaffoldNameOverrides");
+    overrides(object(source, "contigNameOverrides", path), contigIds, path + ".contigNameOverrides", "contig", droppedNames);
+    overrides(object(source, "scaffoldNameOverrides", path), scaffoldIds, path + ".scaffoldNameOverrides", "scaffold", droppedNames);
     object(source, "capabilities", path);
   }
 
-  private static void overrides(JsonObject names, Set<Long> ids, String path) {
-    for (String key : names.fieldNames()) {
+  private static void overrides(JsonObject names, Set<Long> ids, String path, String kind, List<String> droppedNames) {
+    for (String key : List.copyOf(names.fieldNames())) {
       long id = decimalKey(key, path + "." + key, 0);
-      if (!ids.contains(id)) fail(path + "." + key, "references a missing component");
       name(names, key, path);
+      if (ids.contains(id)) continue;
+      if (droppedNames == null) fail(path + "." + key, (kind.equals("contig") ? "Contig" : "Scaffold")
+        + " name override for ID " + id + " refers to a " + kind
+        + " that is no longer in the assembly. Remove this override and open the session again.");
+      droppedNames.add(SessionSnapshotDTO.describeNameOverride(kind, id, names.getString(key)));
+      names.remove(key);
     }
   }
 

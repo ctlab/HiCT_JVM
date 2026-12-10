@@ -444,7 +444,8 @@ public class FileOpHandlersHolder extends HandlersHolder {
         if (!(tracksValue instanceof Boolean)) throw new io.vertx.ext.web.handler.HttpException(400, "verifyTrackDefinitions must be a boolean");
         final boolean verifyTracks = (Boolean) tracksValue;
         final var capture = captureSession(map, Long.MAX_VALUE);
-        final var snapshot = capture.serialize(verify, fingerprintFiles, verifyTracks, fingerprintAlgorithm);
+        final var droppedNames = new java.util.ArrayList<String>();
+        final var snapshot = capture.serialize(verify, fingerprintFiles, verifyTracks, fingerprintAlgorithm, droppedNames);
         if (verify && !(fingerprintFiles && verifyTracks)) {
           verifySessionAssembly(primary.getChunkedFile(), snapshot.primary());
           if (secondary != null) verifySessionAssembly(secondary.getChunkedFile(), snapshot.secondary());
@@ -484,8 +485,10 @@ public class FileOpHandlersHolder extends HandlersHolder {
             if (secondary != null) SessionAssemblyRestorer.verifyContactBinMapping(secondary.getChunkedFile(), candidate.secondary());
           }
         }
-        return snapshot;
-      }, result -> ctx.response().putHeader("content-type", "application/json").end(io.vertx.core.json.Json.encode(result)));
+        final var response = JsonObject.mapFrom(snapshot);
+        if (!droppedNames.isEmpty()) response.put("nameOverrideWarning", SessionSnapshotDTO.nameOverrideWarning(droppedNames));
+        return response;
+      }, ctx::json);
     });
 
     router.post("/session/restore").handler(ctx -> {
@@ -880,11 +883,12 @@ public class FileOpHandlersHolder extends HandlersHolder {
       final var dataDirectory = ((ShareableWrappers.PathWrapper) map.get("dataDirectory")).getPath();
       final var processedWrapper = (ShareableWrappers.PathWrapper) map.get("processedDirectory");
       final var processed = processedWrapper == null ? dataDirectory.resolve("processed") : processedWrapper.getPath();
-      final var snapshot = "hict-session".equals(document.getValue("format"))
-        ? document.getJsonObject("snapshot") : document;
+      final boolean portable = "hict-session".equals(document.getValue("format"));
+      final var snapshot = portable ? document.getJsonObject("snapshot") : document;
+      final var droppedNames = new java.util.ArrayList<String>();
       final SessionSnapshotDecoder.Decoded decoded;
       try {
-        decoded = SessionSnapshotDecoder.decode(snapshot);
+        decoded = SessionSnapshotDecoder.decode(snapshot, portable ? droppedNames : null);
       } catch (IllegalArgumentException invalid) {
         throw new io.vertx.ext.web.handler.HttpException(400, invalid.getMessage());
       }
@@ -988,6 +992,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
         .put("secondarySource", secondaryStatusJson(map))
         .mergeIn(workspace.snapshot())
         .put("openFileResponse", openResponse)
+        .put("nameOverrideWarning", droppedNames.isEmpty() ? null : SessionSnapshotDTO.nameOverrideWarning(droppedNames))
         .put("visualizationOptions", saved.visualizationOptions().copy())
         .put("renderPipeline", saved.renderPipeline().copy())
         .put("tracks", saved.tracks().copy());

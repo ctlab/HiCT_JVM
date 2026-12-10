@@ -931,6 +931,7 @@ paths:
                   snapshotVersion: { type: integer, enum: [1, 2], description: New captures use v2 with explicit bin origins and exact-cut replay support. V1 snapshots remain readable with their original destructive split semantics. }
                   filesFingerprinted: { type: boolean }
                   tracksVerified: { type: boolean }
+                  nameOverrideWarning: { type: string, description: Lists names omitted because their components are absent from the current assembly. }
                   layers:
                     type: array
                     minItems: 1
@@ -963,7 +964,7 @@ paths:
     post:
       tags: [Session]
       summary: Replace the live session with a saved snapshot
-      description: Accepts a portable session document, an existing autosave by file name, or the body produced by /session/snapshot with fingerprintFiles enabled. The snapshot is validated, then every resource (both sources with their edited assemblies, linked FASTA files, tracks, processing graph and visualization options) is prepared in an isolated candidate and its files are checked before and after preparation. Only a complete candidate is published, in one step, and the previous resources are closed afterwards. Any failure leaves the current session unchanged. The response has the shape of /attach plus the restored assemblySource, renderPipeline, visualizationOptions and tracks.
+      description: Accepts a portable session document, an existing autosave by file name, or the body produced by /session/snapshot with fingerprintFiles enabled. When opening a portable document or an autosave, obsolete name overrides are dropped and listed in nameOverrideWarning. Raw snapshots are checked strictly. The snapshot is validated, then every resource (both sources with their edited assemblies, linked FASTA files, tracks, processing graph and visualization options) is prepared in an isolated candidate and its files are checked before and after preparation. Only a complete candidate is published, in one step, and the previous resources are closed afterwards. Any failure leaves the current session unchanged. The response has the shape of /attach plus the restored assemblySource, renderPipeline, visualizationOptions and tracks.
       operationId: restoreSession
       requestBody:
         required: true
@@ -972,6 +973,8 @@ paths:
             schema:
               type: object
               properties:
+                format: { type: string, enum: [hict-session], description: Marks an imported portable session. }
+                snapshot: { type: object, additionalProperties: true, description: Resource snapshot in the portable session document. }
                 autosaveFile: { type: string, description: An existing autosave file name from the autosave list }
                 replacements: { type: object, additionalProperties: { type: string }, description: Relocated file names keyed by the original session path }
               additionalProperties: true
@@ -995,6 +998,7 @@ paths:
                   visualizationOptions: { type: object, additionalProperties: true }
                   tracks: { type: array, items: { type: object, additionalProperties: true } }
                   recoveredEdits: { type: integer, nullable: true, minimum: 0 }
+                  nameOverrideWarning: { type: string, nullable: true, description: Lists obsolete names dropped while opening a portable session. }
         '400': { description: Malformed snapshot }
         '409':
           description: A required resource is missing or its fingerprint changed

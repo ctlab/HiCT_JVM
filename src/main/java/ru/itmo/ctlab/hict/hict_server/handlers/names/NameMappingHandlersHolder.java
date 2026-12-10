@@ -213,11 +213,9 @@ public class NameMappingHandlersHolder extends HandlersHolder {
   }
 
   private void validateContigRename(final @NotNull ChunkedFile chunkedFile, final int contigId, final @NotNull String newName) {
-    try {
-      chunkedFile.getContigOriginalName(contigId);
-    } catch (IllegalArgumentException unknown) {
-      throw new io.vertx.ext.web.handler.HttpException(404, unknown.getMessage());
-    }
+    if (chunkedFile.getContigTree().getOrderedContigList().stream()
+      .noneMatch(tuple -> tuple.descriptor().getContigId() == contigId))
+      throw new io.vertx.ext.web.handler.HttpException(404, "Contig ID " + contigId + " is no longer in the assembly.");
     if (newName.isBlank()) {
       return;
     }
@@ -246,7 +244,14 @@ public class NameMappingHandlersHolder extends HandlersHolder {
 
   private void validateContigMappingImport(final @NotNull ChunkedFile chunkedFile, final @NotNull Map<Integer, String> updates) {
     final var finalNames = new HashMap<Integer, String>();
-    chunkedFile.getContigTree().getContigDescriptors().keySet().forEach(id -> finalNames.put(id, chunkedFile.getContigDisplayName(id)));
+    chunkedFile.getContigTree().getOrderedContigList().forEach(tuple -> {
+      var id = tuple.descriptor().getContigId();
+      finalNames.put(id, chunkedFile.getContigDisplayName(id));
+    });
+    for (var id : updates.keySet()) {
+      if (!finalNames.containsKey(id))
+        throw new io.vertx.ext.web.handler.HttpException(404, "Contig ID " + id + " is no longer in the assembly.");
+    }
     updates.forEach((id, name) -> finalNames.put(id, name.isBlank() ? chunkedFile.getContigOriginalName(id) : name));
     final var seen = new HashSet<String>();
     for (final var name : finalNames.values()) {

@@ -13,6 +13,9 @@ import java.util.Comparator;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /** Server capture used to construct a portable session, not itself a saved session document. */
@@ -46,11 +49,18 @@ public record SessionSnapshotDTO(int snapshotVersion, boolean assemblyVerified, 
 
   public static JsonObject source(ChunkedFile.AssemblySnapshot root, String filename, String fastaFilename,
                                   JsonObject exampleProvenance) {
+    return source(root, filename, fastaFilename, exampleProvenance, null);
+  }
+
+  public static JsonObject source(ChunkedFile.AssemblySnapshot root, String filename, String fastaFilename,
+                                  JsonObject exampleProvenance, List<String> droppedNames) {
     var file = root.owner();
     var contigs = ContigTree.orderedContigs(root.contigs());
     var scaffolds = ScaffoldTree.orderedScaffolds(root.scaffolds().root());
-    var contigNames = root.contigNames().entries();
-    var scaffoldNames = root.scaffoldNames().entries();
+    var contigNames = activeOverrides(root.contigNames().entries(), contigs.stream()
+      .map(tuple -> tuple.descriptor().getContigId()).collect(Collectors.toSet()), "contig", droppedNames);
+    var scaffoldNames = activeOverrides(root.scaffoldNames().entries(), scaffolds.stream()
+      .map(tuple -> tuple.scaffoldDescriptor().scaffoldId()).collect(Collectors.toSet()), "scaffold", droppedNames);
     var agp = file.getAgpProcessor().assemblyRecords(contigs, scaffolds, contigNames, scaffoldNames, root.annotations()).stream()
       .map(Object::toString).collect(Collectors.joining("\n", "", "\n"));
     final String hash;
@@ -75,5 +85,24 @@ public record SessionSnapshotDTO(int snapshotVersion, boolean assemblyVerified, 
       source.put("splitEdits", replay);
     }
     return source;
+  }
+
+  private static <K> Map<K, String> activeOverrides(Map<K, String> names, Set<K> ids, String kind,
+                                                   List<String> droppedNames) {
+    var active = new java.util.LinkedHashMap<K, String>();
+    names.forEach((id, name) -> {
+      if (ids.contains(id)) active.put(id, name);
+      else if (droppedNames != null) droppedNames.add(describeNameOverride(kind, id, name));
+    });
+    return active;
+  }
+
+  public static String describeNameOverride(String kind, Object id, String name) {
+    return kind + " “" + name + "” (ID " + id + ")";
+  }
+
+  public static String nameOverrideWarning(List<String> droppedNames) {
+    return "Dropped names for components no longer in the assembly: "
+      + droppedNames.stream().distinct().sorted().collect(Collectors.joining(", ")) + ".";
   }
 }

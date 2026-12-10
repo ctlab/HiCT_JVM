@@ -19,8 +19,8 @@ record SessionCapture(Source primary, Source secondary, String assemblySource,
 
   record Source(ChunkedFile.AssemblySnapshot root, String filename, String fastaFilename,
                 Path fastaPath, JsonObject example) {
-    JsonObject serialize(boolean fingerprint, String algorithm) throws IOException {
-      var snapshot = SessionSnapshotDTO.source(root, filename, fastaFilename, example);
+    JsonObject serialize(boolean fingerprint, String algorithm, List<String> droppedNames) throws IOException {
+      var snapshot = SessionSnapshotDTO.source(root, filename, fastaFilename, example, droppedNames);
       if (fingerprint) {
         snapshot.put("fileFingerprint", JsonObject.mapFrom(SessionFileFingerprint.compute(root.owner().getHdfFilePath(), algorithm)));
         if (fastaPath != null) {
@@ -36,6 +36,11 @@ record SessionCapture(Source primary, Source secondary, String assemblySource,
   record Layer(JsonObject definition, SimpleVisualizationOptions visualization, Source source) {}
 
   SessionSnapshotDTO serialize(boolean verify, boolean fingerprint, boolean verifyTracks, String algorithm) throws IOException {
+    return serialize(verify, fingerprint, verifyTracks, algorithm, null);
+  }
+
+  SessionSnapshotDTO serialize(boolean verify, boolean fingerprint, boolean verifyTracks, String algorithm,
+                               List<String> droppedNames) throws IOException {
     var trackDefinitions = new JsonArray();
     for (var track : tracks) {
       var definition = SessionSnapshotDTO.trackDefinition(track);
@@ -60,13 +65,13 @@ record SessionCapture(Source primary, Source secondary, String assemblySource,
       if (layer.visualization() != null) {
         definition.put("visualizationOptions", SessionVisualizationCodec.encode(layer.visualization()));
       }
-      if (layer.source() != null) definition.put("source", layer.source().serialize(fingerprint, algorithm));
+      if (layer.source() != null) definition.put("source", layer.source().serialize(fingerprint, algorithm, droppedNames));
       savedLayers.add(definition);
     }
     var customLayers = layers.stream().map(layer -> layer.definition().getString("id"))
       .filter(pipeline::hasCustomLayerOutput).toList();
-    return new SessionSnapshotDTO(2, verify, fingerprint, verifyTracks, primary.serialize(fingerprint, algorithm),
-      secondary == null ? null : secondary.serialize(fingerprint, algorithm), assemblySource,
+    return new SessionSnapshotDTO(2, verify, fingerprint, verifyTracks, primary.serialize(fingerprint, algorithm, droppedNames),
+      secondary == null ? null : secondary.serialize(fingerprint, algorithm, droppedNames), assemblySource,
       pipeline.toJson(customLayers), trackDefinitions, workspace, SessionVisualizationCodec.encode(visualization), savedLayers);
   }
 }

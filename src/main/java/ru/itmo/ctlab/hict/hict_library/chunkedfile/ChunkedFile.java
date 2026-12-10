@@ -447,7 +447,9 @@ public class ChunkedFile implements AutoCloseable {
   }
 
   public @NotNull java.util.Set<String> getAllContigDisplayNames() {
-    return this.contigTree.getContigDescriptors().keySet().stream().map(this::getContigDisplayName).collect(java.util.stream.Collectors.toSet());
+    return this.contigTree.getOrderedContigList().stream()
+      .map(tuple -> getContigDisplayName(tuple.descriptor().getContigId()))
+      .collect(java.util.stream.Collectors.toSet());
   }
 
   public @NotNull java.util.Set<String> getAllScaffoldDisplayNames() {

@@ -52,6 +52,11 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class AGPProcessor {
   private final @NotNull ChunkedFile chunkedFile;
+  private record SourceInterval(String sequence, long offset, long length) {
+    SourceInterval(ContigDescriptor contig) {
+      this(contig.getContigNameInSourceFASTA(), contig.getOffsetInSourceFASTA(), contig.getLengthBp());
+    }
+  }
   // Preserve gap annotations only while the corresponding oriented adjacency survives editing.
   private record Edge(int left, ContigDirection leftDirection, int right, ContigDirection rightDirection) {
     Edge reversed() { return new Edge(right, flip(rightDirection), left, flip(leftDirection)); }
@@ -272,10 +277,27 @@ public class AGPProcessor {
       }
       position += span;
     }
+    // AGP can create new IDs even when its intervals are identical to the old ones.
+    // Carry names across by source interval while leaving the new bin geometry intact.
+    final var overrides = chunkedFile.getContigNameOverrides();
+    final var namesByInterval = new HashMap<SourceInterval, String>();
+    for (var tuple : tree.getOrderedContigList()) {
+      var contig = tuple.descriptor();
+      var name = overrides.get(contig.getContigId());
+      if (name != null) namesByInterval.put(new SourceInterval(contig), name);
+    }
+    final var activeNames = new HashMap<Integer, String>();
+    for (var tuple : preparedContigs.getOrderedContigList()) {
+      var contig = tuple.descriptor();
+      var name = namesByInterval.get(new SourceInterval(contig));
+      if (name != null && !name.equals(contig.getContigName())) activeNames.put(contig.getContigId(), name);
+    }
     rememberAnnotations(activeRecords, plan.selected());
     tree.getContigDescriptors().putAll(preparedContigs.getContigDescriptors());
     tree.commitRoot(preparedContigs.getRoot());
     chunkedFile.getScaffoldTree().replaceWith(preparedScaffolds);
+    overrides.clear();
+    overrides.putAll(activeNames);
     chunkedFile.getScaffoldNameOverrides().clear();
     return plan.report();
   }
