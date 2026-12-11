@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compare the same queued tile requests across a packaged reversal while retaining the actual network request counts.
+
 - Allow the packaged Windows reversal and zero-bin redo checks to finish on slower hosted runners.
 
 - Identify the existing contig or scaffold and its coordinates when a rename uses a name already in the assembly.

@@ -72,6 +72,7 @@ PAN_REQUEST_PROBE = """() => {
     const urls = new WeakMap();
     const origins = new Map();
     const requests = [];
+    const queuedRequests = [];
     const monitor = window.__hictPanRequests = {
         step: null, requests,
         finish() {
@@ -79,13 +80,19 @@ PAN_REQUEST_PROBE = """() => {
             XMLHttpRequest.prototype.open = open;
             XMLHttpRequest.prototype.send = send;
             delete window.__hictPanRequests;
-            return requests;
+            return {requests, undispatched: queuedRequests.filter(request => !request.sent)};
         },
     };
     queue.enqueue = function(entry) {
         const added = enqueue.call(this, entry);
-        if (added && monitor.step && entry[0].src_)
-            origins.set(new URL(entry[0].src_, location.href).href, monitor.step);
+        if (added && monitor.step && entry[0].src_) {
+            const url = new URL(entry[0].src_, location.href);
+            if (url.pathname === '/get_tile') {
+                const request = {queued: monitor.step, url: url.href, sent: false};
+                queuedRequests.push(request);
+                origins.set(url.href, request);
+            }
+        }
         return added;
     };
     XMLHttpRequest.prototype.open = function(method, url, ...options) {
@@ -96,8 +103,9 @@ PAN_REQUEST_PROBE = """() => {
         const url = urls.get(this);
         if (url?.pathname === '/get_tile') {
             const queued = origins.get(url.href);
+            if (queued) queued.sent = true;
             if (queued || monitor.step)
-                requests.push({queued, dispatched: monitor.step, url: url.href});
+                requests.push({queued: queued?.queued, dispatched: monitor.step, url: url.href});
             // A later retry is accounted for by its new queue entry or its actual dispatch step.
             origins.delete(url.href);
         }
@@ -158,7 +166,35 @@ def cpu_bottom_up(profile):
     ]
 
 
-def client_metrics(timings, requests, tiles):
+def comparable_pan_requests(traces):
+    def by_step(records):
+        counts = Counter()
+        for request in records:
+            step = request.get("queued") or request["dispatched"]
+            parameters = parse_qs(urlsplit(request["url"]).query)
+            parameters.pop("version", None)
+            tile = tuple(sorted((name, tuple(values)) for name, values in parameters.items()))
+            counts[step, tile] += 1
+        return counts
+
+    counts, wire_counts = Counter(), Counter()
+    sent = {phase: by_step(trace["requests"]) for phase, trace in traces.items()}
+    for phase, opposite in (("before", "after"), ("after", "before")):
+        # A viewport that changed before dispatch can have the same work but
+        # send fewer tiles. Match only the unsent work that really went out
+        # on the opposite side, at the same step and with the same tile key.
+        # Extra tile addresses and repeated requests still count against 1.2x.
+        unsent = by_step(traces[phase]["undispatched"])
+        matched = unsent & (sent[opposite] - sent[phase])
+        for (step, _), count in sent[phase].items():
+            wire_counts[phase, step] += count
+        for (step, _), count in (sent[phase] + matched).items():
+            counts[phase, step] += count
+    return counts, wire_counts
+
+
+def client_metrics(timings, traces, tiles):
+    requests, wire_requests = comparable_pan_requests(traces)
     result = {}
     for phase in ("before", "after"):
         frames = timings[phase]["frames"]
@@ -169,7 +205,7 @@ def client_metrics(timings, requests, tiles):
             matched = [tile for tile in tiles if tile["phase"] == phase and tile["zoom"] == label]
             durations = [tile["elapsedMs"] for tile in matched]
             steps.append(dict(
-                zoom=label, requested=requests[phase, label], completed=len(matched),
+                zoom=label, requested=requests[phase, label], sent=wire_requests[phase, label], completed=len(matched),
                 cancelled=sum(bool(tile["failure"]) or tile["headers"].get("x-hict-cancelled") == "true"
                               for tile in matched),
                 requestP95Ms=percentile(durations) if durations else None,
@@ -178,12 +214,14 @@ def client_metrics(timings, requests, tiles):
             frameP50Ms=percentile(frames, .5), frameP95Ms=percentile(frames),
             frameMaxMs=max(frames), longestTaskMs=max(timings[phase]["longTasks"], default=0),
             requestCount=sum(step["requested"] for step in steps),
+            sentCount=sum(step["sent"] for step in steps),
             durationMs=timings[phase]["durationMs"], heapBytes=timings[phase]["heapBytes"], steps=steps,
         )
     before, after = result["before"], result["after"]
-    assert before["requestCount"] and after["requestCount"], result
+    assert before["sentCount"] and after["sentCount"], result
     result["frameP95Ratio"] = after["frameP95Ms"] / before["frameP95Ms"]
     result["requestRatio"] = after["requestCount"] / before["requestCount"]
+    result["sentRatio"] = after["sentCount"] / before["sentCount"]
     result["overBudgetSteps"] = [
         dict(zoom=initial["zoom"], before=initial["requested"], after=reversed_step["requested"])
         for initial, reversed_step in zip(before["steps"], after["steps"], strict=True)
@@ -207,6 +245,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
     tiles, zooms, browser_timings = [], [], {}
     starts = {}
     client_requests = Counter()
+    pan_traces = {}
     sparse_tile_requests = {}
     phase, zoom = "attach", None
     rate, dpr, width, height = CLIENT_PROFILES[client_profile] if client_profile else (1, 1, 1400, 900)
@@ -416,15 +455,14 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
             zoom = None
             page.evaluate("window.__hictPanRequests.step = null")
             settle()
-            requests = page.evaluate("window.__hictPanRequests.finish()")
+            trace = page.evaluate("window.__hictPanRequests.finish()")
+            pan_traces[phase] = trace
+            requests = trace["requests"]
             (evidence / f"{phase}-pan-requests.json").write_text(json.dumps(requests, indent=2))
+            (evidence / f"{phase}-pan-undispatched.json").write_text(json.dumps(trace["undispatched"], indent=2))
             observed = sum(client_requests[phase, f"{index}-{scale:.5g}"]
                            for index, (scale, _) in enumerate(CLIENT_PAN))
             assert len(requests) >= observed, (phase, len(requests), observed)
-            counts = Counter(request.get("queued") or request["dispatched"] for request in requests)
-            for index, (scale, _) in enumerate(CLIENT_PAN):
-                step = f"{index}-{scale:.5g}"
-                client_requests[phase, step] = counts[step]
             page.locator("#hic-contact-map").screenshot(path=str(evidence / f"{phase}.png"))
 
         def sample_sparse_zoom():
@@ -719,7 +757,7 @@ def run(url, api, evidence, snapshot, start, border, check_limits=False, synthet
         if check_limits:
             assert_timing_limits(summary, list(browser_timings.values()))
         if client_profile and not geometry_only:
-            metrics = client_metrics(browser_timings, client_requests, tiles)
+            metrics = client_metrics(browser_timings, pan_traces, tiles)
             metrics.update(profile=client_profile, scenario=scenario, throttle=rate,
                            devicePixelRatio=dpr, cssViewport=[width, height], softwareCompositing=software,
                            sampledCpu=sample_cpu, capturedTimeline=capture_timeline, exactUndo=True)
