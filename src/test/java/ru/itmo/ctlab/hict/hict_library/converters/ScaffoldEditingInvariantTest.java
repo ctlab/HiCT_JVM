@@ -66,6 +66,9 @@ class ScaffoldEditingInvariantTest {
       try(var writer=HDF5Factory.open(replacement.toFile())) { writer.object().createGroup("/sequence_analysis");writer.bool().setAttr("/sequence_analysis","complete",true); }
       var third=root.resolve(UUID.randomUUID().toString());java.nio.file.Files.createDirectories(third);
       var finalReplacement=third.resolve("moddotplot.hict.hdf5");
+      var reusable=dir.resolve("reusable.hict.hdf5");
+      java.nio.file.Files.copy(replacement,reusable);
+      String reusableRelative=dir.relativize(reusable).toString();
       String relative=dir.relativize(replacement).toString().replace('\\','/');
       java.nio.file.Files.writeString(root.resolve("superseded-test.json"),new io.vertx.core.json.JsonObject()
         .put("previous",dir.relativize(old).toString()).put("replacement",relative).encode());
@@ -80,14 +83,21 @@ class ScaffoldEditingInvariantTest {
         assertTrue(java.nio.file.Files.isRegularFile(old));
         java.nio.file.Files.copy(replacement,finalReplacement);
         String finalRelative=dir.relativize(finalReplacement).toString();
-        java.nio.file.Files.writeString(third.resolve("job.json"),new io.vertx.core.json.JsonObject().put("status","finished").put("outputFile",finalRelative).encode());
-        java.nio.file.Files.writeString(root.resolve("superseded-second.json"),new io.vertx.core.json.JsonObject().put("previous",relative).put("replacement",finalRelative).encode());
+        java.nio.file.Files.writeString(third.resolve("job.json"),new io.vertx.core.json.JsonObject().put("status","finished")
+          .put("jobId",third.getFileName().toString()).put("kind","moddotplot").put("outputFile",reusableRelative).encode());
+        java.nio.file.Files.writeString(root.resolve("superseded-"+third.getFileName()+".json"),new io.vertx.core.json.JsonObject()
+          .put("previous",relative).put("replacement",reusableRelative).encode());
         assertEquals(1,ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(shared));
         assertFalse(java.nio.file.Files.exists(replacement));assertTrue(java.nio.file.Files.isRegularFile(old));
+        java.nio.file.Files.writeString(third.resolve("job.json"),new io.vertx.core.json.JsonObject().put("status","finished")
+          .put("outputFile",reusableRelative).put("managedOutputFile",finalRelative).encode());
+        java.nio.file.Files.writeString(root.resolve("superseded-"+third.getFileName()+".json"),new io.vertx.core.json.JsonObject()
+          .put("previous",relative).put("replacement",finalRelative).encode());
       }
       shared.remove("chunkedFileSecondary");
       assertEquals(1,ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(shared));
       assertFalse(java.nio.file.Files.exists(old));assertTrue(java.nio.file.Files.isRegularFile(finalReplacement));
+      assertTrue(java.nio.file.Files.isRegularFile(reusable));
       assertTrue(java.nio.file.Files.isRegularFile(next.resolve("job.json")));
       assertEquals(0,ru.itmo.ctlab.hict.hict_server.handlers.conversion.SequenceOverlayCleanup.collect(shared));
     } finally {vertx.close().toCompletionStage().toCompletableFuture().get();}

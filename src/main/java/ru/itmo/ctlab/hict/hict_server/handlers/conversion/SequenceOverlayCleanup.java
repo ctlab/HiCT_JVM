@@ -30,7 +30,8 @@ public final class SequenceOverlayCleanup {
       for (var receipt : receipts) {
         var item = new JsonObject(Files.readString(receipt));
         Path old = managed(data, root, item.getString("previous"));
-        Path next = managed(data, root, item.getString("replacement"));
+        Path next = receiptReplacement(data, root, receipt, item.getString("replacement"));
+        if (next == null) continue;
         if (successors.putIfAbsent(old, next) != null) throw new IOException("Ambiguous overlay replacement receipt");
       }
     }
@@ -48,7 +49,7 @@ public final class SequenceOverlayCleanup {
         if (!Files.isRegularFile(record)) { valid = false; break; }
         var job = new JsonObject(Files.readString(record));
         if (!"finished".equals(job.getString("status"))
-            || !replacement.equals(managed(data, root, job.getString("outputFile")))) { valid = false; break; }
+            || !replacement.equals(managedJobOutput(data, root, replacement.getParent(), job))) { valid = false; break; }
         if (Files.isRegularFile(replacement)) break;
         replacement = successors.get(replacement);
         if (replacement == null) { valid = false; break; }
@@ -63,6 +64,35 @@ public final class SequenceOverlayCleanup {
     }
     return removed;
   }
+
+  private static Path receiptReplacement(Path data, Path root, Path receipt, String reference) throws IOException {
+    if (reference == null || data.resolve(reference).normalize().startsWith(root)) return managed(data, root, reference);
+    // Older jobs put the reusable copy in the receipt. Use the corresponding
+    // proven managed output and leave the user's copy outside the cleanup graph.
+    var filename = receipt.getFileName().toString();
+    var id = filename.substring("superseded-".length(), filename.length() - ".json".length());
+    if (!id.matches("[a-f0-9-]{36}")) return null;
+    var directory = root.resolve(id);
+    var record = directory.resolve("job.json");
+    if (!Files.isRegularFile(record)) return null;
+    var job = new JsonObject(Files.readString(record));
+    if (!"finished".equals(job.getString("status")) || !reference.equals(job.getString("outputFile"))) return null;
+    return managedJobOutput(data, root, directory, job);
+  }
+
+  private static Path managedJobOutput(Path data, Path root, Path directory, JsonObject job) throws IOException {
+    var recorded = job.getString("managedOutputFile");
+    if (recorded != null) return managed(data, root, recorded);
+    var output = job.getString("outputFile");
+    if (output == null) return null;
+    var path = data.resolve(output).normalize();
+    if (path.startsWith(root)) return managed(data, root, output);
+    var kind = job.getString("kind", "");
+    if (!path.startsWith(data) || !directory.getFileName().toString().equals(job.getString("jobId"))
+        || !Set.of("dotplot", "moddotplot").contains(kind)) return null;
+    return managed(data, root, data.relativize(directory.resolve(kind + ".hict.hdf5")).toString());
+  }
+
   static Path managed(Path data, Path root, String relative) throws IOException {
     if (relative == null) throw new IOException("Missing managed overlay path");
     var p = data.resolve(relative).normalize();

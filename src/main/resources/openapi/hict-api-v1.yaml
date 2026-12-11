@@ -2847,7 +2847,7 @@ paths:
                 threads: { type: integer, default: -1 }
                 forwardColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$', default: '#dc2626' }
                 reverseColor: { type: string, pattern: '^#[0-9A-Fa-f]{6}$', default: '#2563eb' }
-                outputFilename: { type: string, description: 'Optional durable .bed path relative to DATA_DIR; managed sidecar is used when omitted' }
+                outputFilename: { type: string, description: 'Optional durable .bed path inside DATA_DIR. Relative and absolute paths are accepted. Omitting the path uses a managed sidecar.' }
                 overwrite: { type: boolean, default: false }
                 gapLengthBp: {type: integer, minimum: 0, maximum: 1000000, default: 1000}
                 evalue: {type: number, exclusiveMinimum: 0, default: 10}
@@ -2968,7 +2968,7 @@ paths:
                 sketchSize: {type: integer, default: 1000, minimum: 1, maximum: 1000000}
                 delta: {type: number, default: 0.5, minimum: 0, maximum: 1}
                 threads: {type: integer, minimum: -1, maximum: 256, default: -1, description: '-1 all allocated logical CPUs; 0 adaptive auto; 1 single-threaded; positive exact cap'}
-                outputFilename: {type: string, description: 'Optional durable .hict.hdf5 path relative to DATA_DIR'}
+                outputFilename: {type: string, description: 'Optional durable .hict.hdf5 path inside DATA_DIR. Relative and absolute paths are accepted.'}
                 overwrite: {type: boolean, default: false}
                 region:
                   type: object
@@ -3012,7 +3012,7 @@ paths:
                 sampleBp: {type: integer, default: 100, minimum: 1, maximum: 1000000}
                 minAlignmentLength: {type: integer, default: 100, minimum: 1, maximum: 100000000}
                 threads: {type: integer, default: -1, minimum: -1, maximum: 256, description: '-1 all allocated logical CPUs; 0 adaptive auto; positive exact cap'}
-                outputFilename: {type: string, description: 'Optional durable .hict.hdf5 path relative to DATA_DIR'}
+                outputFilename: {type: string, description: 'Optional durable .hict.hdf5 path inside DATA_DIR. Relative and absolute paths are accepted.'}
                 overwrite: {type: boolean, default: false}
                 region:
                   type: object

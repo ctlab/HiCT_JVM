@@ -23,6 +23,7 @@ import ru.itmo.ctlab.hict.hict_server.dto.request.sequence.SequenceAnalysisBudge
 import ru.itmo.ctlab.hict.hict_server.dto.response.sequence.SequenceAnalysisEstimateResponseDTO;
 import ru.itmo.ctlab.hict.hict_server.sources.OverlayGeneration;
 import ru.itmo.ctlab.hict.hict_server.dto.request.conversion.OverlayRegionScope;
+import ru.itmo.ctlab.hict.hict_server.jobs.JobArtifacts;
 import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 import ru.itmo.ctlab.hict.hict_server.workers.WorkerProcess;
 import ru.itmo.ctlab.hict.hict_server.workers.FastaAssemblyWorker;
@@ -1285,6 +1286,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       var delivered = publishRequestedOutput(published, job, ".hict.hdf5");
       job.output = job.data.relativize(delivered).toString().replace('\\', '/');
       var managedOutput = job.data.relativize(published).toString().replace('\\', '/');
+      job.managedOutputFile = managedOutput;
       if (!standalone) {
         var result = new JsonObject().put("id", setId).put("name", DotplotResultRegistry.name(settings, aligner))
           .put("regionCount", regionCount).put("bytes", Files.size(published));
@@ -1299,7 +1301,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       if (previous != null) {
         try {
           atomicJson(root.resolve("superseded-" + job.id + ".json"),
-            new JsonObject().put("previous", job.data.relativize(previous).toString().replace('\\', '/')).put("replacement", job.output));
+            new JsonObject().put("previous", job.data.relativize(previous).toString().replace('\\', '/')).put("replacement", managedOutput));
         } catch (IOException failure) {
           job.log("Previous version was retained: " + failure.getMessage());
         }
@@ -1443,43 +1445,81 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
       + "," + Integer.parseInt(value.substring(5, 7), 16);
   }
 
-  static void validateOutputRequest(JsonObject request, Path data, String extension) throws IOException {
+  static Path validateOutputRequest(JsonObject request, Path data, String extension) throws IOException {
     String name = request.getString("outputFilename", "").trim();
-    if (name.isEmpty()) return;
-    if (!name.toLowerCase(Locale.ROOT).endsWith(extension)) throw new IllegalArgumentException("Saved output must end with " + extension);
-    Path target = data.resolve(name).normalize();
-    if (Path.of(name).isAbsolute() || !target.startsWith(data) || target.startsWith(data.resolve("processed/sequence-analysis")))
-      throw new IllegalArgumentException("Saved output must be a relative path under DATA_DIR and outside managed sidecars");
+    if (name.isEmpty()) return null;
+    final Path requested;
+    try { requested = data.resolve(name).normalize(); }
+    catch (InvalidPathException invalid) {
+      throw outsideOutputFolder(data, "The output path is invalid for this filesystem.");
+    }
+    if (!requested.startsWith(data) || requested.equals(data)) {
+      throw outsideOutputFolder(data, "The requested output resolves outside DATA_DIR or names the folder itself.");
+    }
+    final var managed = data.resolve("processed/sequence-analysis");
+    if (requested.startsWith(managed)) throw reservedOutputFolder();
+    if (!requested.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(extension)) {
+      throw new IllegalArgumentException("Enter a file name ending in " + extension + ".\n"
+        + "Technical detail: The selected suffix does not match the result type.");
+    }
+    var ancestor = requested.getParent();
+    while (!ancestor.equals(data) && !Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) ancestor = ancestor.getParent();
+    final Path realAncestor;
+    try { realAncestor = ancestor.toRealPath(); }
+    catch (IOException unresolved) {
+      throw outsideOutputFolder(data, "An existing parent folder could not be resolved.");
+    }
+    if (!realAncestor.startsWith(data) || Files.isSymbolicLink(requested)) {
+      throw outsideOutputFolder(data, "The output file or a parent follows an unsafe symbolic link.");
+    }
+    final var target = realAncestor.resolve(ancestor.relativize(requested));
+    if (target.startsWith(managed) || Files.exists(managed) && target.startsWith(managed.toRealPath())) {
+      throw reservedOutputFolder();
+    }
+    if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+      throw new IllegalArgumentException("Choose a file name instead of a folder.\n"
+        + "Technical detail: The output path names an existing directory.");
+    }
+    if (Files.exists(target) && !request.getBoolean("overwrite", false)) throw existingOutputFile();
     Files.createDirectories(target.getParent());
-    if (!target.getParent().toRealPath().startsWith(data) || Files.isSymbolicLink(target))
-      throw new IllegalArgumentException("Saved output path must remain inside DATA_DIR");
-    if (Files.exists(target) && !request.getBoolean("overwrite", false))
-      throw new FileAlreadyExistsException("Output already exists: " + name + ". Enable overwrite or choose another name.");
+    if (!target.getParent().toRealPath().equals(target.getParent()) || Files.isSymbolicLink(target)) {
+      throw outsideOutputFolder(data, "The output or its parent changed while preparing the destination.");
+    }
+    request.put("outputFilename", data.relativize(target).toString().replace('\\', '/'));
+    return target;
+  }
+
+  private static IllegalArgumentException outsideOutputFolder(Path data, String detail) {
+    return new IllegalArgumentException("Choose a location inside the data folder (" + data
+      + "). HiCT can only save results there.\nTechnical detail: " + detail);
+  }
+
+  private static IllegalArgumentException reservedOutputFolder() {
+    return new IllegalArgumentException("This folder is reserved for HiCT's internal files. Choose another folder.\n"
+      + "Technical detail: The output resolves to the managed sequence-analysis folder.");
+  }
+
+  private static FileAlreadyExistsException existingOutputFile() {
+    return new FileAlreadyExistsException("A file with this name already exists. Tick Overwrite or choose another name.\n"
+      + "Technical detail: The output is already present in the selected folder.");
   }
 
   private static Path publishRequestedOutput(Path source, Job job, String extension) throws IOException {
-    String name = job.request.getString("outputFilename", "").trim();
-    if (name.isEmpty()) return source;
-    validateOutputRequest(job.request, job.data, extension);
-    Path target = job.data.resolve(name).normalize();
+    Path target = validateOutputRequest(job.request, job.data, extension);
+    if (target == null) return source;
     Path pending = target.resolveSibling(target.getFileName() + ".pending-" + job.id);
-    var options = job.request.getBoolean("overwrite", false)
-      ? new StandardCopyOption[]{StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING}
-      : new StandardCopyOption[]{StandardCopyOption.ATOMIC_MOVE};
     try {
       Files.copy(source, pending, StandardCopyOption.REPLACE_EXISTING);
-      try { Files.move(pending, target, options); }
-      catch (AtomicMoveNotSupportedException e) {
-        if (job.request.getBoolean("overwrite", false)) Files.move(pending, target, StandardCopyOption.REPLACE_EXISTING);
-        else Files.move(pending, target);
-      }
+      JobArtifacts.publish(pending, target, job.request.getBoolean("overwrite", false));
+    } catch (FileAlreadyExistsException conflict) {
+      throw existingOutputFile();
     } finally {
       try { Files.deleteIfExists(pending); }
       catch (IOException | SecurityException cleanup) {
         job.log("Could not remove the temporary analysis output: " + ConversionScratch.describe(cleanup));
       }
     }
-    job.log("Published reusable DATA artifact: " + name);
+    job.log("Published reusable DATA artifact: " + job.request.getString("outputFilename"));
     return target;
   }
   private static long gapLength(JsonObject request) {
@@ -1522,6 +1562,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     final JsonObject request; final long created = System.currentTimeMillis(); final AtomicBoolean cancelled = new AtomicBoolean();
     final ArrayDeque<String> logs = new ArrayDeque<>();
     volatile String state = "submitted", output, error, stopReason;
+    volatile String managedOutputFile;
     volatile String sourceFasta, sourceStamp, toolCommand, toolSha256, inputSha256;
     volatile JsonObject alignmentDetail, repeatPeriod, resultSet;
     volatile long finished, hits, fragments, elapsedNs;
@@ -1594,6 +1635,7 @@ public final class SequenceAnalysisHandlersHolder extends HandlersHolder impleme
     }
     void save(String terminalState) throws IOException {
       var provenance = statusJson().put("request", request).put("sourceFasta", sourceFasta).put("sourceStamp", sourceStamp)
+        .put("managedOutputFile", managedOutputFile)
         .put("toolCommand", toolCommand).put("toolSha256", toolSha256).put("preparedInputSha256", inputSha256)
         .put("sourceFragments", new JsonArray(snapshot.fragments().stream()
         .map(f -> new JsonObject().put("source", f.source()).put("start", f.start()).put("end", f.end()).put("reversed", f.reversed())).toList()));

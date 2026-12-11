@@ -183,7 +183,7 @@ class OverlayFixture { public static void main(String[] a) {
                 assert delta.evaluate('element=>element.checkValidity()')
                 if iteration == 0:
                     page.get_by_label('Save a reusable copy in the data folder').check()
-                    page.get_by_label('Output path').fill('published/moddotplot.hict.hdf5')
+                    assert dialog.get_by_label('Output path').input_value() == 'moddotplot/assembly.hict.hdf5'
                 page.get_by_label('Show result as').select_option('overlay' if iteration else 'below')
                 assert page.get_by_label('Add to compatible results').is_checked()
                 if iteration == 0:
@@ -235,7 +235,7 @@ class OverlayFixture { public static void main(String[] a) {
                     assert len(f['sequence_analysis/updates']) == iteration + 1
                     assert f['resolutions/100/treap_coo/block_length'][:].sum() > 0
                 if iteration == 0:
-                    assert latest['outputFile'] == 'published/moddotplot.hict.hdf5' and path.is_file(), latest
+                    assert latest['outputFile'] == 'moddotplot/assembly.hict.hdf5' and path.is_file(), latest
                 check.layer_row(result['name']).click()
                 assert check.layer_row(result['name']).get_attribute('aria-selected') == 'true'
                 check.layer_row('known.hict.hdf5').click()
@@ -499,7 +499,20 @@ class OverlayFixture { public static void main(String[] a) {
             for name,value in [('Minimizer k','7'),('Minimizer window','1'),('Minimum chain score','5'),('Minimum alignment length (bp)','20'),('Sample every (bp)','50'),('Alignment threads','2')]:
                 page.get_by_label(name,exact=True).fill(value)
             page.get_by_label('Save a reusable copy in the data folder').check()
-            page.get_by_label('Output path').fill('published/selection-dotplot.hict.hdf5')
+            assert dialog.get_by_label('Output path').input_value().startswith('dotplot/')
+            dialog.get_by_role('button', name='Browse…', exact=True).click()
+            picker = page.get_by_role('dialog', name='Choose an output filename', exact=True)
+            picker.get_by_role('button', name='Root', exact=True).click()
+            picker.get_by_role('button', name='New folder', exact=True).click()
+            picker.get_by_label('Folder name', exact=True).fill('published-dotplots')
+            picker.get_by_role('button', name='Add folder', exact=True).click()
+            picker.get_by_label('File name', exact=True).fill('selection-dotplot.hict.hdf5')
+            picker.screenshot(path=str(out / 'dotplot-output-picker.png'))
+            picker.get_by_role('button', name='Use this path', exact=True).click()
+            picker.wait_for(state='hidden')
+            chosen_file = 'published-dotplots/selection-dotplot.hict.hdf5'
+            assert dialog.get_by_label('Output path').input_value() == chosen_file
+            assert not (data / 'published-dotplots').exists()
             with page.expect_response(lambda r:'/sequence/dotplot/jobs' in r.url) as response:
                 dialog.get_by_role('button',name='Generate',exact=True).click()
             assert response.value.status==202,response.value.text()
@@ -508,7 +521,7 @@ class OverlayFixture { public static void main(String[] a) {
             dialog.wait_for(state='hidden');check.settle()
             jobs=[j for j in json.loads(app.http('/sequence/jobs/list',{})) if j['kind']=='dotplot']
             assert len(jobs)==1 and jobs[0]['status']=='finished',jobs
-            assert jobs[0]['outputFile']=='published/selection-dotplot.hict.hdf5' and (data/jobs[0]['outputFile']).is_file(),jobs
+            assert jobs[0]['outputFile'] == chosen_file and (data / chosen_file).is_file(), jobs
             assert jobs[0]['requestedThreads'] == 2 and 1 <= jobs[0]['effectiveThreads'] <= 2, jobs
             with h5py.File(data/jobs[0]['outputFile']) as f:
                 assert f['sequence_analysis'].attrs['score_unit']=='alignment_sample_count'
