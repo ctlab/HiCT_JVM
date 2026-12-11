@@ -1454,7 +1454,7 @@ jobs:
           overwrite: ${{ github.run_attempt != '1' }}
 
       - name: Measure packaged Windows fine-layer reversal
-        timeout-minutes: 18
+        timeout-minutes: 25
         shell: pwsh
         run: |
           $version = (Get-Content -Raw -LiteralPath "build/resources/main/version.txt").Trim()
