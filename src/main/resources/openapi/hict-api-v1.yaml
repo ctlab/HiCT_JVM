@@ -1874,6 +1874,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/GenericMap' }
+        '400':
+          description: Invalid or already used name. The error describes a duplicate's location and how to rename it.
         '404':
           description: The requested entity does not exist.
 
@@ -1893,6 +1895,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/GenericMap' }
+        '400':
+          description: Invalid or already used name. The error describes a duplicate's location and how to rename it.
         '404':
           description: The requested entity does not exist.
 

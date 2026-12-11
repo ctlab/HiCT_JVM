@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Identify the existing contig or scaffold and its coordinates when a rename uses a name already in the assembly.
+
 - Allow the Intel macOS Java check to complete on slower hosted runners.
 
 - Check that signed BigWig bars share one zero and transpose exactly between axes.

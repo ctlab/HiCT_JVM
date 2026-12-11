@@ -32,10 +32,12 @@ import io.vertx.core.Vertx;
 import io.vertx.core.json.Json;
 import io.vertx.core.shareddata.LocalMap;
 import io.vertx.ext.web.Router;
+import io.vertx.ext.web.handler.HttpException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jetbrains.annotations.NotNull;
 import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
+import ru.itmo.ctlab.hict.hict_library.domain.ContigDescriptor;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
 import ru.itmo.ctlab.hict.hict_server.dto.request.names.ImportNameMappingRequestDTO;
@@ -49,6 +51,7 @@ import ru.itmo.ctlab.hict.hict_server.util.shareable.ShareableWrappers;
 
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 
 @RequiredArgsConstructor
@@ -212,34 +215,75 @@ public class NameMappingHandlersHolder extends HandlersHolder {
     return normalized;
   }
 
-  private void validateContigRename(final @NotNull ChunkedFile chunkedFile, final int contigId, final @NotNull String newName) {
-    if (chunkedFile.getContigTree().getOrderedContigList().stream()
+  static void validateContigRename(final @NotNull ChunkedFile chunkedFile, final int contigId, final @NotNull String newName) {
+    final var contigs = chunkedFile.getContigTree().getOrderedContigList();
+    if (contigs.stream()
       .noneMatch(tuple -> tuple.descriptor().getContigId() == contigId))
-      throw new io.vertx.ext.web.handler.HttpException(404, "Contig ID " + contigId + " is no longer in the assembly.");
+      throw new HttpException(404, "Contig ID " + contigId + " is no longer in the assembly.");
     if (newName.isBlank()) {
       return;
     }
-    final var existingNames = new HashSet<>(chunkedFile.getAllContigDisplayNames());
-    existingNames.remove(chunkedFile.getContigDisplayName(contigId));
-    if (existingNames.contains(newName)) {
-      throw new io.vertx.ext.web.handler.HttpException(400, "Contig name must be unique. Name '" + newName + "' already exists.");
+    for (final var tuple : contigs) {
+      final var conflict = tuple.descriptor();
+      if (conflict.getContigId() != contigId && newName.equals(chunkedFile.getContigDisplayName(conflict.getContigId()))) {
+        throw duplicateName("contig", newName, contigLocus(conflict));
+      }
     }
   }
 
-  private void validateScaffoldRename(final @NotNull ChunkedFile chunkedFile, final long scaffoldId, final @NotNull String newName) {
+  static void validateScaffoldRename(final @NotNull ChunkedFile chunkedFile, final long scaffoldId, final @NotNull String newName) {
     try {
       chunkedFile.getScaffoldOriginalName(scaffoldId);
     } catch (IllegalArgumentException unknown) {
-      throw new io.vertx.ext.web.handler.HttpException(404, unknown.getMessage());
+      throw new HttpException(404, unknown.getMessage());
     }
     if (newName.isBlank()) {
       return;
     }
-    final var existingNames = new HashSet<>(chunkedFile.getAllScaffoldDisplayNames());
-    existingNames.remove(chunkedFile.getScaffoldDisplayName(scaffoldId));
-    if (existingNames.contains(newName)) {
-      throw new io.vertx.ext.web.handler.HttpException(400, "Scaffold name must be unique. Name '" + newName + "' already exists.");
+    final var overrides = chunkedFile.getScaffoldNameOverrides();
+    for (final var tuple : chunkedFile.getScaffoldTree().getScaffoldList()) {
+      final var conflict = tuple.scaffoldDescriptor();
+      if (conflict.scaffoldId() != scaffoldId && newName.equals(overrides.getOrDefault(conflict.scaffoldId(), conflict.scaffoldName()))) {
+        final var borders = tuple.scaffoldBordersBP();
+        throw duplicateName("scaffold", newName, scaffoldLocus(chunkedFile, borders.startBP(), borders.endBP()));
+      }
     }
+  }
+
+  private static DuplicateNameException duplicateName(String kind, String name, String locus) {
+    final var entity = Character.toUpperCase(kind.charAt(0)) + kind.substring(1);
+    return new DuplicateNameException("The name " + name + " is already used by another " + kind + " (" + locus + "). "
+      + "Rename that one first, for example to a temporary name.\nTechnical detail: " + entity
+      + " name must be unique. Name '" + name + "' already exists.");
+  }
+
+  public static final class DuplicateNameException extends IllegalArgumentException {
+    private DuplicateNameException(String message) {
+      super(message);
+    }
+  }
+
+  private static String contigLocus(ContigDescriptor contig) {
+    final long start = contig.getOffsetInSourceFASTA();
+    return formatLocus(contig.getContigNameInSourceFASTA(), start, start + contig.getLengthBp());
+  }
+
+  private static String scaffoldLocus(ChunkedFile file, long start, long end) {
+    long position = 0;
+    for (final var tuple : file.getContigTree().getOrderedContigList()) {
+      final var contig = tuple.descriptor();
+      final long next = position + contig.getLengthBp();
+      if (position == start && next == end) return contigLocus(contig);
+      if (next >= end) break;
+      position = next;
+    }
+    return formatLocus("assembly", start, end);
+  }
+
+  private static String formatLocus(String sequence, long start, long end) {
+    return end - start >= 100_000
+      ? String.format(Locale.ROOT, "%s, %.1f–%.1f Mb", sequence, start / 1_000_000.0, end / 1_000_000.0)
+      : String.format(Locale.ROOT, "%s, %,d–%,d bp", sequence, start + 1, end);
   }
 
   private void validateContigMappingImport(final @NotNull ChunkedFile chunkedFile, final @NotNull Map<Integer, String> updates) {
