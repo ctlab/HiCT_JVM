@@ -85,6 +85,17 @@ validates referenced files before replacing the current map. Keep those files
 available. Undo history belongs to the live session. Export AGP to preserve an
 assembly layout and export FASTA to materialize the curated sequence.
 
+In **Assembly → Export AGP…**, the default uses sequence names and coordinates
+from the original FASTA. Scaffold names are in the AGP rows. The header records
+renamed contigs as comments, and HiCT restores those names when you load the
+AGP. An AGP from another tool can still be loaded without this header.
+
+Under **Advanced**, select **Use renamed contigs as components (pair with the
+exported FASTA)** to use the display names as component identifiers. Use
+**Export matching FASTA…** in the same dialog and keep both files together.
+To check either AGP, run `hict convert validate-agp --agp assembly.agp --fasta original.fasta`
+with its corresponding FASTA.
+
 Where supported, saving opens a destination chooser. Cancelling or failing to
 write leaves your edits unsaved. If you make more edits while a session is being
 written, save again to include them. The success notification offers **Open saved

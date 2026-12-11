@@ -55,6 +55,7 @@ import ru.itmo.ctlab.hict.hict_library.visualization.SimpleVisualizationOptions;
 import ru.itmo.ctlab.hict.hict_library.visualization.colormap.gradient.MultiStopGradient;
 import ru.itmo.ctlab.hict.hict_server.HandlersHolder;
 import ru.itmo.ctlab.hict.hict_server.concurrent.RequestTaskScheduler;
+import ru.itmo.ctlab.hict.hict_server.dto.request.fileop.AssemblyExportRequestDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.request.fileop.LoadAgpRequestDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.AgpCheckDTO;
 import ru.itmo.ctlab.hict.hict_server.dto.response.assembly.AssemblyInfoDTO;
@@ -645,26 +646,27 @@ public class FileOpHandlersHolder extends HandlersHolder {
         ctx, scheduler,
         () -> {
           final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
-          final var source = String.valueOf(
-            ctx.body() != null && ctx.body().asJsonObject() != null
-              ? ctx.body().asJsonObject().getString("source", String.valueOf(map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY)))
-              : map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY)
-          ).trim().toUpperCase();
+          final var body = ctx.body().length() > 0 ? RequestJson.requireObject(ctx) : new JsonObject();
+          final var request = AssemblyExportRequestDTO.fromJson(body, true,
+            String.valueOf(map.getOrDefault(ASSEMBLY_SOURCE_KEY, ASSEMBLY_SOURCE_PRIMARY)));
+          final var source = request.source().strip().toUpperCase(java.util.Locale.ROOT);
           final var chunkedFileWrapper = resolveChunkedFileWrapperBySource(map, source);
           final var fastaPathWrapper = resolveFastaPathWrapperBySource(map, source);
           if (fastaPathWrapper == null) {
             throw new IllegalStateException("Link a FASTA file before exporting FASTA");
           }
           log.info("Exporting assembly FASTA for {} from {}", source, fastaPathWrapper.getPath());
-          final var request = ctx.body() == null ? null : ctx.body().asJsonObject();
-          final long gapLength = request == null
-            ? ru.itmo.ctlab.hict.hict_library.assembly.AssemblyExportSettings.gapLengthBp()
-            : request.getLong("defaultSpacerLength", ru.itmo.ctlab.hict.hict_library.assembly.AssemblyExportSettings.gapLengthBp());
-          final boolean preserveGaps=request == null || request.getBoolean("preserveImportedGaps",true);
-          final var file=chunkedFileWrapper.getChunkedFile();
-          final var records=java.util.List.copyOf(preserveGaps ? file.getAgpProcessor().getAssemblyAGPRecords() : file.getAgpProcessor().getAGPRecords(gapLength));
-          final var processor=file.getFastaProcessor();final var fastaPath=fastaPathWrapper.getPath();
-          return () -> download.write(output -> processor.writeAssemblyRecords(fastaPath,output,records,preserveGaps));
+          final boolean preserveGaps = request.preserveImportedGaps();
+          final var file = chunkedFileWrapper.getChunkedFile();
+          final var processor = file.getFastaProcessor();
+          final var fastaPath = fastaPathWrapper.getPath();
+          if (request.useRenamedContigs()) {
+            final var components = file.getAgpProcessor().exportLayout(preserveGaps, request.spacerLength(), true).componentSequences();
+            return () -> download.write(output -> processor.writeAgpComponents(fastaPath, output, components));
+          }
+          final var records = List.copyOf(preserveGaps ? file.getAgpProcessor().getAssemblyAGPRecords()
+            : file.getAgpProcessor().getAGPRecords(request.spacerLength()));
+          return () -> download.write(output -> processor.writeAssemblyRecords(fastaPath, output, records, preserveGaps));
         },
         download::send,
         () -> {download.close();ctx.fail(new io.vertx.ext.web.handler.HttpException(409,"Assembly changed during export. Retry the export."));}
@@ -746,20 +748,22 @@ public class FileOpHandlersHolder extends HandlersHolder {
       if (scheduler == null) {
         return;
       }
-      final @NotNull var requestBody = ctx.body();
-      final @NotNull var requestJSON = requestBody.asJsonObject();
-      final long defaultSpacerLength = requestJSON.getLong("defaultSpacerLength",
-        ru.itmo.ctlab.hict.hict_library.assembly.AssemblyExportSettings.gapLengthBp());
+      final var body = ctx.body().length() > 0 ? RequestJson.requireObject(ctx) : new JsonObject();
+      final var request = AssemblyExportRequestDTO.fromJson(body, false, ASSEMBLY_SOURCE_PRIMARY);
       submitFrozenExport(
         ctx, scheduler,
         () -> {
           final @NotNull @NonNull LocalMap<String, Object> map = vertx.sharedData().getLocalMap("hict_server");
           final var chunkedFile = resolveActiveAssemblyChunkedFile(map);
 
-          final var records = java.util.List.copyOf(requestJSON.getBoolean("preserveImportedGaps", false)
-            ? chunkedFile.getAgpProcessor().getAssemblyAGPRecords()
-            : chunkedFile.getAgpProcessor().getAGPRecords(defaultSpacerLength));
-          return () -> {final var buffer=Buffer.buffer();records.forEach(record -> buffer.appendString(record+"\n"));return buffer;};
+          final var layout = chunkedFile.getAgpProcessor().exportLayout(request.preserveImportedGaps(),
+            request.spacerLength(), request.useRenamedContigs());
+          return () -> {
+            final var buffer = Buffer.buffer();
+            layout.header().forEach(comment -> buffer.appendString(comment + "\n"));
+            layout.records().forEach(record -> buffer.appendString(record + "\n"));
+            return buffer;
+          };
         },
         buffer -> ctx.response().setChunked(true).putHeader("Content-Type", "text/plain").end(buffer),
         () -> ctx.fail(new io.vertx.ext.web.handler.HttpException(409,"Assembly changed during export. Retry the export."))
@@ -808,7 +812,8 @@ public class FileOpHandlersHolder extends HandlersHolder {
         }
         final var dataDirectory = dataDirectoryWrapper.getPath();
         final var layout = readAgpInput(resolveAssemblyLayoutFile(dataDirectory, request.filename()));
-        final var check = AgpCheckDTO.inspect(layout.input(), targetChunkedFile, layout.sha256());
+        final var prepared = layout.input().prepare(targetChunkedFile);
+        final var check = AgpCheckDTO.inspect(prepared.input(), targetChunkedFile, layout.sha256());
         final var response = new JsonObject().put("agpCheck", check);
         if (checkOnly) return new AgpLoadResult(200, response);
         if (request.checkedSha256() != null && !request.checkedSha256().equals(check.sha256())) {
@@ -819,7 +824,7 @@ public class FileOpHandlersHolder extends HandlersHolder {
           return new AgpLoadResult(400, response.put("error", first.summary()));
         }
         if (!check.canApply()) return new AgpLoadResult(400, response.put("error", check.applyError()));
-        final var importReport = targetChunkedFile.importAGPRecords(layout.input().records(), request.missingComponentsPolicy());
+        final var importReport = targetChunkedFile.importAGPRecords(prepared, request.missingComponentsPolicy());
         if (importReport.requiresChoice()) return new AgpLoadResult(200, response
           .put("requiresMissingComponentsChoice", true).put("importReport", JsonObject.mapFrom(importReport)));
         if (layout.convertedAgp() != null) {

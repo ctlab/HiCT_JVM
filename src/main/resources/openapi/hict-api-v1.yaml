@@ -4170,6 +4170,10 @@ components:
     GetFastaForAssemblyRequest:
       type: object
       properties:
+        useRenamedContigs:
+          type: boolean
+          default: false
+          description: Export forward, ungapped component sequences using the same identifiers as a renamed-component AGP.
         preserveImportedGaps:
           type: boolean
           default: false
@@ -4199,6 +4203,10 @@ components:
     GetAgpRequest:
       type: object
       properties:
+        useRenamedContigs:
+          type: boolean
+          default: false
+          description: Use display names and one-based component-local coordinates. Pair with FASTA exported with the same option. The default retains source names and coordinates and carries display names in HiCT comments.
         preserveImportedGaps:
           type: boolean
           default: false

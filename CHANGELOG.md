@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Carry renamed contigs in standard AGP comments, restore them on import, and offer a matching FASTA for renamed AGP components.
+
 - Suggest reusable dotplot filenames, browse for destinations, and accept absolute paths inside the data folder.
 - Preserve reusable dotplot copies when cleaning superseded managed overlays.
 

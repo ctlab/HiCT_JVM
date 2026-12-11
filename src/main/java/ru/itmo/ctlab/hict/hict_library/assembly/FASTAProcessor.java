@@ -335,6 +335,40 @@ public class FASTAProcessor implements AutoCloseable {
     }
   }
 
+  /** Component sequences use source orientation. The AGP applies any reversal. */
+  public void writeAgpComponents(Path path, java.io.OutputStream output,
+                                 Map<String, AGPNames.Interval> components) throws IOException {
+    try (var source = new SourceSession(path)) {
+      for (var interval : components.values()) {
+        source.validate(interval.sequence(), interval.start() - 1, interval.end());
+      }
+      final var writer = new WrappedOutput(output);
+      for (var component : components.entrySet()) {
+        final var interval = component.getValue();
+        writer.header(component.getKey());
+        source.copy(interval.sequence(), interval.start() - 1, interval.end(), false, writer);
+      }
+      writer.finish();
+    }
+  }
+
+  public static void validateAgpComponents(Path path, List<AGPProcessor.AGPFileRecord> records) throws IOException {
+    try (var source = new IndexedFastaSource(path)) {
+      final var lengths = source.lengths();
+      for (var row : records) {
+        if (!(row instanceof AGPProcessor.ContigAGPRecord component)) continue;
+        final Long size = lengths.get(component.getContigName());
+        if (size == null) {
+          throw new IllegalArgumentException("AGP component '" + component.getContigName() + "' is missing from the FASTA.");
+        }
+        if (component.getIntraContigEndBpIncl() > size) {
+          throw new IllegalArgumentException("AGP component '" + component.getContigName()
+            + "' ends at " + component.getIntraContigEndBpIncl() + " but its FASTA sequence has " + size + " bases.");
+        }
+      }
+    }
+  }
+
   public void writeInterval(Path path, java.io.OutputStream output, long from, long to, String name) throws IOException {
     long start=Math.max(0,Math.min(from,to)), end=Math.max(Math.addExact(start,1),Math.max(from,to));
     record Piece(String source,long from,long to,boolean reverse) { }

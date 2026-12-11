@@ -800,14 +800,16 @@ public class HictCli implements Runnable {
   }
 
   @Command(name = "validate-agp", mixinStandardHelpOptions = true,
-    description = "Validate AGP object coordinates before starting a conversion.")
+    description = "Validate AGP layout and optionally check the components against a FASTA.")
   static class ValidateAgp implements Callable<Integer> {
     @Option(names = "--agp", required = true) Path agp;
+    @Option(names = "--fasta", description = "Check component names and coordinate bounds in this FASTA.") Path fasta;
 
     @Override public Integer call() throws Exception {
       try (final var reader = Files.newBufferedReader(agp)) {
         final var records = AGPProcessor.parseRecordsFromReader(reader);
         if (records.isEmpty()) throw new IllegalArgumentException("AGP contains no records: " + agp);
+        if (fasta != null) ru.itmo.ctlab.hict.hict_library.assembly.FASTAProcessor.validateAgpComponents(fasta, records);
         System.out.println("Validated AGP: " + records.size() + " records, " + agp);
       }
       return 0;

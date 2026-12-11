@@ -52,11 +52,6 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class AGPProcessor {
   private final @NotNull ChunkedFile chunkedFile;
-  private record SourceInterval(String sequence, long offset, long length) {
-    SourceInterval(ContigDescriptor contig) {
-      this(contig.getContigNameInSourceFASTA(), contig.getOffsetInSourceFASTA(), contig.getLengthBp());
-    }
-  }
   // Preserve gap annotations only while the corresponding oriented adjacency survives editing.
   private record Edge(int left, ContigDirection leftDirection, int right, ContigDirection rightDirection) {
     Edge reversed() { return new Edge(right, flip(rightDirection), left, flip(leftDirection)); }
@@ -218,14 +213,19 @@ public class AGPProcessor {
 
   public AGPImportPlan.ImportReport importRecords(final List<AGPFileRecord> records,
       final AGPImportPlan.MissingComponentsPolicy policy) {
+    return importRecords(records, policy, Map.of());
+  }
+
+  public AGPImportPlan.ImportReport importRecords(final List<AGPFileRecord> records,
+      final AGPImportPlan.MissingComponentsPolicy policy, Map<AGPNames.Interval, String> importedNames) {
     return importRecords(records, policy, component ->
-      chunkedFile.resolveContigDescriptorByName(component.getContigName()));
+      chunkedFile.resolveContigDescriptorByName(component.getContigName()), false, importedNames);
   }
 
   private AGPImportPlan.ImportReport importRecords(List<AGPFileRecord> records,
       AGPImportPlan.MissingComponentsPolicy policy,
       java.util.function.Function<ContigAGPRecord, ContigDescriptor> resolveComponent) {
-    return importRecords(records, policy, resolveComponent, false);
+    return importRecords(records, policy, resolveComponent, false, Map.of());
   }
 
   public AGPImportPlan.ImportReport importRecordsWithSharedBins(List<AGPFileRecord> records,
@@ -239,12 +239,13 @@ public class AGPProcessor {
         d.getContigNameInSourceFASTA().equals(named.getContigNameInSourceFASTA())
           && start >= d.getOffsetInSourceFASTA() && end <= d.getOffsetInSourceFASTA() + d.getLengthBp())
         .findFirst().orElseThrow(() -> new IllegalArgumentException("No original bins cover the synchronized component"));
-    }, true);
+    }, true, Map.of());
   }
 
   private AGPImportPlan.ImportReport importRecords(List<AGPFileRecord> records,
       AGPImportPlan.MissingComponentsPolicy policy,
-      java.util.function.Function<ContigAGPRecord, ContigDescriptor> resolveComponent, boolean sharedBins) {
+      java.util.function.Function<ContigAGPRecord, ContigDescriptor> resolveComponent, boolean sharedBins,
+      Map<AGPNames.Interval, String> importedNames) {
     // ChunkedFile holds both write locks. No live changes until both trees are ready.
     final var tree = chunkedFile.getContigTree();
     int nextId = tree.getContigDescriptors().keySet().stream().mapToInt(Integer::intValue).max().orElse(-1) + 1;
@@ -280,16 +281,18 @@ public class AGPProcessor {
     // AGP can create new IDs even when its intervals are identical to the old ones.
     // Carry names across by source interval while leaving the new bin geometry intact.
     final var overrides = chunkedFile.getContigNameOverrides();
-    final var namesByInterval = new HashMap<SourceInterval, String>();
+    final var namesByInterval = new HashMap<AGPNames.Interval, String>();
+    final var claimed = new HashSet<>(importedNames.values());
     for (var tuple : tree.getOrderedContigList()) {
       var contig = tuple.descriptor();
       var name = overrides.get(contig.getContigId());
-      if (name != null) namesByInterval.put(new SourceInterval(contig), name);
+      if (name != null && !claimed.contains(name)) namesByInterval.put(new AGPNames.Interval(contig), name);
     }
+    namesByInterval.putAll(importedNames);
     final var activeNames = new HashMap<Integer, String>();
     for (var tuple : preparedContigs.getOrderedContigList()) {
       var contig = tuple.descriptor();
-      var name = namesByInterval.get(new SourceInterval(contig));
+      var name = namesByInterval.get(new AGPNames.Interval(contig));
       if (name != null && !name.equals(contig.getContigName())) activeNames.put(contig.getContigId(), name);
     }
     rememberAnnotations(activeRecords, plan.selected());
@@ -381,6 +384,46 @@ public class AGPProcessor {
     return buildAGPRecords(outputGapLength, ContigTree.orderedContigs(root.contigs()),
       ScaffoldTree.orderedScaffolds(root.scaffolds().root()), root.contigNames().entries(),
       root.scaffoldNames().entries(), root.annotations());
+  }
+
+  public record Export(List<String> header, List<AGPFileRecord> records,
+                       Map<String, AGPNames.Interval> componentSequences) {}
+
+  /** Capture one layout for the downloadable AGP and its optional matching FASTA. */
+  public Export exportLayout(boolean preserveGaps, long spacerLength, boolean renamedComponents) {
+    final var root = chunkedFile.snapshotAssembly();
+    final var contigs = ContigTree.orderedContigs(root.contigs());
+    final var names = root.contigNames().entries();
+    final var originalRecords = buildAGPRecords(preserveGaps ? null : AssemblyExportSettings.requireGapLength(spacerLength),
+      contigs, ScaffoldTree.orderedScaffolds(root.scaffolds().root()), names, root.scaffoldNames().entries(), root.annotations());
+    final var header = new ArrayList<String>();
+    final var exported = new ArrayList<AGPFileRecord>();
+    final var sequences = new LinkedHashMap<String, AGPNames.Interval>();
+    final var ordered = contigs.iterator();
+    for (final var row : originalRecords) {
+      if (!(row instanceof ContigAGPRecord component)) {
+        exported.add(row);
+        continue;
+      }
+      final var contig = ordered.next().descriptor();
+      final String name = names.get(contig.getContigId());
+      final var interval = new AGPNames.Interval(component);
+      if (name != null && !name.equals(contig.getContigName())) {
+        header.add(AGPNames.NAME + "\t" + interval.columns() + "\t" + name);
+      }
+      if (renamedComponents) {
+        final String identifier = name == null ? contig.getContigName() : name;
+        if (sequences.putIfAbsent(identifier, interval) != null) {
+          throw new IllegalArgumentException("More than one contig is named '" + identifier + "'. Use unique names before exporting matching components.");
+        }
+        header.add(AGPNames.ALIAS + "\t" + identifier + "\t" + interval.columns());
+        exported.add(new AGPNames.Interval(identifier, 1, interval.length()).inRow(component));
+      } else {
+        exported.add(row);
+      }
+    }
+    if (!header.isEmpty()) header.addFirst(AGPNames.VERSION);
+    return new Export(List.copyOf(header), List.copyOf(exported), Collections.unmodifiableMap(sequences));
   }
 
   public @NotNull List<@NotNull AGPFileRecord> assemblyRecords(

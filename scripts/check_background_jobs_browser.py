@@ -279,6 +279,7 @@ with sync_playwright() as pw:
         page.get_by_role("link", name="Assembly", exact=True).click()
         with page.expect_download() as agp_download:
             page.get_by_role("link", name="Export AGP…", exact=True).click()
+            page.get_by_role("dialog", name="Export AGP", exact=True).get_by_role("button", name="Export AGP…", exact=True).click()
         agp_file = out / "fasta-only-export.agp"
         agp_download.value.save_as(agp_file)
         agp_rows = [

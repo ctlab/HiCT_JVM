@@ -567,6 +567,43 @@ class ApiHttpIntegrationTest {
   }
 
   @Test
+  void exportsAndReloadsRenamedComponentsThroughTheApi() throws Exception {
+    ru.itmo.ctlab.hict.fixtures.ReinforcementHdf5Fixture.create(tempDataDir, "named-agp", List.of(4L, 10L));
+    Files.writeString(tempDataDir.resolve("reference.fa"), ">tiny\nAACGTTGCATATCCGGT\n");
+    startValidationServer();
+    assertEquals(200, post("/open", "{\"filename\":\"named-agp.hict.hdf5\"}").statusCode());
+    assertEquals(200, post("/link_fasta", "{\"fastaFilename\":\"reference.fa\"}").statusCode());
+    assertEquals(200, post("/names/contig", "{\"contigId\":0,\"newName\":\"Renamed\"}").statusCode());
+    final var standard = post("/get_agp_for_assembly", "{}");
+    assertEquals(200, standard.statusCode(), standard.body());
+    assertTrue(standard.body().startsWith("# hict-names-version 1\n# hict-contig-name\ttiny\t1\t17\tRenamed\n"));
+    assertTrue(standard.body().contains("\tW\ttiny\t1\t17\t+\n"));
+
+    final String options = "{\"useRenamedContigs\":true}";
+    final var agp = post("/get_agp_for_assembly", options);
+    assertEquals(200, agp.statusCode(), agp.body());
+    assertTrue(agp.body().contains("\tW\tRenamed\t1\t17\t+\n"));
+    final var fasta = post("/get_fasta_for_assembly", options);
+    assertEquals(200, fasta.statusCode(), fasta.body());
+    assertEquals(">Renamed\nAACGTTGCATATCCGGT\n", fasta.body());
+
+    Files.writeString(tempDataDir.resolve("renamed.agp"), agp.body().replace("# hict-names-version 1\n",
+      "# hict-names-version 1\n# hict-contig-name\ttiny\t1\t16\tUnmatched\n"));
+    assertEquals(200, post("/open", "{\"filename\":\"named-agp.hict.hdf5\"}").statusCode());
+    final String request = "{\"agpFilename\":\"renamed.agp\"}";
+    final var preflight = post("/check_agp", request);
+    assertEquals(200, preflight.statusCode(), preflight.body());
+    final var check = new JsonObject(preflight.body()).containsKey("agpCheck")
+      ? new JsonObject(preflight.body()).getJsonObject("agpCheck") : new JsonObject(preflight.body());
+    assertTrue(check.getBoolean("canApply"));
+    assertEquals(1, check.getInteger("warningCount"));
+    assertTrue(check.getJsonArray("problems").getJsonObject(0).getString("message").contains("Unmatched"));
+    final var applied = post("/load_agp", request);
+    assertEquals(200, applied.statusCode(), applied.body());
+    assertEquals("Renamed", new JsonObject(applied.body()).getJsonArray("contigDescriptors").getJsonObject(0).getString("contigName"));
+  }
+
+  @Test
   void fastaOnlySourcesReturnBlankTilesAndRejectContactNormalization() throws Exception {
     final var fasta = tempDataDir.resolve("reference.fa");
     Files.writeString(fasta, ">sequence\nACGTACGTACGT\n");

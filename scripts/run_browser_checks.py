@@ -50,7 +50,7 @@ def main():
         "check_mixed_pyramids_browser.py": ["--inline-source-info"],
         "check_workspace_controls_browser.py": [],
         "check_failed_primary_open_browser.py": [],
-        "check_export_guidance_browser.py": ["--file", "structural.hict.hdf5"],
+        "check_export_guidance_browser.py": ["--file", "structural.hict.hdf5", "--fasta", "structural.fa"],
         "check_error_feedback_browser.py": ["--file", "structural.hict.hdf5"],
         "check_agp_preflight_browser.py": ["--file", "structural.hict.hdf5", "--objects-agp", "objects.agp",
                                            "--skippable-agp", "skip-invalid.agp"],

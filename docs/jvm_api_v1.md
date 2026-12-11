@@ -92,6 +92,11 @@ Use a trusted host and restrict network access as described in the README.
 | `POST` | `/get_agp_for_assembly` | Export AGP |
 | `POST` | `/load_agp` | Import AGP and update assembly state |
 
+AGP export uses original FASTA coordinates by default. HiCT name comments
+carry renamed contigs across export and import. Set `useRenamedContigs: true`
+in both `/get_agp_for_assembly` and `/get_fasta_for_assembly` to export an AGP
+with display-name component IDs and its matching component FASTA.
+
 FASTA and AGP download requests accept the optional displayed-assembly headers
 `X-HiCT-History-Session` and `X-HiCT-History-Revision`. The WebUI sends its captured
 applied revision, including when a destination chooser delays submission. A

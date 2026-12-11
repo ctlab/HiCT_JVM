@@ -7,6 +7,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+
+import ru.itmo.ctlab.hict.hict_library.chunkedfile.ChunkedFile;
 
 import static ru.itmo.ctlab.hict.hict_library.assembly.AGPProcessor.*;
 
@@ -19,7 +22,7 @@ public final class AGPInput {
   public enum Kind {
     COLUMNS, OBJECT_COORDINATES, OBJECT_ORDER, CONTINUOUS_PART_NUMBERS, COMPONENT_TYPE, COMPONENT_COORDINATES,
     ORIENTATION, DEFAULT_ORIENTATION, GAP_LENGTH, GAP_COLUMNS_SWAPPED, GAP_TYPE,
-    LINKAGE, LINKAGE_EVIDENCE, RECORD_FIELDS
+    LINKAGE, LINKAGE_EVIDENCE, RECORD_FIELDS, HICT_CONTIG_NAMES
   }
 
   public record Problem(Severity severity, Kind kind, int line, String lineText, String message) {
@@ -32,7 +35,17 @@ public final class AGPInput {
     }
   }
 
-  public record Checked(int rowsRead, List<AGPFileRecord> records, List<Problem> problems) {
+  public record Prepared(Checked input, Map<AGPNames.Interval, String> names) {}
+
+  public record Checked(int rowsRead, List<AGPFileRecord> records, List<Problem> problems, AGPNames names) {
+    public Checked(int rowsRead, List<AGPFileRecord> records, List<Problem> problems) {
+      this(rowsRead, records, problems, AGPNames.EMPTY);
+    }
+
+    public Prepared prepare(ChunkedFile file) {
+      return names.prepare(this, file);
+    }
+
     public boolean hasErrors() { return problems.stream().anyMatch(Problem::isError); }
 
     /** An explicit skip can apply only if the remaining coordinates still describe a layout. */
@@ -82,20 +95,25 @@ public final class AGPInput {
     final var records = new ArrayList<AGPFileRecord>();
     final var problems = new ArrayList<Problem>();
     final var order = new InputOrder();
+    final var names = new AGPNames.Builder();
     int rows = 0;
     try (var input = new BufferedReader(reader)) {
       int lineNumber = 0;
       for (String value; (value = input.readLine()) != null; ) {
         if (++lineNumber == 1 && value.startsWith("\uFEFF")) value = value.substring(1);
         final String text = value.strip();
-        if (text.isEmpty() || text.startsWith("#")) continue;
+        if (text.isEmpty()) continue;
+        if (text.startsWith("#")) {
+          names.comment(text, lineNumber, rows == 0, problems);
+          continue;
+        }
         rows++;
         final var line = new Line(lineNumber, value, problems);
         final var record = readRow(fields(text), line, order);
         if (record != null) records.add(record);
       }
     }
-    return new Checked(rows, List.copyOf(records), List.copyOf(problems));
+    return new Checked(rows, List.copyOf(records), List.copyOf(problems), names.build());
   }
 
   private static List<String> fields(String text) {

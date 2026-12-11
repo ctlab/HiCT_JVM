@@ -104,6 +104,7 @@ def main():
             def agp():
                 with page.expect_download() as download:
                     check.menu('Assembly', 'Export AGP…')
+                    page.get_by_role('dialog', name='Export AGP', exact=True).get_by_role('button', name='Export AGP…', exact=True).click()
                 download.value.save_as(out / 'assembly.agp')
                 rows = [line.split('\t') for line in (out / 'assembly.agp').read_text().splitlines() if line and not line.startswith('#')]
                 assert len(rows) == 1 and rows[0][1:3] == ['1', '17'], rows

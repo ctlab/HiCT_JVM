@@ -160,7 +160,12 @@ def main():
                 page.get_by_text('Selection FASTA saved: selection.fasta',exact=True).last.wait_for()
                 sequence=''.join(line for line in selection.read_text().splitlines() if not line.startswith('>'));assert sequence==('ACGTRYMKSWBDHVNAC'*3)[8:36]
                 results.append({'test':'native exact-region FASTA','sequence':sequence})
-                check.menu('Assembly','Export AGP…');agp=chosen/'assembly.agp';dialog(page,agp);page.get_by_text('Assembly AGP saved: assembly.agp',exact=True).last.wait_for();assert str(length) in agp.read_text()
+                check.menu('Assembly', 'Export AGP…')
+                page.get_by_role('dialog', name='Export AGP', exact=True).get_by_role('button', name='Export AGP…', exact=True).click()
+                agp = chosen / 'assembly.agp'
+                dialog(page, agp)
+                page.get_by_text('Assembly AGP saved: assembly.agp', exact=True).last.wait_for()
+                assert str(length) in agp.read_text()
                 results.append({'test':'native AGP save'})
                 mode['value']='slow';cancelled=chosen/'cancelled.fasta';check.menu('Assembly','Export FASTA…');dialog(page,cancelled)
                 page.locator('[data-sonner-toast]').filter(has=page.get_by_text('Exporting Assembly FASTA…',exact=True)).get_by_role('button',name='Cancel',exact=True).click()

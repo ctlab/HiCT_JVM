@@ -32,6 +32,8 @@ import org.apache.commons.pool2.ObjectPool;
 import org.apache.commons.pool2.impl.GenericObjectPool;
 import org.apache.commons.pool2.impl.GenericObjectPoolConfig;
 import org.jetbrains.annotations.NotNull;
+import ru.itmo.ctlab.hict.hict_library.assembly.AGPInput;
+import ru.itmo.ctlab.hict.hict_library.assembly.AGPNames;
 import ru.itmo.ctlab.hict.hict_library.assembly.AGPProcessor;
 import ru.itmo.ctlab.hict.hict_library.assembly.FASTAProcessor;
 import ru.itmo.ctlab.hict.hict_library.assembly.SequenceDisplayAxis;
@@ -683,21 +685,33 @@ public class ChunkedFile implements AutoCloseable {
 
   private ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.ImportReport importAGP(Reader tsvReader,
       ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.MissingComponentsPolicy policy, boolean sharedBins) throws IOException, NoSuchFieldException {
-    return importAGPRecords(this.agpProcessor.parseRecords(tsvReader), policy, sharedBins);
+    final var input = AGPInput.read(tsvReader);
+    if (input.hasErrors()) {
+      final var issue = input.problems().stream().filter(AGPInput.Problem::isError).findFirst().orElseThrow();
+      throw new IllegalArgumentException(issue.summary());
+    }
+    final var prepared = input.prepare(this);
+    return importAGPRecords(prepared.input().records(), policy, sharedBins, prepared.names());
   }
 
   public ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.ImportReport importAGPRecords(List<AGPProcessor.AGPFileRecord> records,
       ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.MissingComponentsPolicy policy) {
-    return importAGPRecords(records, policy, false);
+    return importAGPRecords(records, policy, false, Map.of());
+  }
+
+  public ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.ImportReport importAGPRecords(AGPInput.Prepared prepared,
+      ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.MissingComponentsPolicy policy) {
+    return importAGPRecords(prepared.input().records(), policy, false, prepared.names());
   }
 
   private ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.ImportReport importAGPRecords(List<AGPProcessor.AGPFileRecord> records,
-      ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.MissingComponentsPolicy policy, boolean sharedBins) {
+      ru.itmo.ctlab.hict.hict_library.assembly.AGPImportPlan.MissingComponentsPolicy policy, boolean sharedBins,
+      Map<AGPNames.Interval, String> names) {
     final var contigLock = this.contigTree.getRootLock().writeLock();
     final var scaffoldLock = this.scaffoldTree.getRootLock().writeLock();
     contigLock.lock();
     scaffoldLock.lock();
-    try { return sharedBins ? this.agpProcessor.importRecordsWithSharedBins(records, policy) : this.agpProcessor.importRecords(records, policy); }
+    try { return sharedBins ? this.agpProcessor.importRecordsWithSharedBins(records, policy) : this.agpProcessor.importRecords(records, policy, names); }
     finally { scaffoldLock.unlock(); contigLock.unlock(); }
   }
 

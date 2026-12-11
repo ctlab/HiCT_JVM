@@ -144,7 +144,10 @@ def main():
                     "exportedLength": len(actual),
                     "firstMismatch": next((i for i, pair in enumerate(zip(actual, expected)) if pair[0] != pair[1]), None),
                 }
-                check.menu('Assembly','Export AGP…');page.wait_for_function('window.__fileQA.last==="chosen-assembly.agp"');artifact('assembly.agp')
+                check.menu('Assembly', 'Export AGP…')
+                page.get_by_role('dialog', name='Export AGP', exact=True).get_by_role('button', name='Export AGP…', exact=True).click()
+                page.wait_for_function('window.__fileQA.last==="chosen-assembly.agp"')
+                artifact('assembly.agp')
                 calls=page.evaluate('window.__fileQA.calls');assert any(c['id']=='hict-fasta' for c in calls) and any(c['id']=='hict-agp' for c in calls)
             check.step('assembly-fasta-agp-use-save-destinations',assembly_files)
             def select_region():page.evaluate('window.__hictBenchmark.manager().viewAndLayersManager.setRegionBounds({columnStart:8,columnEnd:36,rowStart:8,rowEnd:36})')

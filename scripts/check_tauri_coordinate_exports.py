@@ -169,6 +169,8 @@ class NativeCheck:
     def dialog(self, menu, label, target=None, replace=False):
         self.click(menu)
         self.click(label)
+        if label == 'Export AGP…':
+            self.click(label)
         self.select_destination(target, replace)
 
     def visible_save_dialog(self):
