@@ -313,7 +313,7 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
                                 const transform=linear.buildScaleTransform(range.min,range.max,log,10);
                                 // The plot reserves a 16 px title strip and a 2 px inset on both edges.
                                 const baseline=transform.normalize(0);
-                                const zero=orientation==='horizontal'?cross-2-(cross-20)*baseline:18+(cross-20)*baseline;
+                                const zero=cross-2-(cross-20)*baseline;
                                 result.push({orientation,fills,zero,range,
                                     png:canvas.toDataURL('image/png')});
                             }
@@ -332,13 +332,15 @@ tiny\t5\tlandmark\tA\tG\t.\tPASS\t.
                                 assert len(bars) == 1, (position, value, bars)
                                 rect = bars[0]
                                 start, size = (rect['y'], rect['h']) if axis['orientation'] == 'horizontal' else (rect['x'], rect['w'])
-                                extends_left = (value < 0) == (axis['orientation'] == 'vertical')
-                                if extends_left:
-                                    assert start + size <= axis['zero'] + 1e-9, (value, rect, axis['zero'])
-                                else:
-                                    assert start >= axis['zero'] - 1e-9, (value, rect, axis['zero'])
+                                endpoint = start + size if value > 0 else start
+                                assert abs(endpoint - axis['zero']) <= 1e-9, (value, rect, axis['zero'])
                             png = axis.pop('png').split(',', 1)[1]
                             (case / f"signed-{'log' if log else 'linear'}-{axis['orientation']}.png").write_bytes(base64.b64decode(png))
+                        horizontal, vertical = drawing
+                        assert horizontal['zero'] == vertical['zero'], drawing
+                        assert [(r['x'], r['y'], r['w'], r['h']) for r in horizontal['fills']] == [
+                            (r['y'], r['x'], r['h'], r['w']) for r in vertical['fills']
+                        ], drawing
                         drawings.append({'log': log, 'axes': drawing})
                         check.step('signed-' + ('log' if log else 'linear') + '-both-axis-bars', lambda: None)
                         page.screenshot(path=str(case / f"signed-{'log' if log else 'linear'}-restored.png"))

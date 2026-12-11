@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check that signed BigWig bars share one zero and transpose exactly between axes.
+
 - Draw vertical signal tracks from the map-facing zero and preserve their orientation in SVG, PNG and PDF exports.
 
 - Start workers from the running Java installation when macOS omits the process command.
