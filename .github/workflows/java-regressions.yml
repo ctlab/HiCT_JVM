@@ -17,7 +17,7 @@ jobs:
       matrix:
         os: [ubuntu-22.04, windows-2022, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 30 || 20 }}
     env:
       # Runtime and native-parity tests need the split JHDF5 native archive.
       # Let Gradle resolve both release assets.
